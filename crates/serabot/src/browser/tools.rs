@@ -1619,7 +1619,7 @@ mod tests {
             &h,
             "alice",
             "browser_navigate",
-            json!({"url": "https://example.com"}),
+            json!({"url": "https://93.184.216.34/"}),
         )
         .await
         .unwrap();

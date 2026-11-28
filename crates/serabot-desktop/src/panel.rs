@@ -3272,7 +3272,7 @@ mod tests {
         assert_eq!(shot_quality_for_control(false, false), BOT_SHOT_QUALITY);
         assert_eq!(shot_quality_for_control(false, true), BOT_SHOT_QUALITY);
         assert_eq!(shot_quality_for_control(true, false), HUMAN_SHOT_QUALITY);
-        assert!(BOT_SHOT_QUALITY < HUMAN_SHOT_QUALITY);
+        const { assert!(BOT_SHOT_QUALITY < HUMAN_SHOT_QUALITY) };
     }
 
     #[test]
