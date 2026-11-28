@@ -523,7 +523,10 @@ pub fn plan_candidates(
                 continue;
             }
         }
-        let pool = pool_for(store, user_id, &selection.provider)?;
+        let mut pool = pool_for(store, user_id, &selection.provider)?;
+        if router.retired_default(user_id, &selection.provider) {
+            pool.retain(|account| account.id != DEFAULT_ACCOUNT);
+        }
         if pool.is_empty() {
             plan.candidates.push(Candidate {
                 selection: ModelSelection {

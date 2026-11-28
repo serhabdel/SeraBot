@@ -158,8 +158,13 @@ impl LlmClient {
                         self.park_for_reauth();
                     }
                     if status.is_success() {
+                        // Keeps the status: the request was answered.
                         return read_limited(response, MAX_WIRE_BODY).await.ok_or_else(|| {
-                            llm_failure::transport_error("LLM response read failed".into())
+                            SeraError::upstream(
+                                status.as_u16(),
+                                llm_failure::CODE_TRANSPORT,
+                                "LLM response read failed",
+                            )
                         });
                     }
                     let hint = retry::retry_after(response.headers());
@@ -507,7 +512,10 @@ impl LlmClient {
         let bytes = match self.send_wire(call.clone()).await {
             Ok(bytes) => bytes,
             Err(err) => {
-                if let Some((supervisor, cfg)) = &self.claude_gateway_supervisor
+                // Only a request nothing answered may be sent again: an HTTP
+                // error means the gateway is up and may have run the turn.
+                if matches!(err, SeraError::Upstream { status: 0, .. })
+                    && let Some((supervisor, cfg)) = &self.claude_gateway_supervisor
                     && cfg.auto_start
                 {
                     let token = self
@@ -516,9 +524,25 @@ impl LlmClient {
                         .unwrap_or_else(|p| p.into_inner())
                         .expose_secret()
                         .to_owned();
-                    if supervisor.ensure_running(&base, &token, cfg).await.is_ok() {
-                        let bytes = self.send_wire(call).await?;
-                        return parse_claude_gateway_response(&bytes);
+                    match supervisor.ensure_running(&base, &token, cfg).await {
+                        Ok(_) => {
+                            let bytes = self.send_wire(call).await?;
+                            return parse_claude_gateway_response(&bytes);
+                        }
+                        // Retryable, and another route may take the turn.
+                        Err(SeraError::Rejected {
+                            code:
+                                crate::claude_gateway_proc::CODE_INSTALLING
+                                | crate::claude_gateway_proc::CODE_INSTALL_FAILED,
+                            message,
+                        }) => {
+                            return Err(SeraError::upstream(
+                                503,
+                                crate::llm_failure::CODE_PROVIDER_DOWN,
+                                message,
+                            ));
+                        }
+                        Err(_) => {}
                     }
                 }
                 return Err(err);

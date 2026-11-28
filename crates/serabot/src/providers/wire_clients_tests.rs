@@ -916,7 +916,7 @@ async fn a_refused_plan_refresh_parks_the_account_and_keeps_the_row() {
     assert!(matches!(
         error,
         SeraError::Rejected {
-            code: "needs_reauth",
+            code: "claude_oauth_retired",
             ..
         }
     ));
@@ -936,6 +936,213 @@ async fn a_refused_plan_refresh_parks_the_account_and_keeps_the_row() {
     // Another member's accounts are untouched.
     assert!(env.accounts.list(&env.bob, CLAUDE).unwrap().is_empty());
     let _ = &env.store;
+}
+
+#[tokio::test]
+async fn an_old_claude_sign_in_never_reaches_the_gateway() {
+    let env = env();
+    let profile = ProviderConfig {
+        kind: "claude-agent-sdk".into(),
+        models: vec!["claude-sonnet-4-5".into()],
+        data_egress_approved: true,
+        ..Default::default()
+    };
+    let stale = add_claude_plan(&env, &env.alice, "sk-ant-oat01-synthetic", "old-refresh");
+    // The only account is stale: picking parks it and says why.
+    let refused = env.credentials.client(&env.alice, CLAUDE, &profile);
+    assert!(matches!(
+        refused,
+        Err(SeraError::Rejected {
+            code: "claude_oauth_retired",
+            ..
+        })
+    ));
+    let row = env
+        .accounts
+        .get(&env.alice, CLAUDE, &stale)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, AccountStatus::NeedsReauth);
+    assert!(
+        env.accounts
+            .credential(&env.alice, CLAUDE, &stale)
+            .unwrap()
+            .is_some()
+    );
+    // Another member's accounts are untouched.
+    assert!(env.accounts.list(&env.bob, CLAUDE).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_retired_default_credential_does_not_hide_a_gateway_account() {
+    let env = env();
+    let profile = ProviderConfig {
+        kind: "claude-agent-sdk".into(),
+        models: vec!["claude-sonnet-4-5".into()],
+        api_key_secret: "claude_gateway_token".into(),
+        data_egress_approved: true,
+        ..Default::default()
+    };
+    env.credentials
+        .users
+        .set(
+            &env.alice,
+            CLAUDE,
+            r#"{"api_key":"sk-ant-api03-synthetic"}"#,
+        )
+        .unwrap();
+    // Alone, the old key is still explained.
+    assert!(matches!(
+        env.credentials.client(&env.alice, CLAUDE, &profile),
+        Err(SeraError::Rejected {
+            code: "claude_oauth_retired",
+            ..
+        })
+    ));
+    let account = add_claude_key(&env, &env.alice, "synthetic-gateway-bearer");
+    env.store
+        .set_provider_account_status(
+            &env.alice,
+            CLAUDE,
+            &account,
+            AccountStatus::RateLimited,
+            Some("rate_limited"),
+            None,
+        )
+        .unwrap();
+    assert!(
+        env.credentials
+            .retired_default(&env.alice, CLAUDE, &profile)
+    );
+    env.credentials
+        .client(&env.alice, CLAUDE, &profile)
+        .unwrap();
+    // The turn path leaves it out too, even with the real account limited.
+    let mut config = crate::config::Config::default().llm;
+    config.model = "test".into();
+    config.base_url = "https://example.invalid/v1".into();
+    config.providers.insert(CLAUDE.into(), profile.clone());
+    let router = crate::model_router::ModelRouter::with_credentials(
+        &config,
+        std::sync::Arc::new(env.credentials),
+    )
+    .unwrap();
+    let route = crate::model_router::PinnedRoute {
+        selection: crate::model_router::ModelSelection::new(CLAUDE, "claude-sonnet-4-5"),
+        fingerprint: String::new(),
+        fallbacks: Vec::new(),
+        failover: None,
+    };
+    let plan = crate::route_chain::plan_candidates(
+        &env.store,
+        &router,
+        &env.alice,
+        &route,
+        None,
+        "conversation",
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    let planned: Vec<_> = plan
+        .candidates
+        .iter()
+        .map(|candidate| candidate.selection.account.as_deref())
+        .collect();
+    assert_eq!(planned, [Some(account.as_str())]);
+}
+
+#[tokio::test]
+async fn a_gateway_default_key_is_not_retired_elsewhere() {
+    let env = env();
+    env.credentials
+        .users
+        .set(
+            &env.alice,
+            CLAUDE,
+            r#"{"api_key":"sk-ant-api03-synthetic"}"#,
+        )
+        .unwrap();
+    let profile = ProviderConfig {
+        kind: "claude-agent-sdk".into(),
+        ..Default::default()
+    };
+    // The same key under the Anthropic provider itself is a normal account.
+    let anthropic = ProviderConfig {
+        kind: "anthropic".into(),
+        ..profile.clone()
+    };
+    assert!(
+        !env.credentials
+            .retired_default(&env.alice, CLAUDE, &anthropic)
+    );
+}
+
+#[tokio::test]
+async fn the_gateway_is_revived_only_when_nothing_answered() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let supervisor =
+        std::sync::Arc::new(crate::claude_gateway_proc::ClaudeGatewaySupervisor::new());
+    let client_for = |url: String| {
+        LlmClient::new(url, "synthetic-gateway-bearer", 10, 64)
+            .unwrap()
+            .with_model("claude-sonnet-4-5")
+            .with_claude_gateway()
+            .unwrap()
+            .with_claude_gateway_supervisor(supervisor.clone(), Default::default())
+    };
+
+    let ask = |client: LlmClient| async move {
+        client
+            .complete(&[LlmMessage::user("hi")], &[], None, None)
+            .await
+    };
+
+    // An HTTP error is an answer: the turn is not sent again.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/turn"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"code": "invalid_request"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    ask(client_for(server.uri())).await.unwrap_err();
+    server.verify().await;
+
+    // A dropped connection is not: the turn is sent again.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let turns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = turns.clone();
+    let fake = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0u8; 16 * 1024];
+            let read = socket.read(&mut buffer).await.unwrap();
+            let body = if buffer[..read].starts_with(b"POST /v1/turn") {
+                if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    continue;
+                }
+                r#"{"content":"back"}"#
+            } else {
+                "{}"
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    let response = ask(client_for(url)).await.unwrap();
+    assert_eq!(response.message.content.as_deref(), Some("back"));
+    assert_eq!(turns.load(std::sync::atomic::Ordering::SeqCst), 2);
+    fake.abort();
 }
 
 // ---- Muse Code on the Responses transport (P7b) ----

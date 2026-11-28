@@ -269,6 +269,13 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
         os.environ[server.CLI_PATH_ENV_VAR] = ""
         server._pending_auth_flows.clear()
         server._last_rate_limits.clear()
+        # Turns scrub os.environ; put the whole environment back afterwards.
+        env_guard = patch.dict(os.environ)
+        env_guard.start()
+        self.addCleanup(env_guard.stop)
+        host_token = patch.object(server, "_host_oauth_token", None)
+        host_token.start()
+        self.addCleanup(host_token.stop)
 
     def tearDown(self) -> None:
         server._last_rate_limits.clear()
@@ -319,10 +326,8 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
             "ANTHROPIC_API_KEY": "sk-ant-123",
             "CLAUDE_CONFIG_DIR": "/some/other/dir",
         }
-        with patch.dict(os.environ, dirty, clear=True), patch.object(
-            server, "_has_plan_login", return_value=False
-        ):
-            env_default = server._clean_claude_env(None, strip_api_key=False)
+        with patch.dict(os.environ, dirty, clear=True):
+            env_default = server._clean_claude_env(None)
             self.assertNotIn("CLAUDECODE", env_default)
             self.assertNotIn("CLAUDE_CODE_ENTRYPOINT", env_default)
             self.assertNotIn("CLAUDE_CODE_SESSION_ID", env_default)
@@ -343,10 +348,10 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
                 f"serabot-gateway/{server.GATEWAY_VERSION}",
             )
             self.assertEqual(env_default["DISABLE_AUTOUPDATER"], "1")
-            self.assertEqual(env_default["ANTHROPIC_API_KEY"], "sk-ant-123")
+            self.assertNotIn("ANTHROPIC_API_KEY", env_default)
 
             profile_path = Path(self._tmp_dir.name) / "profiles" / "acct_1"
-            env_profile = server._clean_claude_env(profile_path, strip_api_key=True)
+            env_profile = server._clean_claude_env(profile_path)
             self.assertEqual(env_profile["CLAUDE_CONFIG_DIR"], str(profile_path))
             self.assertNotIn("ANTHROPIC_API_KEY", env_profile)
 
@@ -422,9 +427,11 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
             [
                 "claude-sonnet-4-6",
                 "claude-opus-4-6",
-                "claude-sonnet-4-5",
                 "claude-opus-4-5",
                 "claude-haiku-4-5",
+                "claude-sonnet-5-5",
+                "claude-opus-5-5",
+                "claude-haiku-5-5",
             ],
         )
 
@@ -580,6 +587,85 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, expected_status)
             self.assertEqual(body["code"], expected_code)
             self.assertNotIn("sk-ant-secret123", json.dumps(body))
+
+    async def _post_turn(self, query_impl, tools: list | None = None):
+        mock_sdk = _build_mock_sdk(query_impl)
+        with patch.dict(sys.modules, {"claude_agent_sdk": mock_sdk}):
+            return await _asgi_request(
+                "POST",
+                "/v1/turn",
+                headers={"Authorization": "Bearer test-secret-token-123"},
+                json_body={
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "tools": tools or [],
+                },
+            )
+
+    async def test_turn_error_result_or_empty_stream_is_an_http_error(self) -> None:
+        async def error_result(*, prompt: str, options):
+            yield _FakeResultMessage(subtype="error_during_execution")
+
+        async def silent(*, prompt: str, options):
+            return
+            yield  # pragma: no cover
+
+        for query_impl in (error_result, silent):
+            status, body = await self._post_turn(query_impl)
+            self.assertEqual((status, body["code"]), (502, "turn_failed"))
+            self.assertNotIn("content", body)
+
+    async def test_turn_api_errors_keep_their_meaning_for_failover(self) -> None:
+        too_long = "API Error: 400 prompt is too long: 9 tokens > 8 maximum"
+        noisy = "upstream 401 oauth gateway rate limit"
+        cases = [
+            ("invalid_request", None, too_long, 413, "context_length_exceeded"),
+            (None, 400, too_long, 413, "context_length_exceeded"),
+            (None, 413, "request too large", 413, "context_length_exceeded"),
+            (None, None, too_long, 413, "context_length_exceeded"),
+            ("invalid_request", None, "bad tool schema", 400, "invalid_request"),
+            (None, 400, "bad oauth field", 400, "invalid_request"),
+            (None, 400, "Your credit balance is too low", 402, "billing_failed"),
+            (None, 529, "Overloaded", 529, "overloaded"),
+            ("overloaded", None, "Overloaded", 529, "overloaded"),
+            (None, None, "overloaded_error", 529, "overloaded"),
+            (None, 500, noisy, 502, "turn_failed"),
+            (None, 503, noisy, 502, "turn_failed"),
+            (None, 422, noisy, 502, "turn_failed"),
+            ("server_error", None, noisy, 502, "turn_failed"),
+        ]
+        for error, api_status, detail, status, code in cases:
+            with self.subTest(error=error, api_status=api_status, detail=detail):
+                raised = server._sdk_turn_error(error, api_status, detail)
+                self.assertEqual((raised.status, raised.code), (status, code))
+                if error is None:
+                    exc = RuntimeError(detail)
+                    exc.api_error_status = api_status
+                    self.assertEqual(
+                        server._classify_turn_error(exc)[:2], (status, code)
+                    )
+
+        async def failing(*, prompt: str, options):
+            exc = RuntimeError(noisy)
+            exc.api_error_status = 500
+            yield _FakeAssistantMessage(content=[_FakeTextBlock(noisy)])
+            raise exc
+
+        status, body = await self._post_turn(failing)
+        self.assertEqual((status, body["code"]), (502, "turn_failed"))
+
+    async def test_turn_keeps_a_handed_over_tool_call_after_an_error(self) -> None:
+        for ending in ("result", "raise"):
+
+            async def fake_query(*, prompt: str, options, ending=ending):
+                await options.mcp_servers["serabot"]["tools"][0]({"a": 1})
+                if ending == "raise":
+                    raise RuntimeError("Claude Code returned an error result")
+                yield _FakeResultMessage(subtype="error_max_turns")
+
+            status, body = await self._post_turn(fake_query, [{"name": "do_it"}])
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["finish_reason"], "tool_use")
+            self.assertEqual(body["tool_calls"][0]["name"], "do_it")
 
     async def test_turn_captures_mcp_tool_calls(self) -> None:
         seen_options: list[_FakeClaudeAgentOptions] = []
@@ -1005,16 +1091,16 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
 
             # A stored Console key: API billing, and the host plan token is
             # not inherited.
-            env = server._clean_claude_env(key_dir, strip_api_key=True)
+            env = server._clean_claude_env(key_dir)
             self.assertEqual(env["ANTHROPIC_API_KEY"], api)
             self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
 
             # A named account with nothing stored never inherits host tokens.
-            env = server._clean_claude_env(bare_dir, strip_api_key=True)
+            env = server._clean_claude_env(bare_dir)
             self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
             self.assertNotIn("ANTHROPIC_API_KEY", env)
 
-        # A CLI plan login in the profile also beats a host API key.
+        # A host API key is dropped for a CLI plan login too.
         (bare_dir / ".credentials.json").write_text("{}", encoding="utf-8")
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": api}, clear=True):
             env = server._clean_claude_env(bare_dir)

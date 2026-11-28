@@ -468,17 +468,17 @@ pub enum Operation {
         provider: String,
         account: String,
     },
-    /// GET /v1/providers/{id}/gateway/status.
+    /// GET /v1/providers/{id}/gateway-status.
     GatewayStatus {
         provider: String,
     },
-    /// POST /v1/providers/{id}/gateway/token.
+    /// POST /v1/providers/{id}/gateway-token.
     GatewayToken {
         provider: String,
         generate: bool,
         token: Option<Zeroizing<String>>,
     },
-    /// POST /v1/providers/{id}/gateway/import-cli.
+    /// POST /v1/providers/{id}/gateway-import-cli.
     GatewayImportCli {
         provider: String,
     },

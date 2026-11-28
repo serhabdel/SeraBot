@@ -701,7 +701,12 @@ fn ProviderCard(
                     span { "Data egress is not approved for this provider, so bots do not send it anything yet." }
                 }
             }
-            if let Some(blocker) = blocker {
+            if let Some(notice) = accounts::kind_mismatch_notice(&provider) {
+                div { class: "prov-note warn", role: "note",
+                    Icon { name: "alert", size: 14 }
+                    span { "{notice}" }
+                }
+            } else if let Some(blocker) = blocker {
                 SigninNotice { session, provider_id: id.clone(), blocker }
             }
             if provider.pending_restart {
@@ -847,13 +852,33 @@ fn GatewayStatusStrip(session: Signal<Session>, provider_id: String, can_write: 
     let needs_setup = status
         .as_ref()
         .is_some_and(|st| !st.reachable || !st.token_configured);
-    let can_import_cli = status.as_ref().is_some_and(|st| st.default_cli_login);
+    // Only an admin may use the server's own `claude` login.
+    let can_import_cli =
+        session.read().is_admin() && status.as_ref().is_some_and(|st| st.default_cli_login);
+    let installing = status
+        .as_ref()
+        .is_some_and(|st| st.install_state.as_deref() == Some("installing"));
+    let setup_title = if installing {
+        "SeraBot is installing the Claude Agent service"
+    } else {
+        "Claude Agent service is not running yet"
+    };
+    let setup_detail = status
+        .as_ref()
+        .and_then(|st| {
+            st.install_message
+                .clone()
+                .or_else(|| st.start_error.clone())
+        })
+        .unwrap_or_else(|| {
+            "The server sets up and starts the service by itself. Check again in a moment."
+                .to_owned()
+        });
     let pid_check = provider_id.clone();
     let pid_gen = provider_id.clone();
     let pid_recheck = provider_id.clone();
     let pid_dismiss = provider_id.clone();
     let pid_import = provider_id.clone();
-    let install_cmd = "python3 -m venv services/claude_gateway/.venv && services/claude_gateway/.venv/bin/pip install -r services/claude_gateway/requirements.txt";
 
     rsx! {
         div { class: "acct-block",
@@ -901,29 +926,15 @@ fn GatewayStatusStrip(session: Signal<Session>, provider_id: String, can_write: 
                 div { class: "prov-note action", role: "note",
                     Icon { name: "lock", size: 14 }
                     div { class: "prov-note-body",
-                        span { "Claude Agent service is not running yet" }
-                        span { class: "tiny",
-                            "On the SeraBot server, install the Python Agent SDK once and click Retry auto-start:"
-                        }
-                        div { class: "row",
-                            code { class: "flow-link grow", "{install_cmd}" }
-                            button {
-                                class: "btn ghost sm",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    let _ = dioxus::document::eval(&copy_script(install_cmd));
-                                },
-                                Icon { name: "copy", size: 14 }
-                                "Copy"
-                            }
-                        }
+                        span { "{setup_title}" }
+                        span { class: "tiny", role: "status", "{setup_detail}" }
                         div { class: "row",
                             button {
                                 class: "btn primary sm",
                                 r#type: "button",
                                 disabled: !can_write || busy.is_some(),
                                 onclick: move |_| session.write().check_gateway_status(&pid_recheck),
-                                "Retry auto-start"
+                                "Check again"
                             }
                         }
                         details { class: "field",
@@ -1081,7 +1092,7 @@ fn PlanTile(session: Signal<Session>, overlay: Signal<Overlay>, preset: Provider
         "google-antigravity" => "Sign in with Google",
         "github-copilot" => "Sign in with GitHub",
         "mistral" => "Sign in with Mistral",
-        "claude-agent-sdk" => "Sign in with browser",
+        "claude-agent-sdk" => "Sign in with Claude",
         _ => "Sign in",
     };
     let how = match preset.sign_in {

@@ -212,6 +212,19 @@ fn who(body: &Value) -> Option<Who> {
 /// Message returned when attempting to start or finish a third-party `claude.ai` OAuth flow.
 pub const CLAUDE_OAUTH_SHUTDOWN_MESSAGE: &str = "Anthropic shut down third-party claude.ai OAuth in 2026. Use an Anthropic Console API key or the Claude Agent SDK Gateway instead.";
 
+/// What a member reads when an old Claude plan sign-in stops working.
+pub const CLAUDE_RETIRED_ACCOUNT_MESSAGE: &str =
+    "This Claude sign-in is retired. Add a Claude Agent (Pro / Max / Ultra) account instead.";
+
+/// The refusal for a retired Claude account. Failover treats it as rejected
+/// credentials and moves on.
+pub fn retired_account_error() -> SeraError {
+    SeraError::Rejected {
+        code: "claude_oauth_retired",
+        message: CLAUDE_RETIRED_ACCOUNT_MESSAGE.into(),
+    }
+}
+
 #[async_trait]
 impl SignInProvider for ClaudeSignIn {
     fn flows(&self) -> &'static [FlowKind] {
@@ -427,15 +440,16 @@ pub async fn refresh_exchange(
             .ok()
             .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_default();
-        let refused = matches!(status.as_u16(), 401 | 403)
+        // The sign-in is retired: any lasting refusal is final.
+        let refused = (status.is_client_error() && !matches!(status.as_u16(), 408 | 429))
             || matches!(code.as_str(), "invalid_grant" | "invalid_client");
         if refused {
             return Err(RefreshError::InvalidGrant);
         }
-        return Err(RefreshError::Failed(SeraError::External(format!(
+        return Err(failed(&format!(
             "oauth token refresh failed with status {}",
             status.as_u16()
-        ))));
+        )));
     }
     let tokens = TokenSet::from_body(&bytes).map_err(|_| failed("oauth token refresh failed"))?;
     Ok(RefreshGrant {
@@ -713,6 +727,28 @@ mod tests {
             .await;
         let down = refresh_exchange(&http, &format!("{}/down", server.uri()), "r", CLIENT_ID).await;
         assert!(matches!(down, Err(RefreshError::Failed(_))));
+        // A transient failure never claims the sign-in is retired.
+        for status in [408, 429, 500, 503] {
+            Mock::given(method("POST"))
+                .and(path(format!("/transient-{status}")))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+        }
+        let urls = [408, 429, 500, 503]
+            .map(|status| format!("{}/transient-{status}", server.uri()))
+            .into_iter()
+            .chain(["http://127.0.0.1:1/unreachable".to_owned()]);
+        for url in urls {
+            let Err(RefreshError::Failed(error)) =
+                refresh_exchange(&http, &url, "r", CLIENT_ID).await
+            else {
+                panic!("{url}: expected a transient failure");
+            };
+            let message = error.to_string();
+            assert!(message.contains("refresh failed"), "{url}: {message}");
+            assert!(!message.contains("retired"), "{url}: {message}");
+        }
     }
 
     #[test]

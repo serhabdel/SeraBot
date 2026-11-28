@@ -79,6 +79,7 @@ pub fn classify_llm(error: &SeraError) -> Result<FailKind, NoSwitch> {
         SeraError::Forbidden(_) => Err(NoSwitch::EgressDenied),
         SeraError::Rejected { code, .. } => match *code {
             "model_unavailable" | "unknown_provider" => Ok(FailKind::ModelUnavailable),
+            "claude_oauth_retired" => Ok(FailKind::CredentialsRejected),
             CODE_CANCELLED | "turn_cancelled" => Err(NoSwitch::Cancelled),
             CODE_CONTENT_FILTERED => Err(NoSwitch::Content),
             CODE_POLICY_BLOCKED => Err(NoSwitch::PolicyBlocked),
@@ -523,6 +524,19 @@ mod tests {
                 (Err(want), Err(got)) => assert_eq!(*want, got, "{name}"),
                 (want, got) => panic!("{name}: expected {want:?}, got {got:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn claude_gateway_error_bodies_are_classified() {
+        let body = |code: &str| format!(r#"{{"error":"Claude rejected it.","code":"{code}"}}"#);
+        for (status, code, want) in [
+            (413, "context_length_exceeded", CODE_CONTEXT_TOO_LONG),
+            (400, "invalid_request", CODE_INVALID_REQUEST),
+            (529, "overloaded", CODE_OVERLOADED),
+            (502, "turn_failed", CODE_PROVIDER_DOWN),
+        ] {
+            assert_eq!(code_for(status, &body(code)), want, "{code}");
         }
     }
 

@@ -96,7 +96,7 @@ pub(super) async fn admin_add_provider(
 ) -> AdminResult<(StatusCode, Json<Value>)> {
     require_admin(&user).map_err(admin_error)?;
     let admin = admin_store(&state)?;
-    let profile = ProviderConfig {
+    let mut profile = ProviderConfig {
         base_url: request.base_url,
         api_key_secret: request.api_key_secret,
         models: request.models,
@@ -110,6 +110,7 @@ pub(super) async fn admin_add_provider(
         project_id: request.project_id,
         ..ProviderConfig::default()
     };
+    crate::admin::repair_gateway_provider(&request.id, &mut profile);
     let kind = profile.kind.clone();
     let catalog_fetch = profile.catalog_fetch;
     let is_gateway = kind == "claude-agent-sdk";

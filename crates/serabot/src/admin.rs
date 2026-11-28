@@ -142,7 +142,9 @@ impl AdminOverlay {
                     "provider id 'default' is reserved for [llm]".into(),
                 ));
             }
-            config.llm.providers.insert(id.clone(), profile.clone());
+            let mut profile = profile.clone();
+            repair_gateway_provider(id, &mut profile);
+            config.llm.providers.insert(id.clone(), profile);
         }
         for (id, enabled) in &self.connectors {
             match id.as_str() {
@@ -207,6 +209,48 @@ impl AdminOverlay {
     }
 }
 
+/// `claude-agent-sdk` or `claude-agent-sdk-N`: the ids the Claude Agent SDK
+/// gateway providers use.
+pub fn is_gateway_provider_id(id: &str) -> bool {
+    id.strip_prefix("claude-agent-sdk").is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// A gateway provider saved with kind `anthropic` (whose sign-in is retired)
+/// is read as kind `claude-agent-sdk`. Only an empty or loopback `base_url` is
+/// repaired; any other address is left exactly as it is. Returns whether the
+/// profile changed.
+pub fn repair_gateway_provider(id: &str, profile: &mut ProviderConfig) -> bool {
+    if !is_gateway_provider_id(id) || profile.kind.trim() != "anthropic" {
+        return false;
+    }
+    let base_url = profile.base_url.trim();
+    if !base_url.is_empty() && crate::config::validate_loopback_gateway_url(base_url).is_err() {
+        return false;
+    }
+    profile.base_url = if base_url.is_empty() {
+        "http://127.0.0.1:8791".into()
+    } else {
+        base_url.to_owned()
+    };
+    profile.kind = "claude-agent-sdk".into();
+    profile.auth = "api_key".into();
+    // The gateway bearer token must not be written over an Anthropic key.
+    profile.api_key_secret = "claude_gateway_token".into();
+    profile.refresh_token_secret.clear();
+    profile.oauth_client_id_secret.clear();
+    profile.oauth_client_secret_secret.clear();
+    tracing::warn!(
+        provider = id,
+        "provider was saved with kind anthropic; using kind claude-agent-sdk"
+    );
+    true
+}
+
 #[derive(Clone)]
 pub struct AdminStore {
     path: PathBuf,
@@ -223,12 +267,21 @@ impl AdminStore {
         let path = AdminOverlay::path_for(config);
         let overlay = AdminOverlay::load(&path)?;
         let startup_providers = overlay.providers.keys().cloned().collect();
-        Ok(Self {
+        let mut repaired = overlay;
+        let mut changed = false;
+        for (id, profile) in &mut repaired.providers {
+            changed |= repair_gateway_provider(id, profile);
+        }
+        let store = Self {
             path,
-            overlay: Arc::new(Mutex::new(overlay)),
+            overlay: Arc::new(Mutex::new(repaired)),
             write_lock: Arc::new(Mutex::new(())),
             startup_providers: Arc::new(startup_providers),
-        })
+        };
+        if changed && let Err(error) = store.write(&store.snapshot()) {
+            tracing::warn!(%error, "could not save the repaired provider; it is repaired again next start");
+        }
+        Ok(store)
     }
 
     /// The provider list as the console has it now: the startup `[llm]`
@@ -379,7 +432,13 @@ impl AdminStore {
                 "provider '{id}' is configured in serabot.toml"
             )));
         }
+        repair_gateway_provider(id, &mut profile);
         let kind = canonical_kind(&profile.kind)?;
+        if is_gateway_provider_id(id) && kind != "claude-agent-sdk" {
+            return Err(SeraError::Validation(format!(
+                "provider id '{id}' is reserved for the Claude Agent (kind claude-agent-sdk); use another id"
+            )));
+        }
         let is_oauth = matches!(
             kind.as_str(),
             "google-antigravity" | "muse-code" | "openai-codex" | "github-copilot"
@@ -938,6 +997,48 @@ pub fn connector_secret_roles(config: &Config, id: &str) -> Result<Vec<(&'static
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gateway_provider_saved_as_anthropic_is_repaired_only_on_loopback() {
+        use super::{is_gateway_provider_id, repair_gateway_provider};
+        let anthropic = |base_url: &str| crate::config::ProviderConfig {
+            kind: "anthropic".into(),
+            base_url: base_url.into(),
+            api_key_secret: "anthropic_api_key".into(),
+            ..Default::default()
+        };
+        for (id, base_url, expected) in [
+            ("claude-agent-sdk", "", "http://127.0.0.1:8791"),
+            (
+                "claude-agent-sdk-2",
+                "http://127.0.0.1:8792",
+                "http://127.0.0.1:8792",
+            ),
+        ] {
+            let mut profile = anthropic(base_url);
+            assert!(repair_gateway_provider(id, &mut profile), "{id}");
+            assert_eq!(profile.kind, "claude-agent-sdk");
+            assert_eq!(profile.base_url, expected);
+            assert_eq!(profile.api_key_secret, "claude_gateway_token");
+            assert!(!repair_gateway_provider(id, &mut profile));
+        }
+        for (id, base_url) in [
+            ("claude-agent-sdk", "https://api.anthropic.com/v1"),
+            ("claude-agent-sdk", "http://192.168.1.5:8791"),
+            ("claude", ""),
+            ("claude-agent-sdk-x", ""),
+        ] {
+            let mut profile = anthropic(base_url);
+            assert!(
+                !repair_gateway_provider(id, &mut profile),
+                "{id} {base_url}"
+            );
+            assert_eq!(profile.kind, "anthropic");
+            assert_eq!(profile.base_url, base_url);
+        }
+        assert!(is_gateway_provider_id("claude-agent-sdk-12"));
+        assert!(!is_gateway_provider_id("claude-agent-sdk-"));
+    }
+
     use super::*;
 
     fn config_with_root(root: &Path) -> Config {

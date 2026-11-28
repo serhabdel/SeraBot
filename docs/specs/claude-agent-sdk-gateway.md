@@ -118,6 +118,48 @@ back to the manual URL and a pasted code.
 `/v1/auth/*` endpoints require the gateway bearer token like every other
 `/v1/*` route.
 
+## Managed install (0.74.37) — no manual `pip install`
+
+`server.py` and `requirements.txt` (pinned with `==`) are compiled into the
+server binary. When SeraBot has to start a gateway it:
+
+1. Writes `server.py` to `claude-gateway-runtime/` beside the database. An
+   explicit `[claude_gateway] script_path` is used instead when set. An existing
+   install (a `server.py` identical to this version's, with a `.venv`, `venv`
+   or system Python beside it that passes the import check) is used as is.
+2. Finds a Python 3.12 or newer (`python3`, `python`, `python3.1x`, and
+   `py -3` on Windows), creates `claude-gateway-runtime/venv` and runs
+   `pip install -r requirements.txt` there.
+3. After an import check, writes a marker with the requirements' SHA-256 into
+   the venv. Without a matching marker (new requirements, failed or
+   interrupted install) the venv is rebuilt from scratch. A gateway start whose
+   import check fails drops the marker too.
+
+An explicit `python_bin` wins and nothing is installed; `auto_install = false`
+(default `true`) does the same, using the Python found on the host. Both then
+run the existing `server.py` (or `script_path`) with the `.venv`/`venv` beside
+it. With `auto_start = false` nothing is installed.
+
+The install runs in the background, one at a time, with a 5-minute limit; boot
+and HTTP requests never wait for it. Meanwhile callers get `gateway_installing`
+(a chat turn gets a retryable `provider_down` failure with the same text). A
+failure is reported as `gateway_install_failed` for 60 seconds, after which the
+next call retries; `POST .../gateway-start` retries at once. `GET
+.../gateway-status` adds `install_state` (`ready` | `installing` | `failed`,
+or `null` when SeraBot installs nothing or has not tried) and
+`install_message`. Its `profiles` and `default_cli_login` are filled for the
+admin only.
+
+On Debian or Ubuntu the host needs `python3` (3.12+) and `python3-venv`. pip
+needs network access to its package index. It runs with a cleared environment
+(path, home, temp, locale, certificate and proxy variables only), so no server
+or gateway secret reaches it; logins in URLs are masked in error messages.
+
+The gateway child inherits the server's environment, including `PATH`. It looks
+for the CLI in `SERABOT_CLAUDE_CLI_PATH`, then `claude` on `PATH`, then the
+usual per-user install directories, then the binary the SDK wheel ships under
+`claude_agent_sdk/_bundled/`, so the managed install needs no separate CLI.
+
 ## 2. Multiple accounts = one gateway per Claude login, one provider each
 
 The gateway URL is per **provider**, validated as a strict loopback HTTP

@@ -827,3 +827,9 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 - [x] Version `0.74.35`, mobile `0.74.35+109`, `docs/release-0.74.35.md`, `README.md`, `tasks/todo.md`.
 - [ ] Owner: verify end-to-end against a real Claude Pro / Max / Ultra account on the server.
 
+## Release 0.74.37 — Claude plan sign-in fix and self-managed gateway
+
+- [x] Repair `claude-agent-sdk` providers saved as `anthropic`; new sign-in sheet.
+- [x] Managed venv with pinned gateway dependencies.
+- [x] Gateway environment isolation and SDK error reporting.
+- [ ] Owner: live sign-in and one real turn on the server.

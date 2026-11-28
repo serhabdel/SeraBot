@@ -1410,7 +1410,13 @@ impl UserProviderCredentials {
     /// best account. Healthy accounts come first (priority, then oldest); the
     /// legacy `default` credential sits where priority 0 puts it. `None` when
     /// the user has no account of their own (an admin grant may still apply).
-    fn pick_account(&self, user_id: &str, provider: &str) -> Result<Option<String>> {
+    /// A retired `default` credential under a gateway provider is passed over.
+    fn pick_account(
+        &self,
+        user_id: &str,
+        provider: &str,
+        profile: &ProviderConfig,
+    ) -> Result<Option<String>> {
         let accounts = self.refresher.accounts();
         let mut candidates: Vec<(i64, AccountStatus, String)> = accounts
             .store()
@@ -1423,6 +1429,7 @@ impl UserProviderCredentials {
             .store()
             .user_credential(user_id, provider)?
             .is_some()
+            && !self.retired_default(user_id, provider, profile)
         {
             let at = candidates
                 .iter()
@@ -1466,9 +1473,33 @@ impl ProviderCredentials for UserProviderCredentials {
                 .unwrap_or(false)
     }
 
+    fn retired_default(&self, user_id: &str, provider: &str, profile: &ProviderConfig) -> bool {
+        canonical_kind(&profile.kind).is_ok_and(|kind| kind == "claude-agent-sdk")
+            && matches!(
+                self.refresher
+                    .accounts()
+                    .credential(user_id, provider, DEFAULT_ACCOUNT),
+                Ok(Some(credential)) if is_stale_gateway_credential(&credential)
+            )
+    }
+
     fn client(&self, user_id: &str, provider: &str, profile: &ProviderConfig) -> Result<LlmClient> {
-        if let Some(account_id) = self.pick_account(user_id, provider)? {
-            return self.client_for_account(user_id, provider, profile, &account_id);
+        let mut tried = None;
+        while let Some(account_id) = self.pick_account(user_id, provider, profile)? {
+            let result = self.client_for_account(user_id, provider, profile, &account_id);
+            // A retired account was just parked: try the next one, once each.
+            if matches!(
+                result,
+                Err(SeraError::Rejected {
+                    code: "claude_oauth_retired",
+                    ..
+                })
+            ) && tried.as_ref() != Some(&account_id)
+            {
+                tried = Some(account_id);
+                continue;
+            }
+            return result;
         }
         // No account of the user's own: an admin grant, or nothing.
         let (owner, secret) = self
@@ -1546,6 +1577,13 @@ pub struct CredentialOwner<'a> {
     pub refresher: Option<&'a Arc<AccountRefresher>>,
 }
 
+/// Whether an account under a gateway provider holds a Claude credential (an
+/// old OAuth sign-in or key) instead of the gateway's bearer token.
+pub(crate) fn is_stale_gateway_credential(credential: &ProviderCredential) -> bool {
+    !credential.refresh_token.trim().is_empty()
+        || crate::auth_flows::gateway::is_claude_token(&credential.api_key)
+}
+
 /// Build one provider client from a resolved credential.
 ///
 /// `credential.api_key` is the bearer (an API key, or the access token for an
@@ -1567,6 +1605,23 @@ pub fn open_provider_client(
     }
     let endpoint = resolve_base_url(&profile.kind, &profile.base_url)?;
     let kind = canonical_kind(&profile.kind)?;
+    // A Claude credential left under a gateway provider (it was saved as
+    // `anthropic`) is never sent to the gateway as its bearer. The row stays.
+    if kind == "claude-agent-sdk" && is_stale_gateway_credential(credential) {
+        if owner.account_id != DEFAULT_ACCOUNT
+            && let Some(refresher) = owner.refresher
+        {
+            refresher.accounts().set_status(
+                owner.user_id,
+                owner.provider,
+                owner.account_id,
+                AccountStatus::NeedsReauth,
+                Some("retired Claude sign-in"),
+                None,
+            )?;
+        }
+        return Err(crate::auth_flows::claude::retired_account_error());
+    }
     // A Claude plan sign-in is an `anthropic` account that carries a refresh
     // token or a setup-token (`sk-ant-oat01-...`). It exists only for the
     // admin's own account, only while the operator has not turned `plan_oauth`

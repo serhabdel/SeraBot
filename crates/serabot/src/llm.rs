@@ -920,7 +920,17 @@ impl LlmClient {
                 &seen,
                 exchange,
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                // A refused Claude plan sign-in cannot be signed in to again.
+                SeraError::Rejected {
+                    code: "needs_reauth",
+                    ..
+                } if style == OAuthStyle::ClaudeRefresh => {
+                    crate::auth_flows::claude::retired_account_error()
+                }
+                other => other,
+            })?;
         self.adopt_credential(oauth, &credential);
         Ok(())
     }
@@ -983,7 +993,7 @@ impl LlmClient {
         match self.refresh_oauth(&used).await {
             Err(
                 error @ SeraError::Rejected {
-                    code: "needs_reauth",
+                    code: "needs_reauth" | "claude_oauth_retired",
                     ..
                 },
             ) => Err(error),

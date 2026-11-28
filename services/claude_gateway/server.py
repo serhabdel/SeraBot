@@ -53,7 +53,7 @@ from starlette.routing import Route
 
 logger = logging.getLogger("serabot.claude_gateway")
 
-GATEWAY_VERSION = "0.74.35"
+GATEWAY_VERSION = "0.74.37"
 TOKEN_ENV_VAR = "SERABOT_CLAUDE_GATEWAY_TOKEN"
 HOST_ENV_VAR = "SERABOT_CLAUDE_GATEWAY_HOST"
 STATE_DIR_ENV_VAR = "SERABOT_CLAUDE_GATEWAY_STATE_DIR"
@@ -113,6 +113,66 @@ _PRESERVED_CLAUDE_HOST_VARS = frozenset(
     }
 )
 
+# Host settings that would move billing off the account the turn is for: an
+# API key or token, another endpoint, or another cloud.
+_BILLING_OVERRIDE_VARS = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    }
+)
+
+# The host's own plan token, moved out of ``os.environ`` by
+# ``_scrub_process_env``; only the default account gets it back.
+_host_oauth_token: str | None = None
+
+# ``AssistantMessage.error`` values (SDK and bundled CLI) -> (status, code).
+_ASSISTANT_ERRORS: dict[str, tuple[int, str]] = {
+    "authentication_failed": (401, "auth_failed"),
+    "oauth_org_not_allowed": (401, "auth_failed"),
+    "account_on_hold": (401, "auth_failed"),
+    "verification_required": (401, "auth_failed"),
+    "cloud_credential_error": (401, "auth_failed"),
+    "rate_limit": (429, "rate_limited"),
+    "overloaded": (529, "overloaded"),
+    "billing_error": (402, "billing_failed"),
+    "model_not_found": (404, "model_not_found"),
+}
+_API_STATUS_ERRORS: dict[int, tuple[int, str]] = {
+    401: (401, "auth_failed"),
+    402: (402, "billing_failed"),
+    403: (401, "auth_failed"),
+    404: (404, "model_not_found"),
+    429: (429, "rate_limited"),
+    529: (529, "overloaded"),
+}
+# Wording the API uses for a request that is too large for the model.
+_CONTEXT_TOO_LONG_PHRASES = (
+    "prompt is too long",
+    "input is too long",
+    "context length",
+    "context_length_exceeded",
+    "context window",
+    "maximum context",
+    "too many tokens",
+    "exceeds the maximum number of tokens",
+    "request_too_large",
+)
+_FRIENDLY_ERRORS: dict[str, str] = {
+    "auth_failed": "Claude did not accept this account's sign-in. Sign in again.",
+    "rate_limited": "The Claude usage limit was hit; try again after it resets.",
+    "billing_failed": "Claude reported a billing problem on this account.",
+    "model_not_found": "Claude does not offer that model to this account.",
+    "turn_failed": "Claude could not finish the turn.",
+    "overloaded": "Claude is overloaded; try again shortly.",
+    "context_length_exceeded": "The conversation is too long for this model.",
+    "invalid_request": "Claude rejected the request.",
+}
+
 # Pending CLI sign-in flows: flow_id -> flow state dict.
 _pending_auth_flows: dict[str, dict[str, Any]] = {}
 
@@ -132,9 +192,11 @@ _USAGE_WINDOW_SPECS: tuple[tuple[str, str], ...] = (
 SUPPORTED_MODELS: list[dict[str, str]] = [
     {"id": "claude-sonnet-4-6"},
     {"id": "claude-opus-4-6"},
-    {"id": "claude-sonnet-4-5"},
     {"id": "claude-opus-4-5"},
     {"id": "claude-haiku-4-5"},
+    {"id": "claude-sonnet-5-5"},
+    {"id": "claude-opus-5-5"},
+    {"id": "claude-haiku-5-5"},
 ]
 
 MCP_SERVER_NAME = "serabot"
@@ -196,24 +258,42 @@ def _resolve_profile_dir(
     return validated, profile_dir
 
 
-def _clean_claude_env(
-    profile_dir: Path | None, strip_api_key: bool = False
-) -> dict[str, str]:
+def _is_stripped_env_var(key: str, value: str) -> bool:
+    """Whether a host variable must never reach a Claude CLI child."""
+    if key in _STRIPPED_CLAUDE_ENV_VARS or key in _BILLING_OVERRIDE_VARS:
+        return True
+    if key.startswith("CLAUDE_BG_"):
+        return True
+    if key.startswith("CLAUDE_CODE_HOST_") and key not in _PRESERVED_CLAUDE_HOST_VARS:
+        return True
+    return key == "AI_AGENT" and value.startswith("claude-code")
+
+
+def _scrub_process_env() -> None:
+    """Remove from ``os.environ`` what a Claude CLI child must not inherit.
+
+    The SDK starts the CLI with ``{**os.environ, **options.env}``, so a key
+    that is only missing from ``options.env`` still reaches the child.
+    """
+    global _host_oauth_token
+    token = os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    if token:
+        _host_oauth_token = token
+    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+    for key, value in list(os.environ.items()):
+        if _is_stripped_env_var(key, value):
+            os.environ.pop(key, None)
+
+
+def _clean_claude_env(profile_dir: Path | None) -> dict[str, str]:
     """Build a sanitized environment for spawning the Claude CLI / SDK."""
-    env: dict[str, str] = {}
-    for key, value in os.environ.items():
-        if key in _STRIPPED_CLAUDE_ENV_VARS:
-            continue
-        if key.startswith("CLAUDE_BG_"):
-            continue
-        if (
-            key.startswith("CLAUDE_CODE_HOST_")
-            and key not in _PRESERVED_CLAUDE_HOST_VARS
-        ):
-            continue
-        if key == "AI_AGENT" and value.startswith("claude-code"):
-            continue
-        env[key] = value
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not _is_stripped_env_var(key, value)
+    }
+    if _host_oauth_token:
+        env.setdefault("CLAUDE_CODE_OAUTH_TOKEN", _host_oauth_token)
 
     env["CLAUDE_AGENT_SDK_CLIENT_APP"] = f"serabot-gateway/{GATEWAY_VERSION}"
     env["DISABLE_AUTOUPDATER"] = "1"
@@ -223,16 +303,12 @@ def _clean_claude_env(
     else:
         env.pop("CLAUDE_CONFIG_DIR", None)
 
-    if strip_api_key:
-        env.pop("ANTHROPIC_API_KEY", None)
-
     _apply_claude_credential(env, profile_dir)
     return env
 
 
 PROFILE_TOKEN_FILE = "serabot-claude-token.json"
 _CLAUDE_TOKEN_RE = re.compile(r"^sk-ant-(oat|api)[0-9]{2}-[A-Za-z0-9_-]{16,400}$")
-_PLAN_AUTH_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 
 def _claude_token_kind(token: str) -> str | None:
@@ -280,20 +356,16 @@ def _store_profile_token(profile_dir: Path, token: str) -> str:
     return kind
 
 
-def _has_plan_login(profile_dir: Path | None) -> bool:
-    base = profile_dir if profile_dir is not None else Path.home() / ".claude"
-    return (base / ".credentials.json").is_file()
-
-
 def _apply_claude_credential(env: dict[str, str], profile_dir: Path | None) -> None:
     """Pick the Claude credential the CLI/SDK uses for one account.
 
-    - A stored ``claude setup-token`` token goes in ``CLAUDE_CODE_OAUTH_TOKEN``
-      and every API key is removed, so usage counts against the Claude plan.
+    ``env`` never carries a host API key (see ``_is_stripped_env_var``).
+
+    - A stored ``claude setup-token`` token goes in ``CLAUDE_CODE_OAUTH_TOKEN``,
+      so usage counts against the Claude plan.
     - A stored Console key goes in ``ANTHROPIC_API_KEY`` (pay-as-you-go).
-    - Otherwise a plan login (``claude auth login`` or a host
-      ``CLAUDE_CODE_OAUTH_TOKEN``) wins: an ``ANTHROPIC_API_KEY`` left in the
-      environment would silently switch it to API billing.
+    - Otherwise the CLI uses its own login (``claude auth login``), or the
+      host's ``CLAUDE_CODE_OAUTH_TOKEN`` for the default account.
 
     A named account never inherits the host's OAuth token: it uses only its
     own login.
@@ -301,19 +373,14 @@ def _apply_claude_credential(env: dict[str, str], profile_dir: Path | None) -> N
     if profile_dir is not None:
         env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     stored = _read_profile_token(profile_dir)
-    if stored is not None:
-        kind, token = stored
-        if kind == "oauth_token":
-            for name in _PLAN_AUTH_VARS:
-                env.pop(name, None)
-            env["CLAUDE_CODE_OAUTH_TOKEN"] = token
-        else:
-            env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-            env["ANTHROPIC_API_KEY"] = token
+    if stored is None:
         return
-    if env.get("CLAUDE_CODE_OAUTH_TOKEN") or _has_plan_login(profile_dir):
-        for name in _PLAN_AUTH_VARS:
-            env.pop(name, None)
+    kind, token = stored
+    if kind == "oauth_token":
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    else:
+        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        env["ANTHROPIC_API_KEY"] = token
 
 
 def _find_claude_cli() -> str | None:
@@ -748,9 +815,73 @@ def _redact_secrets(text: str) -> str:
     return redacted
 
 
+class TurnError(Exception):
+    """A turn the SDK reported as failed, already classified."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def _sdk_turn_error(
+    error: str | None, api_status: int | None, detail: str
+) -> TurnError:
+    """Classify an SDK error: its error word, then the API status, then text."""
+    known = _classify_api_error(error, api_status, detail)
+    if known is None:
+        status, code, _ = _classify_turn_error(RuntimeError(detail or error or ""))
+    else:
+        status, code = known
+    message = _FRIENDLY_ERRORS.get(code, _FRIENDLY_ERRORS["turn_failed"])
+    if error == "oauth_org_not_allowed":
+        message = "The Claude account's organization does not allow Agent SDK use."
+    reason = detail or error
+    if reason:
+        message = f"{message} {_redact_secrets(reason)}"
+    return TurnError(status, code, message)
+
+
+def _classify_api_error(
+    error: str | None, api_status: int | None, detail: str
+) -> tuple[int, str] | None:
+    """(status, code) from what the API itself reported, or ``None`` when
+    only the error text is left to go by."""
+    known = _ASSISTANT_ERRORS.get(error or "") or _API_STATUS_ERRORS.get(
+        api_status or 0
+    )
+    if known is not None:
+        return known
+    lower = detail.lower()
+    rejected = error == "invalid_request" or api_status in (400, 413)
+    if rejected or api_status is None:
+        if api_status == 413 or any(p in lower for p in _CONTEXT_TOO_LONG_PHRASES):
+            return 413, "context_length_exceeded"
+    if rejected:
+        # The API answers an empty credit balance with a plain 400.
+        if "credit balance" in lower:
+            return 402, "billing_failed"
+        return 400, "invalid_request"
+    # Any other status, or a server error: words such as "oauth" in its text
+    # say nothing about the account.
+    if api_status is not None or error == "server_error":
+        return 502, "turn_failed"
+    return None
+
+
 def _classify_turn_error(exc: Exception) -> tuple[int, str, str]:
+    if isinstance(exc, TurnError):
+        return exc.status, exc.code, str(exc)
     if isinstance(exc, ImportError):
         return 503, "sdk_missing", "claude-agent-sdk is not installed"
+
+    api_status = getattr(exc, "api_error_status", None)
+    known = _classify_api_error(
+        None, api_status if isinstance(api_status, int) else None, str(exc)
+    )
+    if known is not None:
+        status, code = known
+        return status, code, _redact_secrets(str(exc))
 
     name = type(exc).__name__.lower()
     raw = str(exc)
@@ -780,9 +911,12 @@ def _classify_turn_error(exc: Exception) -> tuple[int, str, str]:
     ):
         return 401, "auth_failed", _redact_secrets(raw) or "authentication failed"
 
+    if "overloaded" in lower:
+        return 529, "overloaded", _redact_secrets(raw)
+
     if any(
         tok in lower
-        for tok in ("rate limit", "rate_limit", "429", "too many requests", "overloaded")
+        for tok in ("rate limit", "rate_limit", "429", "too many requests")
     ):
         return 429, "rate_limited", _redact_secrets(raw) or "rate limited"
 
@@ -902,6 +1036,7 @@ async def _run_turn(
         else (profile_dir.name if profile_dir is not None else "default")
     )
     sdk = _import_sdk()
+    _scrub_process_env()
 
     model = str(payload.get("model") or DEFAULT_MODEL)
     system = payload.get("system")
@@ -963,9 +1098,7 @@ async def _run_turn(
         )
         mcp_servers[MCP_SERVER_NAME] = mcp_server
 
-    clean_env = _clean_claude_env(
-        profile_dir, strip_api_key=(profile_dir is not None)
-    )
+    clean_env = _clean_claude_env(profile_dir)
     options = _build_agent_options(
         sdk,
         model=model,
@@ -986,6 +1119,11 @@ async def _run_turn(
     assistant_tool_calls: list[dict[str, Any]] = []
     seen_tool_ids: set[str] = set()
     usage: dict[str, Any] = {}
+    assistant_error: str | None = None
+    error_detail = ""
+    api_status: int | None = None
+    result_failed = False
+    saw_result = False
 
     stream = sdk.query(prompt=prompt, options=options)
     try:
@@ -998,6 +1136,16 @@ async def _run_turn(
                 }
 
             if _is_instance_or_attr(msg, assistant_msg_cls, "content"):
+                if getattr(msg, "error", None):
+                    # Its text is the CLI's error prose, not a reply. The
+                    # result that follows may add the API status.
+                    assistant_error = str(msg.error)
+                    error_detail = " ".join(
+                        str(block.text)
+                        for block in getattr(msg, "content", []) or []
+                        if isinstance(getattr(block, "text", None), str)
+                    )
+                    continue
                 for block in getattr(msg, "content", []) or []:
                     is_tool_block = (
                         isinstance(tool_use_block_cls, type)
@@ -1039,14 +1187,43 @@ async def _run_turn(
                 msg_usage = getattr(msg, "usage", None)
                 if isinstance(msg_usage, dict):
                     usage = msg_usage
+                subtype = str(getattr(msg, "subtype", "") or "")
+                if getattr(msg, "is_error", False) or subtype.startswith("error"):
+                    result_failed = True
+                    api_status = getattr(msg, "api_error_status", None)
+                    errors = getattr(msg, "errors", None)
+                    error_detail = (
+                        "; ".join(str(e) for e in errors or [])
+                        or str(getattr(msg, "result", None) or "")
+                        or error_detail
+                        or subtype
+                    )
+                    break
+                # A ``system`` message has a ``subtype`` too.
+                if isinstance(result_msg_cls, type) and isinstance(msg, result_msg_cls):
+                    saw_result = True
                 if not text_parts and isinstance(getattr(msg, "result", None), str):
                     text_parts.append(msg.result)
+    except Exception as exc:
+        # The exception may be all that carries the API status.
+        if api_status is None:
+            api_status = getattr(exc, "api_error_status", None)
+        # A handed-over tool call ends this query's part in the turn, so a
+        # later failure does not undo it. An error the CLI already reported
+        # says more than the exception that follows it.
+        if not (captured_calls or assistant_tool_calls or assistant_error):
+            raise
     finally:
         aclose = getattr(stream, "aclose", None)
         if callable(aclose):
             await aclose()
 
     tool_calls = assistant_tool_calls or captured_calls
+    if not tool_calls:
+        if assistant_error or result_failed:
+            raise _sdk_turn_error(assistant_error, api_status, error_detail)
+        if not saw_result and not text_parts:
+            raise _sdk_turn_error(None, None, "the query ended without a reply")
     finish_reason = "tool_use" if tool_calls else "stop"
 
     return {
@@ -1252,7 +1429,7 @@ def _spawn_login(cli_path: str, profile_dir: Path | None) -> dict[str, Any]:
     and — when ``$BROWSER`` could be captured — the automatic URL with the
     CLI's loopback callback.
     """
-    env = _clean_claude_env(profile_dir, strip_api_key=True)
+    env = _clean_claude_env(profile_dir)
     env.pop("NO_BROWSER", None)
     capture = _make_browser_capture()
     url_file: Path | None = None
@@ -2203,6 +2380,7 @@ async def auth_verify(request: Request) -> JSONResponse:
 async def lifespan(_app: Starlette):
     env_host = os.environ.get(HOST_ENV_VAR, DEFAULT_HOST)
     validate_loopback_host(env_host)
+    _scrub_process_env()
     try:
         yield
     finally:
