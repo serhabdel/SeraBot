@@ -581,6 +581,22 @@ pub(super) async fn test_provider_account(
         return Ok(reply(false, "egress_not_approved", 0));
     }
     if kind == "claude-agent-sdk" {
+        // An old Claude sign-in left under this provider has nothing to verify.
+        if state
+            .accounts
+            .credential(&user.id, &id, &account_id)?
+            .is_some_and(|c| crate::providers::is_stale_gateway_credential(&c))
+        {
+            state.accounts.set_status(
+                &user.id,
+                &id,
+                &account_id,
+                AccountStatus::NeedsReauth,
+                Some("retired Claude sign-in"),
+                None,
+            )?;
+            return Ok(reply(false, "needs_reauth", 0));
+        }
         let endpoint = gateway_endpoint(&state, &user, &id, &profile, &kind)?
             .ok_or_else(|| SeraError::Internal("gateway provider without an endpoint".into()))?;
         if state.config.claude_gateway.auto_start {
@@ -699,7 +715,7 @@ pub(super) async fn test_provider_account(
             (true, "ok", models.len())
         }
         Err(SeraError::Rejected {
-            code: "needs_reauth",
+            code: "needs_reauth" | "claude_oauth_retired",
             ..
         }) => (false, "needs_reauth", 0),
         Err(error) => match classify_llm(&error) {
@@ -1061,6 +1077,9 @@ pub(super) async fn provider_gateway_status(
     } else {
         None
     };
+    let install = state
+        .claude_gateway
+        .install_state(&state.config.claude_gateway);
     let health = crate::auth_flows::gateway::gateway_health(&base_url)
         .await
         .ok();
@@ -1093,14 +1112,22 @@ pub(super) async fn provider_gateway_status(
         .or_else(|| health.as_ref().and_then(|v| v.get("cli_version")))
         .cloned()
         .unwrap_or(Value::Null);
-    let default_cli_login = auth_status
-        .as_ref()
-        .and_then(|v| v.get("default_cli_login"))
-        .or_else(|| health.as_ref().and_then(|v| v.get("default_cli_login")))
-        .cloned()
-        .unwrap_or(Value::Null);
+    // Every account's email and organization, and the server's own login,
+    // are for the admin only.
+    let is_admin = user.role == UserRole::Admin;
+    let default_cli_login = if is_admin {
+        auth_status
+            .as_ref()
+            .and_then(|v| v.get("default_cli_login"))
+            .or_else(|| health.as_ref().and_then(|v| v.get("default_cli_login")))
+            .cloned()
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Bool(false)
+    };
     let profiles = auth_status
         .as_ref()
+        .filter(|_| is_admin)
         .and_then(|v| v.get("profiles"))
         .cloned()
         .unwrap_or_else(|| json!([]));
@@ -1114,6 +1141,8 @@ pub(super) async fn provider_gateway_status(
         "default_cli_login": default_cli_login,
         "profiles": profiles,
         "start_error": start_error,
+        "install_state": install.as_ref().map(|state| state.word()),
+        "install_message": install.as_ref().and_then(|state| state.message()),
     })))
 }
 
@@ -1133,6 +1162,7 @@ pub(super) async fn provider_gateway_start(
     }
     let base_url = crate::providers::resolve_base_url(&kind, &profile.base_url)?;
     let token = ensure_gateway_token(&state, &user, &id, &profile)?;
+    state.claude_gateway.retry_install();
     let start_state = state
         .claude_gateway
         .ensure_running(&base_url, &token, &state.config.claude_gateway)
@@ -1241,6 +1271,8 @@ pub(super) async fn provider_gateway_import_cli(
     Extension(user): Extension<ActingUser>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
+    // The server's own `claude` login belongs to whoever runs the server.
+    require_admin(&user)?;
     let (profile, kind) = provider_context(&state, &id)?;
     let endpoint = gateway_endpoint(&state, &user, &id, &profile, &kind)?.ok_or_else(|| {
         SeraError::Rejected {

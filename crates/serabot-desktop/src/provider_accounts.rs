@@ -317,8 +317,10 @@ fn is_plan_kind(kind: &str) -> bool {
 /// The ways to add an account to `provider`. The server's own list of
 /// sign-in flows wins; an older server that sends none falls back to what
 /// the preset documents. A sign-in-only provider offers no key. Anthropic
-/// uses official API keys only.
+/// uses official API keys only. The provider's own kind decides: a preset of a
+/// different kind (matched by id) is ignored.
 pub fn add_methods(provider: &ProviderStatus, preset: Option<&ProviderPreset>) -> Vec<AddMethod> {
+    let preset = preset.filter(|p| provider.kind.is_empty() || p.kind == provider.kind);
     if provider.kind == "claude-agent-sdk" || preset.is_some_and(|p| p.kind == "claude-agent-sdk") {
         // Browser sign-in is first (preferred), followed by 1-year Setup Token,
         // and a separate Console API key tab.
@@ -354,6 +356,19 @@ pub fn add_methods(provider: &ProviderStatus, preset: Option<&ProviderPreset>) -
         }
     }
     methods
+}
+
+/// A Claude Agent provider saved as another kind, which the server could not
+/// repair (it points somewhere else). `None` for every other provider.
+pub fn kind_mismatch_notice(provider: &ProviderStatus) -> Option<&'static str> {
+    let rest = provider.id.strip_prefix("claude-agent-sdk")?;
+    let gateway_id = rest.is_empty()
+        || rest
+            .strip_prefix('-')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (gateway_id && !provider.kind.is_empty() && provider.kind != "claude-agent-sdk").then_some(
+        "This provider was saved as the wrong type, so Claude sign-in cannot work on it. Remove it, then add Claude Agent (Pro / Max / Ultra) again.",
+    )
 }
 
 /// The risk line to show beside a plan sign-in. The server's own text wins;
@@ -469,7 +484,7 @@ pub fn gateway_error_message(code: &str) -> Option<&'static str> {
             "The Claude Code CLI (`claude`) is not installed or not on PATH on the gateway host. Install `@anthropic-ai/claude-code` and restart the gateway.",
         ),
         "claude_oauth_retired" => Some(
-            "Anthropic shut down third-party claude.ai OAuth in 2026. Use an Anthropic Console API key, the Claude Agent SDK Gateway, or Desktop ACP instead.",
+            "This Claude sign-in is retired. Add a Claude Agent (Pro / Max / Ultra) account instead, or use an Anthropic Console API key.",
         ),
         "gateway_unauthorized" => Some(
             "The gateway rejected the bearer token (401). Generate a new token or update the token in both the gateway environment and SeraBot.",
@@ -630,58 +645,6 @@ pub fn summary_line(accounts: &[ProviderAccount]) -> String {
         "accounts"
     };
     format!("{} {noun}, {ready} ready", accounts.len())
-}
-
-/// Parse a pasted Claude OAuth callback URL (`http://localhost:54545/callback?code=...&state=...`)
-/// or `code#state` string into `(code, state)`.
-pub fn parse_claude_callback(raw: &str) -> Option<(String, String)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.contains("://") || trimmed.starts_with('/') || trimmed.contains("code=") {
-        let query = trimmed
-            .split_once('?')
-            .map(|(_, q)| q)
-            .unwrap_or(trimmed)
-            .split('#')
-            .next()
-            .unwrap_or("");
-        let mut code = None;
-        let mut state = None;
-        for pair in query.split('&') {
-            let Some((k, v)) = pair.split_once('=') else {
-                continue;
-            };
-            match k {
-                "code" if !v.is_empty() => code = Some(v.to_owned()),
-                "state" if !v.is_empty() => state = Some(v.to_owned()),
-                _ => {}
-            }
-        }
-        return match (code, state) {
-            (Some(c), Some(s))
-                if !c.chars().any(char::is_whitespace) && !s.chars().any(char::is_whitespace) =>
-            {
-                Some((c, s))
-            }
-            _ => None,
-        };
-    }
-    let (code, state) = trimmed.split_once('#')?;
-    if code.is_empty()
-        || state.is_empty()
-        || code.chars().any(char::is_whitespace)
-        || state.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    Some((code.to_owned(), state.to_owned()))
-}
-
-/// Build the loopback callback request path for a pasted Claude `(code, state)`.
-pub fn claude_callback_path(code: &str, state: &str) -> String {
-    format!("/callback?code={code}&state={state}")
 }
 
 #[cfg(test)]
@@ -887,43 +850,79 @@ mod tests {
 
     #[test]
     fn add_methods_follow_the_server_then_the_preset() {
+        let provider = |kind: &str, auth: &str, signin: &[&str]| ProviderStatus {
+            kind: kind.into(),
+            ..provider(auth, signin)
+        };
         // Key-only provider.
-        let plain = provider("api_key", &[]);
+        let plain = provider("openai", "api_key", &[]);
         assert_eq!(add_methods(&plain, preset_for("openai")), [AddMethod::Key]);
         // OpenRouter: a key or a browser sign-in.
         assert_eq!(
-            add_methods(&provider("api_key", &["pkce"]), preset_for("openrouter")),
+            add_methods(
+                &provider("openrouter", "api_key", &["pkce"]),
+                preset_for("openrouter")
+            ),
             [AddMethod::Key, AddMethod::Browser]
         );
         // Antigravity: sign-in only, no key box, even on an older server.
         assert_eq!(
-            add_methods(&provider("oauth", &[]), preset_for("antigravity")),
+            add_methods(
+                &provider("google-antigravity", "oauth", &[]),
+                preset_for("antigravity")
+            ),
             [AddMethod::Browser]
         );
         // Muse: a device code only.
         assert_eq!(
-            add_methods(&provider("oauth", &["device"]), preset_for("muse-code")),
+            add_methods(
+                &provider("muse-code", "oauth", &["device"]),
+                preset_for("muse-code")
+            ),
             [AddMethod::Device]
         );
         // Claude: API keys only, even if an older server lists pkce.
         assert_eq!(
-            add_methods(&provider("api_key", &[]), preset_for("anthropic")),
+            add_methods(
+                &provider("anthropic", "api_key", &[]),
+                preset_for("anthropic")
+            ),
             [AddMethod::Key]
         );
         assert_eq!(
-            add_methods(&provider("api_key", &["pkce"]), preset_for("anthropic")),
+            add_methods(
+                &provider("anthropic", "api_key", &["pkce"]),
+                preset_for("anthropic")
+            ),
             [AddMethod::Key]
         );
         // Claude Agent (Pro / Max / Ultra): Browser first, then SetupToken, then API Key.
         assert_eq!(
             add_methods(
-                &provider("api_key", &["pkce"]),
+                &provider("claude-agent-sdk", "api_key", &["pkce"]),
                 preset_for("claude-agent-sdk")
             ),
             [AddMethod::Browser, AddMethod::SetupToken, AddMethod::Key]
         );
+        // An id match never overrides the real kind.
+        let mut wrong = provider("anthropic", "api_key", &["pkce"]);
+        wrong.id = "claude-agent-sdk".into();
+        assert_eq!(
+            add_methods(&wrong, preset_for("claude-agent-sdk")),
+            [AddMethod::Key]
+        );
+        assert!(kind_mismatch_notice(&wrong).unwrap().contains("Remove it"));
+        wrong.kind = "claude-agent-sdk".into();
+        assert_eq!(kind_mismatch_notice(&wrong), None);
+        assert_eq!(kind_mismatch_notice(&plain), None);
         // A local server needs nothing.
-        assert!(add_methods(&provider("none", &[]), preset_for("ollama")).is_empty());
+        assert!(
+            add_methods(
+                &provider("openai-compatible", "none", &[]),
+                preset_for("ollama")
+            )
+            .is_empty()
+        );
         assert_eq!(AddMethod::Device.flow(), Some("device"));
         assert_eq!(AddMethod::Key.flow(), None);
         assert_eq!(AddMethod::SetupToken.flow(), None);
@@ -932,6 +931,10 @@ mod tests {
     #[test]
     fn a_plan_sign_in_carries_its_risk_and_a_key_does_not() {
         use crate::provider_presets::PLAN_RISK_GOOGLE;
+        let provider = |auth: &str, signin: &[&str]| ProviderStatus {
+            kind: String::new(),
+            ..provider(auth, signin)
+        };
         // Antigravity always rides on a Google consumer client.
         assert_eq!(
             risk_text(&provider("oauth", &["pkce"]), preset_for("antigravity")).as_deref(),
@@ -1248,33 +1251,6 @@ mod tests {
             Some(&kinded("google-antigravity", "oauth", &["pkce"])),
             agy
         ));
-    }
-
-    #[test]
-    fn claude_callback_parser_accepts_urls_and_code_hash_state() {
-        assert_eq!(
-            parse_claude_callback("http://localhost:54545/callback?code=abc123&state=xyz789"),
-            Some(("abc123".to_owned(), "xyz789".to_owned()))
-        );
-        assert_eq!(
-            parse_claude_callback("  abc123#xyz789  "),
-            Some(("abc123".to_owned(), "xyz789".to_owned()))
-        );
-        assert_eq!(
-            parse_claude_callback("code=abc123&state=xyz789"),
-            Some(("abc123".to_owned(), "xyz789".to_owned()))
-        );
-        assert_eq!(
-            claude_callback_path("abc123", "xyz789"),
-            "/callback?code=abc123&state=xyz789"
-        );
-        assert_eq!(parse_claude_callback(""), None);
-        assert_eq!(parse_claude_callback("abc123#"), None);
-        assert_eq!(parse_claude_callback("#xyz789"), None);
-        assert_eq!(
-            parse_claude_callback("http://localhost:54545/callback?error=access_denied"),
-            None
-        );
     }
 
     #[test]

@@ -170,6 +170,9 @@ impl Config {
         config.base_dir = parent
             .canonicalize()
             .unwrap_or_else(|_| parent.to_path_buf());
+        for (id, profile) in &mut config.llm.providers {
+            crate::admin::repair_gateway_provider(id, profile);
+        }
         config.validate()?;
         let overlay_path = crate::admin::AdminOverlay::path_for(&config);
         match crate::admin::AdminOverlay::load(&overlay_path) {
@@ -474,6 +477,13 @@ impl Config {
 
     pub fn database_path(&self) -> PathBuf {
         self.path(&self.database.path)
+    }
+
+    /// Where SeraBot keeps the Claude Agent SDK gateway script and its venv:
+    /// beside the database, which is writable under the service sandbox.
+    pub fn claude_gateway_runtime_dir(&self) -> PathBuf {
+        self.database_path()
+            .with_file_name("claude-gateway-runtime")
     }
 
     /// Resolve a writable runtime directory. Tries `self.path(configured)`
@@ -4690,6 +4700,10 @@ pub struct ClaudeGatewayConfig {
     pub python_bin: String,
     #[serde(default)]
     pub script_path: String,
+    /// Install the gateway's Python packages into a SeraBot-managed venv.
+    /// Ignored when `python_bin` is set.
+    #[serde(default = "default_true")]
+    pub auto_install: bool,
 }
 
 impl Default for ClaudeGatewayConfig {
@@ -4702,6 +4716,7 @@ impl Default for ClaudeGatewayConfig {
             auto_start: true,
             python_bin: String::new(),
             script_path: String::new(),
+            auto_install: true,
         }
     }
 }

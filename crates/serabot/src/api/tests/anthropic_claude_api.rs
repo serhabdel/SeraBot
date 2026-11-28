@@ -718,6 +718,24 @@ async fn claude_agent_sdk_gateway_status_token_import_and_signin_flow() {
     assert_eq!(gw_status["token_configured"], true);
     assert_eq!(gw_status["auth_ok"], true);
     assert_eq!(gw_status["profiles"].as_array().unwrap().len(), 1);
+    assert!(gw_status["default_cli_login"].is_object(), "{gw_status}");
+
+    // A member never sees the gateway's accounts or the server's own login.
+    let (status, member_view) = send(
+        alice.clone(),
+        "GET",
+        "/v1/providers/claude-sdk/gateway-status".into(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{member_view}");
+    assert_eq!(member_view["auth_ok"], true);
+    assert_eq!(member_view["profiles"], json!([]));
+    assert_eq!(member_view["default_cli_login"], false);
+    assert!(
+        !member_view.to_string().contains("example.com"),
+        "{member_view}"
+    );
 
     // 4. Import existing CLI login.
     Mock::given(method("POST"))

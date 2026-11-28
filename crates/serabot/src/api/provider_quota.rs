@@ -573,7 +573,7 @@ impl QuotaReader for ClaudeGatewayQuota {
         base_url: &str,
     ) -> Result<Option<Value>> {
         let token = credential.api_key.trim();
-        if token.is_empty() {
+        if token.is_empty() || crate::providers::is_stale_gateway_credential(credential) {
             return Ok(None);
         }
         let raw_base = if !base_url.trim().is_empty() {

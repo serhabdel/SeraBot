@@ -925,6 +925,17 @@ impl Session {
     pub(super) fn gateway_cli_imported(&mut self, provider: String, done: crate::api::SigninDone) {
         self.accounts_ui.gateway_busy.remove(&provider);
         self.accounts_ui.gateway_errors.remove(&provider);
+        if self.accounts_ui.sheet_provider.as_deref() == Some(provider.as_str()) {
+            // The open sheet ends on "Signed in", like a browser sign-in.
+            self.accounts_ui.stop_flow();
+            self.accounts_ui.sheet_error = None;
+            let mut flow = ProviderFlow::new(&provider, FlowKind::Browser);
+            flow.apply(FlowMsg::Ended(FlowEnd::Done {
+                account_id: done.account_id.clone(),
+                created: done.created,
+            }));
+            self.accounts_ui.flow = Some(flow);
+        }
         self.admin_notice = Some(if done.created {
             "Connected existing Claude login.".into()
         } else {
@@ -979,6 +990,9 @@ impl Session {
                     .collect();
                 for id in target {
                     self.accounts_ui.gateway_busy.remove(&id);
+                    if self.accounts_ui.sheet_provider.as_deref() == Some(id.as_str()) {
+                        self.accounts_ui.sheet_error = Some(message.clone());
+                    }
                     self.accounts_ui.gateway_errors.insert(id, message.clone());
                 }
                 self.admin_error = Some(message);

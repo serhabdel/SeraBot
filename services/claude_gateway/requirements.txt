@@ -1,0 +1,4 @@
+# Keep in step with pyproject.toml.
+claude-agent-sdk==0.2.189
+starlette==1.10.0
+uvicorn==0.55.0

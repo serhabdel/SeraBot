@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui_widgets::StatusChip;
 use serabot_desktop::provider_accounts::{self as accounts, AddMethod, Move, QuotaView};
-use serabot_desktop::provider_flow::{self, FlowKind, FlowPhase};
+use serabot_desktop::provider_flow::{self, FlowKind, FlowPhase, StepState};
 use serabot_desktop::provider_presets::{ProviderPreset, provider_matches_preset};
 use serabot_desktop::theme::Tone;
 use serabot_desktop::{ProviderAccount, ProviderStatus};
@@ -18,14 +18,12 @@ const QUOTA_KINDS: [&str; 7] = [
 ];
 
 fn preset_of(provider: &ProviderStatus) -> Option<&'static ProviderPreset> {
+    let matches =
+        |preset: &&ProviderPreset| provider_matches_preset(&provider.id, &provider.kind, preset);
     provider_presets::presets()
         .iter()
-        .find(|preset| preset.id == provider.id)
-        .or_else(|| {
-            provider_presets::presets()
-                .iter()
-                .find(|preset| provider_matches_preset(&provider.id, &provider.kind, preset))
-        })
+        .find(|preset| preset.id == provider.id && matches(preset))
+        .or_else(|| provider_presets::presets().iter().find(matches))
 }
 
 /// A thin quota bar. The width eases only while motion is allowed.
@@ -430,6 +428,7 @@ pub(super) fn AddAccountSheet(session: Signal<Session>, overlay: Signal<Overlay>
         &provider.kind,
         branding::brand_label(&provider.kind),
     );
+    let mismatch = accounts::kind_mismatch_notice(&provider);
     let risk = accounts::risk_text(&provider, preset);
     let key_url = preset.map(|p| p.key_url).filter(|url| !url.is_empty());
     let key_revealed = show_key() && !key.is_empty();
@@ -437,6 +436,18 @@ pub(super) fn AddAccountSheet(session: Signal<Session>, overlay: Signal<Overlay>
     let kind = provider.kind.clone();
     let is_gateway = kind == "claude-agent-sdk";
     let pid = provider.id.clone();
+    let heading = if is_gateway {
+        "Add a Claude account".to_owned()
+    } else {
+        format!("Add account to {title}")
+    };
+    // The Claude sign-in view shows its own error beside its own retry.
+    let claude_view = is_gateway && method == Some(AddMethod::Browser);
+    let identity = flow
+        .as_ref()
+        .and_then(|f| f.account_id.as_deref())
+        .and_then(|id| provider.accounts.iter().find(|a| a.id == id))
+        .and_then(accounts::identity_line);
     let close = move |_| {
         session.write().close_add_account();
         overlay.set(Overlay::None);
@@ -447,7 +458,7 @@ pub(super) fn AddAccountSheet(session: Signal<Session>, overlay: Signal<Overlay>
             class: "sheet open",
             role: "dialog",
             "aria-modal": "true",
-            "aria-label": "Add account to {title}",
+            "aria-label": "{heading}",
             tabindex: "0",
             onkeydown: move |event: KeyboardEvent| {
                 if event.key() == Key::Escape {
@@ -457,13 +468,13 @@ pub(super) fn AddAccountSheet(session: Signal<Session>, overlay: Signal<Overlay>
                 }
             },
             div { class: "sheet-head",
-                h2 { class: "sheet-title", "Add account to {title}" }
+                h2 { class: "sheet-title", "{heading}" }
                 button {
                     class: "icon-btn escape-close",
                     r#type: "button",
                     title: "Close",
                     "aria-label": "Close",
-                    autofocus: true,
+                    autofocus: !claude_view,
                     onclick: close,
                     Icon { name: "x", size: 16 }
                 }
@@ -474,7 +485,20 @@ pub(super) fn AddAccountSheet(session: Signal<Session>, overlay: Signal<Overlay>
                         span { "{text}" }
                     }
                 }
-                if methods.len() > 1 {
+                if let Some(notice) = mismatch {
+                    div { class: "banner warn", role: "note",
+                        span { "{notice}" }
+                    }
+                }
+                if is_gateway && !claude_view {
+                    button {
+                        class: "btn ghost sm claude-back",
+                        r#type: "button",
+                        onclick: move |_| session.write().set_add_method(AddMethod::Browser),
+                        "\u{2190} Back to Sign in with Claude"
+                    }
+                }
+                if !is_gateway && methods.len() > 1 {
                     div { class: "seg method-seg", role: "group", "aria-label": "How to add the account",
                         for choice in methods.clone() {
                             button {
@@ -488,7 +512,7 @@ pub(super) fn AddAccountSheet(session: Signal<Session>, overlay: Signal<Overlay>
                         }
                     }
                 }
-                if let Some(message) = error {
+                if let Some(message) = error.clone().filter(|_| !claude_view) {
                     div { class: "banner err", role: "alert",
                         span { class: "grow", "{message}" }
                     }
@@ -603,6 +627,16 @@ pub(super) fn AddAccountSheet(session: Signal<Session>, overlay: Signal<Overlay>
                         }
                     }
                     }
+                    Some(AddMethod::Browser) if is_gateway => rsx! {
+                        ClaudeSignIn {
+                            session,
+                            flow: flow.clone(),
+                            identity,
+                            error,
+                            provider: pid.clone(),
+                            can_write,
+                        }
+                    },
                     Some(choice @ (AddMethod::Browser | AddMethod::Device)) => rsx! {
                         FlowPanel {
                             session,
@@ -638,7 +672,7 @@ pub(super) fn AddAccountSheet(session: Signal<Session>, overlay: Signal<Overlay>
                         if adding { "Adding..." } else { "Add account" }
                     }
                 }
-                if running {
+                if running && !is_gateway {
                     span { class: "tiny", role: "status", "Signing in\u{2026} you can cancel at any time." }
                 }
             }
@@ -659,13 +693,7 @@ fn FlowPanel(
     title: String,
     can_write: bool,
 ) -> Element {
-    let mut pasted_callback = use_signal(String::new);
-    let mut paste_error = use_signal(|| Option::<String>::None);
-    let mut gateway_code = use_signal(String::new);
-    let gateway_completing = session.read().accounts_ui.gateway_completing;
     let device = method == AddMethod::Device;
-    let is_claude_pkce = !device && kind == "anthropic";
-    let is_gateway_pkce = !device && kind == "claude-agent-sdk";
     let is_browser_device = device && kind == "mistral";
     let Some(flow) = flow else {
         return rsx! {
@@ -676,10 +704,6 @@ fn FlowPanel(
                 p { class: "muted",
                     if device && !is_browser_device {
                         "You get a short code to type on {title}'s own page. This window updates when it is approved."
-                    } else if is_claude_pkce {
-                        "Your browser opens {title}'s sign-in page (port 54545). Sign in there, or paste the callback URL or code#state if the redirect does not complete."
-                    } else if is_gateway_pkce {
-                        "Your browser opens Claude's sign-in page. Approve there and this window finishes by itself."
                     } else {
                         "Your browser opens {title}'s sign-in page. Sign in there, then come back."
                     }
@@ -722,33 +746,6 @@ fn FlowPanel(
     let device_flow = flow.kind == FlowKind::Device;
     let retry_provider = provider.clone();
     let retry_kind = kind.clone();
-    let submit_pasted = Callback::new(move |()| {
-        let raw = pasted_callback();
-        let Some((cb_code, cb_state)) = accounts::parse_claude_callback(&raw) else {
-            paste_error.set(Some(
-                "Paste the full callback URL (with code and state) or code#state.".to_owned(),
-            ));
-            return;
-        };
-        paste_error.set(None);
-        let path = accounts::claude_callback_path(&cb_code, &cb_state);
-        std::thread::spawn(move || {
-            use std::io::Write as _;
-            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 54545));
-            let stream =
-                std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))
-                    .or_else(|_| {
-                        let v6 = std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 54545));
-                        std::net::TcpStream::connect_timeout(&v6, std::time::Duration::from_secs(2))
-                    });
-            if let Ok(mut conn) = stream {
-                let req = format!(
-                    "GET {path} HTTP/1.1\r\nHost: localhost:54545\r\nConnection: close\r\n\r\n"
-                );
-                let _ = conn.write_all(req.as_bytes());
-            }
-        });
-    });
     rsx! {
         div { class: "{panel_class}", "aria-live": "polite",
             p { class: "flow-title", "{headline}" }
@@ -815,123 +812,8 @@ fn FlowPanel(
                         p { class: "flow-link", "{page}" }
                     }
                 }
-                if !device_flow {
-                    if is_claude_pkce {
-                        div { class: "field",
-                            label { class: "field-label", r#for: "claude-callback-input",
-                                "Paste callback URL or code#state"
-                            }
-                            p { class: "hint",
-                                "In case port 54545 is blocked or your browser is on another machine, paste the callback URL or code#state from Claude here:"
-                            }
-                            div { class: "row",
-                                input {
-                                    id: "claude-callback-input",
-                                    class: "input grow",
-                                    autocomplete: "off",
-                                    spellcheck: false,
-                                    value: "{pasted_callback}",
-                                    placeholder: "http://localhost:54545/callback?code=...&state=... or code#state",
-                                    oninput: move |event| {
-                                        pasted_callback.set(event.value());
-                                        paste_error.set(None);
-                                    },
-                                    onkeydown: move |event: KeyboardEvent| {
-                                        if event.key() == Key::Enter {
-                                            event.prevent_default();
-                                            submit_pasted.call(());
-                                        }
-                                    },
-                                }
-                                button {
-                                    class: "btn primary sm",
-                                    r#type: "button",
-                                    disabled: pasted_callback().trim().is_empty(),
-                                    onclick: move |_| submit_pasted.call(()),
-                                    "Complete sign-in"
-                                }
-                            }
-                            if let Some(err) = paste_error() {
-                                p { class: "field-error", role: "alert", "{err}" }
-                            }
-                        }
-                    } else if is_gateway_pkce {
-                        if let Some(flow_id) = flow.flow_id.clone() {
-                            div { class: "field gateway-paste",
-                                label { class: "field-label", r#for: "gateway-auth-code-input",
-                                    "On a remote server, or browser showed a code?"
-                                }
-                                p { class: "hint",
-                                    "If the page did not finish automatically, open the code page, approve, and paste the code#state it shows (or paste the whole localhost redirect URL)."
-                                }
-                                if let Some(manual) = flow.manual_url.clone() {
-                                    div { class: "route-actions",
-                                        button {
-                                            class: "btn ghost sm",
-                                            r#type: "button",
-                                            onclick: move |_| session.write().open_in_browser(manual.clone()),
-                                            Icon { name: "external", size: 14 }
-                                            "Open code page"
-                                        }
-                                    }
-                                }
-                                div { class: "row",
-                                    input {
-                                        id: "gateway-auth-code-input",
-                                        class: "input grow",
-                                        "aria-label": "Sign-in code",
-                                        autocomplete: "off",
-                                        spellcheck: false,
-                                        value: "{gateway_code}",
-                                        placeholder: "code#state, or http://localhost:…/callback?…",
-                                        oninput: move |event| gateway_code.set(event.value()),
-                                        onkeydown: {
-                                            let provider = provider.clone();
-                                            let flow_id = flow_id.clone();
-                                            move |event: KeyboardEvent| {
-                                                if event.key() == Key::Enter {
-                                                    event.prevent_default();
-                                                    let code = gateway_code();
-                                                    if !code.trim().is_empty() && can_write && !gateway_completing {
-                                                        session.write().complete_gateway_signin(
-                                                            provider.clone(),
-                                                            flow_id.clone(),
-                                                            code,
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    }
-                                    button {
-                                        class: "btn primary sm",
-                                        r#type: "button",
-                                        disabled: !can_write || gateway_completing || gateway_code().trim().is_empty(),
-                                        onclick: {
-                                            let provider = provider.clone();
-                                            let flow_id = flow_id.clone();
-                                            move |_| {
-                                                session.write().complete_gateway_signin(
-                                                    provider.clone(),
-                                                    flow_id.clone(),
-                                                    gateway_code(),
-                                                );
-                                            }
-                                        },
-                                        if gateway_completing { "Checking\u{2026}" } else { "Finish sign-in" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
             if bad || flow.phase == FlowPhase::Cancelled {
-                if is_claude_pkce && bad {
-                    p { class: "hint",
-                        "Claude redirects to localhost:54545/callback. If port 54545 is blocked, free that port or use an Anthropic API key instead."
-                    }
-                }
                 div { class: "route-actions",
                     button {
                         class: "btn primary sm",
@@ -945,6 +827,230 @@ fn FlowPanel(
                             )
                         },
                         "Try again"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// "Sign in with Claude" for a Claude Agent provider: one primary action, three
+/// numbered steps, a paste-code fallback and the other ways to add an account.
+/// Sign-in runs only through the server's gateway (`claude auth login`).
+#[component]
+fn ClaudeSignIn(
+    session: Signal<Session>,
+    flow: Option<provider_flow::ProviderFlow>,
+    identity: Option<String>,
+    error: Option<String>,
+    provider: String,
+    can_write: bool,
+) -> Element {
+    let mut code = use_signal(String::new);
+    let status_provider = provider.clone();
+    // Whether the server already holds a Claude login it can hand over.
+    use_effect(move || {
+        let needs_fetch = {
+            let s = session.read();
+            s.ready()
+                && s.state.connected
+                && !s
+                    .accounts_ui
+                    .gateway_statuses
+                    .contains_key(&status_provider)
+                && !s.accounts_ui.gateway_busy.contains_key(&status_provider)
+                && !s.accounts_ui.gateway_errors.contains_key(&status_provider)
+        };
+        if needs_fetch {
+            session.write().check_gateway_status(&status_provider);
+        }
+    });
+    let (completing, server_login, importing) = {
+        let s = session.read();
+        (
+            s.accounts_ui.gateway_completing,
+            s.is_admin()
+                && s.accounts_ui
+                    .gateway_statuses
+                    .get(&provider)
+                    .is_some_and(|status| status.default_cli_login),
+            s.accounts_ui.gateway_busy.get(&provider) == Some(&"import"),
+        )
+    };
+    let phase = flow.as_ref().map(|f| f.phase.clone());
+    let running = phase.as_ref().is_some_and(|p| !p.is_final());
+    let done = matches!(phase, Some(FlowPhase::Done { .. }));
+    let failed = matches!(
+        phase,
+        Some(FlowPhase::Denied(_) | FlowPhase::Failed(_) | FlowPhase::Expired)
+    );
+    let reason = error.or_else(|| {
+        flow.as_ref()
+            .filter(|_| failed)
+            .map(|f| f.detail().unwrap_or_else(|| f.headline().to_owned()))
+    });
+    let steps = flow
+        .as_ref()
+        .filter(|_| running || done)
+        .map(|f| provider_flow::claude_steps(f, identity.as_deref()));
+    let waiting = flow
+        .as_ref()
+        .filter(|f| f.phase == FlowPhase::Waiting)
+        .cloned();
+    let start_provider = provider.clone();
+    let import_provider = provider.clone();
+    let submit_provider = provider.clone();
+    let submit = Callback::new(move |flow_id: String| {
+        if !code().trim().is_empty() && can_write && !completing {
+            session
+                .write()
+                .complete_gateway_signin(submit_provider.clone(), flow_id, code());
+        }
+    });
+    rsx! {
+        div { class: "claude-signin",
+            if !done {
+                p { class: "muted",
+                    "Use your Claude Pro, Max or Ultra plan. You approve in your browser; this window finishes by itself."
+                }
+            }
+            if let Some(reason) = reason {
+                div { class: "banner err", role: "alert",
+                    span { class: "grow", "{reason}" }
+                }
+            }
+            if !running && !done {
+                button {
+                    class: "btn primary claude-primary",
+                    r#type: "button",
+                    disabled: !can_write,
+                    autofocus: true,
+                    onclick: move |_| {
+                        session.write().start_provider_signin(
+                            start_provider.clone(),
+                            "claude-agent-sdk".to_owned(),
+                            AddMethod::Browser,
+                        )
+                    },
+                    if failed { "Try again" } else { "Sign in with Claude" }
+                }
+            }
+            if let Some(steps) = steps {
+                ol { class: "claude-steps", "aria-live": "polite",
+                    for (index, (text, state)) in steps.into_iter().enumerate() {
+                        li {
+                            key: "{index}",
+                            class: match state {
+                                StepState::Todo => "claude-step",
+                                StepState::Active => "claude-step is-active",
+                                StepState::Done => "claude-step is-done",
+                            },
+                            "aria-current": if state == StepState::Active { "step" } else { "false" },
+                            span { class: "claude-step-mark", "aria-hidden": "true",
+                                if state == StepState::Done { "\u{2713}" } else { "{index + 1}" }
+                            }
+                            span { "{text}" }
+                        }
+                    }
+                }
+            }
+            if running {
+                div { class: "route-actions",
+                    if let Some(page) = waiting.as_ref().and_then(|f| f.url.clone()) {
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| session.write().open_in_browser(page.clone()),
+                            Icon { name: "external", size: 14 }
+                            "Open page again"
+                        }
+                    }
+                    button {
+                        class: "btn ghost sm",
+                        r#type: "button",
+                        onclick: move |_| session.write().cancel_provider_signin(),
+                        "Cancel sign-in"
+                    }
+                }
+            }
+            if let Some(flow) = waiting {
+                if let Some(flow_id) = flow.flow_id.clone() {
+                    details { class: "claude-more", open: flow.paste_only,
+                        summary {
+                            if flow.paste_only {
+                                "Paste the sign-in code"
+                            } else {
+                                "Browser showed a code, or did not finish?"
+                            }
+                        }
+                        p { class: "hint",
+                            "Approve on the code page, then paste the code#state it shows (or the whole localhost address from your browser)."
+                        }
+                        if let Some(manual) = flow.manual_url.clone() {
+                            button {
+                                class: "btn ghost sm",
+                                r#type: "button",
+                                onclick: move |_| session.write().open_in_browser(manual.clone()),
+                                Icon { name: "external", size: 14 }
+                                "Open code page"
+                            }
+                        }
+                        div { class: "row",
+                            input {
+                                class: "input grow",
+                                "aria-label": "Sign-in code",
+                                autocomplete: "off",
+                                spellcheck: false,
+                                value: "{code}",
+                                placeholder: "code#state",
+                                oninput: move |event| code.set(event.value()),
+                                onkeydown: {
+                                    let flow_id = flow_id.clone();
+                                    move |event: KeyboardEvent| {
+                                        if event.key() == Key::Enter {
+                                            event.prevent_default();
+                                            submit.call(flow_id.clone());
+                                        }
+                                    }
+                                },
+                            }
+                            button {
+                                class: "btn primary sm",
+                                r#type: "button",
+                                disabled: !can_write || completing || code().trim().is_empty(),
+                                onclick: move |_| submit.call(flow_id.clone()),
+                                if completing { "Checking\u{2026}" } else { "Finish sign-in" }
+                            }
+                        }
+                    }
+                }
+            }
+            if !running && !done {
+                div { class: "claude-other",
+                    span { class: "micro", "Other ways to add an account" }
+                    div { class: "route-actions",
+                        if server_login {
+                            button {
+                                class: "btn ghost sm",
+                                r#type: "button",
+                                disabled: !can_write || importing,
+                                title: "Connect the Claude login that is already on the server",
+                                onclick: move |_| session.write().import_gateway_cli(&import_provider),
+                                if importing { "Connecting\u{2026}" } else { "Use the login already on the server" }
+                            }
+                        }
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| session.write().set_add_method(AddMethod::SetupToken),
+                            "Setup token"
+                        }
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| session.write().set_add_method(AddMethod::Key),
+                            "API key"
+                        }
                     }
                 }
             }

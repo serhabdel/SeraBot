@@ -76,12 +76,16 @@ impl DirectoryFilter {
     }
 }
 
-/// Whether a configured provider id/kind matches `preset`.
+/// Whether a configured provider id/kind matches `preset`. An id match never
+/// overrides a different kind: the kind decides what the provider can do.
 pub fn provider_matches_preset(
     provider_id: &str,
     provider_kind: &str,
     preset: &ProviderPreset,
 ) -> bool {
+    if !provider_kind.is_empty() && provider_kind != preset.kind {
+        return false;
+    }
     provider_id == preset.id || (provider_kind == preset.kind && preset.kind != "openai-compatible")
 }
 
@@ -758,7 +762,9 @@ const PRESETS: &[ProviderPreset] = &[
         models: &[
             "claude-sonnet-4-6",
             "claude-opus-4-6",
-            "claude-sonnet-4-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
             "claude-opus-4-5",
             "claude-haiku-4-5",
         ],

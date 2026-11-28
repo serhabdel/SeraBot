@@ -50,7 +50,9 @@ third-party claude.ai OAuth (shut down by Anthropic in 2026, retired here in
 or an API key. Multiple Claude logins = one gateway per login on its own
 loopback port, each registered as its own `claude-agent-sdk` provider; the
 Rust side already speaks the gateway's loopback HTTP contract natively
-(`Wire::ClaudeGateway`). Details: `docs/specs/claude-agent-sdk-gateway.md`.
+(`Wire::ClaudeGateway`). Since 0.74.37 (owner decision) SeraBot installs the
+gateway's pinned Python packages itself in a managed venv, and the Claude CLI
+never inherits host API-key, base-URL or cloud-provider variables. Details: `docs/specs/claude-agent-sdk-gateway.md`.
 
 WhatsApp as a linked device (0.58, `docs/specs/whatsapp-linked-device.md`)
 uses the unofficial `whatsapp-rust` client with the owner's approval and a

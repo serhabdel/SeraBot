@@ -16,8 +16,6 @@ use zeroize::Zeroizing;
 pub const CALLBACK_PATH: &str = "/oauth-callback";
 /// The fixed loopback port and path a Claude plan sign-in registers (admin
 /// only, behind the server's `plan_oauth` flag).
-pub const CLAUDE_PORT: u16 = 54545;
-pub const CLAUDE_CALLBACK_PATH: &str = "/callback";
 /// The fixed loopback port and path a Codex (ChatGPT plan) sign-in registers.
 pub const CODEX_PORT: u16 = 1455;
 pub const CODEX_CALLBACK_PATH: &str = "/auth/callback";
@@ -164,11 +162,6 @@ pub fn bind_loopback_fixed(port: u16) -> Result<TcpListener, OAuthError> {
 
 pub fn redirect_uri(port: u16) -> String {
     format!("http://127.0.0.1:{port}{CALLBACK_PATH}")
-}
-
-/// The redirect a Claude plan sign-in uses: `localhost` on the fixed port.
-pub fn claude_redirect_uri() -> String {
-    format!("http://localhost:{CLAUDE_PORT}{CLAUDE_CALLBACK_PATH}")
 }
 
 /// The redirect a Codex plan sign-in uses: `localhost` on the fixed port.
@@ -592,26 +585,6 @@ mod tests {
             ),
             Err(OAuthError::Listen)
         ));
-    }
-
-    #[test]
-    fn the_claude_callback_is_localhost_on_its_fixed_port_and_path() {
-        assert_eq!(claude_redirect_uri(), "http://localhost:54545/callback");
-        let (listener, port) = bind_loopback().unwrap();
-        let client = std::thread::spawn(move || {
-            // The generic path is not this provider's callback.
-            get(port, "/oauth-callback?code=wrong-path&state=expected-state");
-            get(port, "/callback?code=claude-code&state=expected-state");
-        });
-        let code = wait_for_callback_at(
-            &listener,
-            "expected-state",
-            CLAUDE_CALLBACK_PATH,
-            Duration::from_secs(5),
-        )
-        .unwrap();
-        assert_eq!(code.as_str(), "claude-code");
-        client.join().unwrap();
     }
 
     #[test]

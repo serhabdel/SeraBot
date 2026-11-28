@@ -649,7 +649,10 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
             config.llm.api_key_secret
         );
     }
-    let claude_gateway = Arc::new(serabot::claude_gateway_proc::ClaudeGatewaySupervisor::new());
+    let claude_gateway = Arc::new(
+        serabot::claude_gateway_proc::ClaudeGatewaySupervisor::new()
+            .with_managed_dir(config.claude_gateway_runtime_dir()),
+    );
     claude_gateway
         .ensure_configured_gateways(&config, &secrets)
         .await;

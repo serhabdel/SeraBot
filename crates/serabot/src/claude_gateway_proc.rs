@@ -4,6 +4,7 @@
 //! Spawns and reaps loopback `uvicorn` child processes keyed by normalized
 //! loopback `base_url`. `SERABOT_CLAUDE_GATEWAY_TOKEN` is passed strictly via
 //! child environment (`cmd.env`), never on the command line and never logged.
+//! The script and its Python packages are managed by [`install`].
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -15,11 +16,16 @@ use std::time::{Duration, Instant};
 use crate::config::{ClaudeGatewayConfig, validate_loopback_gateway_url};
 use crate::error::{Result, SeraError};
 
+mod install;
+
+use install::ManagedInstall;
+pub use install::{CODE_INSTALL_FAILED, CODE_INSTALLING, InstallState};
+
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const STARTUP_POLL_TIMEOUT: Duration = Duration::from_secs(6);
 const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const STDERR_CAP_BYTES: usize = 4096;
-const INSTALL_HINT: &str = "pip install -r services/claude_gateway/requirements.txt";
+const INSTALL_HINT: &str = "pip install -r services/claude_gateway/requirements.txt (or leave [claude_gateway] python_bin empty with auto_install = true)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayStartState {
@@ -30,6 +36,7 @@ pub enum GatewayStartState {
 pub struct ClaudeGatewaySupervisor {
     children: Mutex<HashMap<String, Child>>,
     start_lock: tokio::sync::Mutex<()>,
+    managed: Option<ManagedInstall>,
 }
 
 impl Default for ClaudeGatewaySupervisor {
@@ -43,6 +50,69 @@ impl ClaudeGatewaySupervisor {
         Self {
             children: Mutex::new(HashMap::new()),
             start_lock: tokio::sync::Mutex::new(()),
+            managed: None,
+        }
+    }
+
+    /// Keep the gateway script and its venv under `dir`. Without this the
+    /// script and a ready Python must already be on the host.
+    pub fn with_managed_dir(mut self, dir: PathBuf) -> Self {
+        self.managed = Some(ManagedInstall::new(dir));
+        self
+    }
+
+    /// The managed venv, unless an explicit `python_bin` or
+    /// `auto_install = false` leaves the Python packages to the operator.
+    fn managed_venv(&self, cfg: &ClaudeGatewayConfig) -> Option<&ManagedInstall> {
+        self.managed
+            .as_ref()
+            .filter(|_| cfg.auto_install && cfg.python_bin.trim().is_empty())
+    }
+
+    /// The script to run, its Python, and the managed venv when that Python
+    /// is its own.
+    ///
+    /// Without the managed venv the operator's script and Python are used.
+    /// With it, an existing install is preferred only if it runs this
+    /// version's script; any other found script gives way to the managed one.
+    fn launch_target(
+        &self,
+        cfg: &ClaudeGatewayConfig,
+        located: Result<PathBuf>,
+        find_python: impl Fn(&str, &Path) -> Result<PathBuf>,
+        imports_ok: impl Fn(&Path, &Path) -> bool,
+    ) -> Result<(PathBuf, PathBuf, Option<&ManagedInstall>)> {
+        let Some(managed) = self.managed_venv(cfg) else {
+            let script = located?;
+            let python = find_python(&cfg.python_bin, &script_dir(&script))?;
+            return Ok((script, python, None));
+        };
+        if !cfg.script_path.trim().is_empty() {
+            return Ok((located?, managed.python()?, Some(managed)));
+        }
+        if let Ok(script) = located
+            && install::is_current_script(&script)
+        {
+            let dir = script_dir(&script);
+            if let Ok(python) = find_python("", &dir)
+                && imports_ok(&python, &dir)
+            {
+                return Ok((script, python, None));
+            }
+        }
+        Ok((managed.write_script()?, managed.python()?, Some(managed)))
+    }
+
+    /// For gateway status: `None` when SeraBot installs nothing here or has
+    /// not tried yet.
+    pub fn install_state(&self, cfg: &ClaudeGatewayConfig) -> Option<InstallState> {
+        self.managed_venv(cfg)?.state()
+    }
+
+    /// An explicit start request skips the wait after a failed install.
+    pub fn retry_install(&self) {
+        if let Some(managed) = &self.managed {
+            managed.retry_now();
         }
     }
 
@@ -50,9 +120,10 @@ impl ClaudeGatewaySupervisor {
     ///
     /// Probes `/health` and `/v1/auth/status` first; if a supervised child
     /// rejects `token` (e.g. after token rotation), it is restarted with the
-    /// new token. If unreachable and `cfg.auto_start` is true, locates
-    /// `services/claude_gateway/server.py` and Python, spawns
-    /// `uvicorn server:app` on loopback, and polls `/health` until ready.
+    /// new token. If unreachable and `cfg.auto_start` is true, prepares the
+    /// script and Python, spawns `uvicorn server:app` on loopback, and polls
+    /// `/health` until ready. While the managed packages are still being
+    /// installed it returns [`CODE_INSTALLING`] at once.
     pub async fn ensure_running(
         &self,
         base_url: &str,
@@ -132,13 +203,19 @@ impl ClaudeGatewaySupervisor {
             }
         }
 
-        let script = locate_server_script(&cfg.script_path)?;
-        let gateway_dir = script
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let python = locate_python(&cfg.python_bin, &gateway_dir)?;
-        check_python_imports(&python, &gateway_dir)?;
+        let (script, python, venv) = self.launch_target(
+            cfg,
+            locate_server_script(&cfg.script_path),
+            locate_python,
+            |python, dir| check_python_imports(python, dir).is_ok(),
+        )?;
+        let gateway_dir = script_dir(&script);
+        if let Err(err) = check_python_imports(&python, &gateway_dir) {
+            if let Some(managed) = venv {
+                managed.invalidate();
+            }
+            return Err(err);
+        }
 
         let (host, port) = parse_host_port(&normalized)?;
         let mut cmd = Command::new(&python);
@@ -263,6 +340,12 @@ impl ClaudeGatewaySupervisor {
                 Ok(GatewayStartState::AlreadyRunning) => {
                     tracing::debug!(provider = %id, url = %base_url, "Claude Agent SDK gateway already running");
                 }
+                Err(SeraError::Rejected {
+                    code: CODE_INSTALLING,
+                    ..
+                }) => {
+                    tracing::info!(provider = %id, "installing the Claude Agent SDK gateway packages");
+                }
                 Err(err) => {
                     tracing::warn!(provider = %id, url = %base_url, %err, "Claude Agent SDK gateway did not start at boot");
                 }
@@ -374,6 +457,13 @@ fn locate_server_script(configured: &str) -> Result<PathBuf> {
         code: "gateway_script_missing",
         message: "Could not locate services/claude_gateway/server.py. Set [claude_gateway] script_path in serabot.toml.".into(),
     })
+}
+
+fn script_dir(script: &Path) -> PathBuf {
+    script
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn locate_python(configured: &str, gateway_dir: &Path) -> Result<PathBuf> {
@@ -570,6 +660,110 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, SeraError::Config(_)));
+    }
+
+    #[test]
+    fn explicit_python_or_auto_install_off_skips_the_managed_venv() {
+        let dir = tempfile::tempdir().unwrap();
+        let supervisor = ClaudeGatewaySupervisor::new().with_managed_dir(dir.path().to_path_buf());
+        let default = ClaudeGatewayConfig::default();
+        assert!(default.auto_install);
+        assert!(supervisor.managed_venv(&default).is_some());
+        for cfg in [
+            ClaudeGatewayConfig {
+                python_bin: "/synthetic/python".into(),
+                ..Default::default()
+            },
+            ClaudeGatewayConfig {
+                auto_install: false,
+                ..Default::default()
+            },
+        ] {
+            assert!(supervisor.managed_venv(&cfg).is_none());
+            assert_eq!(supervisor.install_state(&cfg), None);
+        }
+        assert!(
+            ClaudeGatewaySupervisor::new()
+                .managed_venv(&default)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_operator_run_install_keeps_its_own_script_and_python() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own/server.py");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "# an older gateway").unwrap();
+        let supervisor =
+            ClaudeGatewaySupervisor::new().with_managed_dir(dir.path().join("managed"));
+        for cfg in [
+            ClaudeGatewayConfig {
+                python_bin: "/synthetic/python".into(),
+                ..Default::default()
+            },
+            ClaudeGatewayConfig {
+                auto_install: false,
+                ..Default::default()
+            },
+        ] {
+            let (script, python, venv) = supervisor
+                .launch_target(
+                    &cfg,
+                    Ok(own.clone()),
+                    |_, beside| Ok(beside.join(".venv/bin/python")),
+                    |_, _| false,
+                )
+                .unwrap();
+            assert_eq!(script, own);
+            assert_eq!(python, own.with_file_name(".venv").join("bin/python"));
+            assert!(venv.is_none());
+        }
+        assert!(!dir.path().join("managed").exists());
+    }
+
+    #[test]
+    fn auto_install_prefers_only_a_current_and_importable_existing_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("server.py");
+        let supervisor =
+            ClaudeGatewaySupervisor::new().with_managed_dir(dir.path().join("managed"));
+        let cfg = ClaudeGatewayConfig::default();
+        let launch = |imports: bool| {
+            supervisor
+                .launch_target(
+                    &cfg,
+                    Ok(own.clone()),
+                    |_, _| Ok("/synthetic/python".into()),
+                    |_, _| imports,
+                )
+                .map(|(script, _, venv)| (script, venv.is_some()))
+        };
+        let current = include_str!("../../../services/claude_gateway/server.py");
+        std::fs::write(&own, current).unwrap();
+        assert_eq!(launch(true).unwrap(), (own.clone(), false));
+
+        // Otherwise the managed script is written and its install begins. A
+        // supervisor with a broken installer keeps the test off the network.
+        for (content, imports) in [(current, false), ("# an older gateway", true)] {
+            let blocked = dir.path().join("blocked");
+            std::fs::write(&blocked, "a file where the directory should be").unwrap();
+            let supervisor = ClaudeGatewaySupervisor::new().with_managed_dir(blocked);
+            std::fs::write(&own, content).unwrap();
+            let result = supervisor.launch_target(
+                &cfg,
+                Ok(own.clone()),
+                |_, _| Ok("/synthetic/python".into()),
+                |_, _| imports,
+            );
+            assert!(matches!(
+                result,
+                Err(SeraError::Rejected {
+                    code: "gateway_script_missing",
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

@@ -42,6 +42,12 @@ pub trait ProviderCredentials: Send + Sync {
     /// Build the client for the acting user from their resolved credential.
     fn client(&self, user_id: &str, provider: &str, profile: &ProviderConfig) -> Result<LlmClient>;
 
+    /// Whether the acting user's pre-accounts `default` credential can never
+    /// serve `provider`, so routing leaves it out.
+    fn retired_default(&self, _user_id: &str, _provider: &str, _profile: &ProviderConfig) -> bool {
+        false
+    }
+
     /// Build the client for one named account of the acting user. A resolver
     /// with no notion of accounts uses its one credential.
     fn client_for_account(
@@ -1173,6 +1179,15 @@ impl ModelRouter {
             .is_some_and(|provider| provider.data_egress_approved)
             && self.validate_selection(user_id, selection).is_ok()
             && self.validate_selection_config(selection).is_ok()
+    }
+
+    /// See [`ProviderCredentials::retired_default`].
+    pub fn retired_default(&self, user_id: &str, provider: &str) -> bool {
+        self.providers.get(provider).is_some_and(|entry| {
+            entry.credentials().is_some_and(|credentials| {
+                credentials.retired_default(user_id, provider, &entry.profile)
+            })
+        })
     }
 
     /// Check one route entry for a bot save: the provider, the model against

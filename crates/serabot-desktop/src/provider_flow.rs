@@ -94,6 +94,10 @@ pub struct ProviderFlow {
     /// paste, for when the redirect to `localhost` cannot load.
     pub manual_url: Option<String>,
     pub browser_opened: bool,
+    /// A browser sign-in with no redirect to catch: the member pastes a code.
+    pub paste_only: bool,
+    /// The account a finished sign-in added or renewed.
+    pub account_id: Option<String>,
     /// The one-time code to type (device flow only).
     pub user_code: Option<String>,
     /// Seconds the flow lasts, from the server.
@@ -112,6 +116,8 @@ impl ProviderFlow {
             url: None,
             manual_url: None,
             browser_opened: false,
+            paste_only: false,
+            account_id: None,
             user_code: None,
             expires_in: 0,
             missed_polls: 0,
@@ -124,6 +130,7 @@ impl ProviderFlow {
         }
         match msg {
             FlowMsg::Started { started, opened } => {
+                self.paste_only = started.callback_port.is_none();
                 self.flow_id = Some(started.flow_id);
                 self.url = Some(started.url);
                 self.manual_url = started.manual_url;
@@ -135,7 +142,13 @@ impl ProviderFlow {
             FlowMsg::Pending => self.missed_polls = 0,
             FlowMsg::Ended(end) => {
                 self.phase = match end {
-                    FlowEnd::Done { created, .. } => FlowPhase::Done { created },
+                    FlowEnd::Done {
+                        account_id,
+                        created,
+                    } => {
+                        self.account_id = Some(account_id);
+                        FlowPhase::Done { created }
+                    }
                     FlowEnd::Denied(reason) => FlowPhase::Denied(reason),
                     FlowEnd::Expired => FlowPhase::Expired,
                     FlowEnd::Cancelled => FlowPhase::Cancelled,
@@ -210,6 +223,40 @@ impl ProviderFlow {
             FlowPhase::Cancelled => None,
         }
     }
+}
+
+/// Where one numbered step of the Claude sign-in stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Todo,
+    Active,
+    Done,
+}
+
+/// The three steps the Claude sign-in shows: open the browser, wait, signed in.
+/// `identity` is `email \u{b7} plan`, once the account list has it.
+pub fn claude_steps(flow: &ProviderFlow, identity: Option<&str>) -> [(String, StepState); 3] {
+    use StepState::{Active, Done, Todo};
+    let (open, wait, done) = match flow.phase {
+        FlowPhase::Starting => (Active, Todo, Todo),
+        FlowPhase::Waiting => (Done, Active, Todo),
+        FlowPhase::Done { .. } => (Done, Done, Done),
+        _ => (Todo, Todo, Todo),
+    };
+    let opening = if open == Done && !flow.browser_opened && done != Done {
+        "Open the sign-in page"
+    } else {
+        "Opening your browser"
+    };
+    let signed_in = match identity {
+        Some(identity) if done == Done => format!("Signed in as {identity}"),
+        _ => "Signed in".to_owned(),
+    };
+    [
+        (opening.to_owned(), open),
+        ("Waiting for you to approve".to_owned(), wait),
+        (signed_in, done),
+    ]
 }
 
 /// Mm:ss for a countdown: `4:32`.
@@ -629,6 +676,27 @@ mod tests {
             status: word.into(),
             ..SigninStatus::default()
         }
+    }
+
+    #[test]
+    fn the_claude_steps_follow_the_sign_in() {
+        let mut flow = ProviderFlow::new("claude-agent-sdk", FlowKind::Browser);
+        assert_eq!(claude_steps(&flow, None)[0].1, StepState::Active);
+        flow.apply(FlowMsg::Started {
+            started: started("pkce"),
+            opened: true,
+        });
+        // No callback to catch: the paste box leads.
+        assert!(flow.paste_only);
+        assert_eq!(claude_steps(&flow, None)[1].1, StepState::Active);
+        flow.apply(FlowMsg::Ended(FlowEnd::Done {
+            account_id: "a1".into(),
+            created: true,
+        }));
+        assert_eq!(flow.account_id.as_deref(), Some("a1"));
+        let steps = claude_steps(&flow, Some("p***@example.com \u{b7} max"));
+        assert!(steps.iter().all(|step| step.1 == StepState::Done));
+        assert_eq!(steps[2].0, "Signed in as p***@example.com \u{b7} max");
     }
 
     #[test]

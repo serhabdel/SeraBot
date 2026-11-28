@@ -1562,7 +1562,7 @@ pub struct SigninStatus {
     pub reason: Option<String>,
 }
 
-/// Reply of `GET /v1/providers/{id}/gateway/status`.
+/// Reply of `GET /v1/providers/{id}/gateway-status`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct GatewayStatusResponse {
     #[serde(default)]
@@ -1571,13 +1571,26 @@ pub struct GatewayStatusResponse {
     pub token_configured: bool,
     #[serde(default)]
     pub cli_installed: bool,
-    #[serde(default)]
+    /// `null` when the gateway did not answer.
+    #[serde(default, deserialize_with = "null_as_false")]
     pub default_cli_login: bool,
     #[serde(default)]
     pub error: Option<String>,
+    /// Why the server could not start the service.
+    #[serde(default)]
+    pub start_error: Option<String>,
+    /// The server's own package install: `ready`, `installing` or `failed`.
+    #[serde(default)]
+    pub install_state: Option<String>,
+    #[serde(default)]
+    pub install_message: Option<String>,
 }
 
-/// Reply of `POST /v1/providers/{id}/gateway/token`.
+fn null_as_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Option::<bool>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+/// Reply of `POST /v1/providers/{id}/gateway-token`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct GatewayTokenResponse {
     #[serde(default)]
@@ -8023,7 +8036,7 @@ impl ApiClient {
     /// Check the status of a `claude-agent-sdk` loopback gateway.
     pub fn provider_gateway_status(&self, id: &str) -> Result<GatewayStatusResponse, ApiError> {
         check_id(id)?;
-        self.get(&["v1", "providers", id, "gateway", "status"], &[])
+        self.get(&["v1", "providers", id, "gateway-status"], &[])
     }
 
     /// Generate or save the bearer token for a `claude-agent-sdk` gateway.
@@ -8040,7 +8053,7 @@ impl ApiClient {
         }
         self.admin_request(
             Method::POST,
-            &["v1", "providers", id, "gateway", "token"],
+            &["v1", "providers", id, "gateway-token"],
             &body,
         )
     }
@@ -8050,7 +8063,7 @@ impl ApiClient {
         check_id(id)?;
         self.admin_request(
             Method::POST,
-            &["v1", "providers", id, "gateway", "import-cli"],
+            &["v1", "providers", id, "gateway-import-cli"],
             &serde_json::json!({}),
         )
     }
