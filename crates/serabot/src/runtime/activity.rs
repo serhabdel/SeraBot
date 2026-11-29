@@ -309,6 +309,7 @@ fn office_label(tool: &str) -> Option<(&'static str, &'static str)> {
         "docx_import" => ("file:word", "Opening a Word document"),
         "docx_pdf" => ("file:pdf", "Converting a Word document to PDF"),
         "pptx_edit" => ("file:powerpoint", "Editing a presentation"),
+        "pptx_read" => ("file:powerpoint", "Reading a presentation"),
         "pptx_inspect" | "pptx_slides" => ("file:powerpoint", "Looking through a presentation"),
         "pptx_import" => ("file:powerpoint", "Opening a presentation"),
         "pptx_pdf" => ("file:pdf", "Converting a presentation to PDF"),

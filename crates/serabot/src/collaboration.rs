@@ -141,6 +141,7 @@ pub const SHARED_TOOLS: &[&str] = &[
     "xlsx_edit",
     "xlsx_import",
     "pptx_inspect",
+    "pptx_read",
     "pptx_edit",
     "pptx_import",
     "pptx_pdf",

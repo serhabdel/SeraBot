@@ -1127,7 +1127,13 @@ pub fn known_tool_names() -> Vec<&'static str> {
         "research_report_build",
     ]);
     #[cfg(feature = "pptx")]
-    names.extend(["pptx_import", "pptx_pdf", "pptx_inspect", "pptx_edit"]);
+    names.extend([
+        "pptx_import",
+        "pptx_pdf",
+        "pptx_inspect",
+        "pptx_read",
+        "pptx_edit",
+    ]);
     names
 }
 
@@ -1221,6 +1227,10 @@ pub fn register_pptx_tools(
     registry.register(crate::pptx_ops::PptxPdfTool::new(
         artifacts.clone(),
         store.clone(),
+        inbox.clone(),
+    )?)?;
+    registry.register(crate::pptx_ops::PptxReadTool::new(
+        artifacts.clone(),
         inbox,
     )?)?;
     registry.register(crate::pptx_ops::PptxInspectTool::new(artifacts.clone()))?;

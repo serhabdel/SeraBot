@@ -895,14 +895,14 @@ fn next_reader_hint(filename: &str) -> &'static str {
         .map(str::to_ascii_lowercase);
     match ext.as_deref() {
         Some("pdf") => {
-            "pdf_inspect (or document_index for OCR/text search, pdf_to_images for scanned pages)"
+            "pdf_read / pdf_inspect (or document_index for OCR/text search, pdf_to_images for scanned pages)"
         }
         Some("xlsx" | "xlsm" | "xls" | "ods") => {
             "xlsx_import then xlsx_read / xlsx_inspect / xlsx_edit"
         }
         Some("csv") => "xlsx_analyze or document_index",
         Some("docx") => "docx_import then docx_read / docx_inspect / docx_edit",
-        Some("pptx") => "pptx_import then pptx_inspect / pptx_edit",
+        Some("pptx") => "pptx_import then pptx_read / pptx_inspect / pptx_edit",
         Some("png" | "jpg" | "jpeg" | "webp" | "gif") => {
             "image_inspect / image_crop / image_adjust / image_compress"
         }

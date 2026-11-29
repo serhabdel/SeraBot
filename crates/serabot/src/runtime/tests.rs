@@ -5192,3 +5192,68 @@ async fn a_turn_without_new_facts_makes_no_conflict_call() {
             .is_empty()
     );
 }
+
+/// Attachments are linked to the turn before memory recall/model calls start,
+/// so an immediate transcript poll already sees the user's attachment chips.
+#[tokio::test]
+async fn attached_turn_links_attachments_before_reply_finishes() {
+    let server = MockServer::start().await;
+    let notifier = Arc::new(Capture::default());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (runtime, store) = setup(&server.uri(), notifier, calls);
+    let owner = admin(&store);
+    let attachment = crate::attachments::StoredAttachment {
+        id: "att-early".into(),
+        conversation_id: "dir:main".into(),
+        filename: "deck.pptx".into(),
+        rel_path: format!("{owner}/chat/dir-main/deck.pptx"),
+        mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation".into(),
+        size_bytes: 128,
+        sha256: "00".into(),
+        turn_id: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    store.insert_chat_attachment(&owner, &attachment).unwrap();
+    let task = runtime
+        .submit_text_attached(
+            &owner,
+            "dir:main",
+            "please read",
+            None,
+            &["att-early".into()],
+        )
+        .unwrap();
+    let claimed = store.claim_task("test", 30).unwrap().unwrap();
+    assert_eq!(claimed.id, task.id);
+
+    // Check during the model HTTP request (before the reply completes) that
+    // the attachment is already linked to the active turn.
+    let store_check = store.clone();
+    let owner_check = owner.clone();
+    let task_id_check = task.id.clone();
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(move |_req: &MockRequest| {
+            let active_turn = store_check
+                .get_turn_by_task(&owner_check, &task_id_check)
+                .unwrap()
+                .expect("turn exists during LLM call");
+            let linked = store_check
+                .chat_attachments_for_turns(&owner_check, std::slice::from_ref(&active_turn.id))
+                .unwrap();
+            assert_eq!(linked.len(), 1);
+            assert_eq!(linked[0].filename, "deck.pptx");
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Read it."},
+                    "finish_reason": "stop"
+                }]
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    let outcome = runtime.run_turn(&claimed).await.unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+}

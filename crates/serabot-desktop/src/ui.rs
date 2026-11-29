@@ -460,8 +460,11 @@ fn capability_label(tool: &str) -> Option<&'static str> {
         "xlsx_build" | "xlsx_import" | "xlsx_edit" | "xlsx_inspect" | "xlsx_read" => {
             Some("Excel workbooks")
         }
-        "pptx_import" | "pptx_inspect" | "pptx_edit" => Some("PowerPoint decks"),
-        "pdf_inspect" | "pdf_edit" | "pdf_merge" => Some("PDF pages"),
+        "pptx_import" | "pptx_inspect" | "pptx_read" | "pptx_edit" | "pptx_pdf" => {
+            Some("PowerPoint decks")
+        }
+        "pdf_inspect" | "pdf_read" | "pdf_edit" | "pdf_merge" | "pdf_split" | "pdf_stamp"
+        | "pdf_forms" | "pdf_build" => Some("PDF pages"),
         "image_inspect" | "image_resize" | "image_convert" => Some("Images"),
         "local_list" | "local_search" | "local_stat" | "local_read" | "local_write"
         | "local_import" | "local_export" => Some("Folders on this PC"),
