@@ -1,5 +1,6 @@
 use super::chat_feed_view::{self as feed_view, RowView};
 use super::*;
+use dioxus::html::HasFileData;
 
 /// Whether the in-conversation search bar is open. Provided by `Shell` so the
 /// topbar's search button and the chat view's bar share one flag.
@@ -1256,6 +1257,9 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                 }
             },
             ondragover: move |event: DragEvent| {
+                if !accepts {
+                    return;
+                }
                 event.prevent_default();
                 dragging.set(true);
             },
@@ -1263,21 +1267,30 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
             ondrop: move |event: DragEvent| async move {
                 event.prevent_default();
                 dragging.set(false);
-                // Admit by name and size first: a refused file is never read.
-                let dropped = event.data_transfer().files();
+                if !accepts {
+                    return;
+                }
+                // Use HasFileData::files() (not data_transfer().files()): on Windows
+                // WebView2, data_transfer().files() only holds Dioxus's synthetic
+                // 7-byte file.txt placeholder while event.files() carries the real paths.
+                let dropped = event.files();
                 let meta: Vec<(String, u64)> = dropped.iter().map(|file| (file.name(), file.size())).collect();
                 let sizes: Vec<(&str, u64)> = meta.iter().map(|(name, size)| (name.as_str(), *size)).collect();
                 let held = session.read().attachments_held();
                 let admission = chat_compose::admit_files(held, &sizes);
                 let mut picked = Vec::new();
+                let mut refused = admission.refused;
                 for (index, file) in dropped.iter().enumerate() {
                     if admission.accepted.contains(&index) {
-                        let bytes = file.read_bytes().await.map(|data| data.to_vec()).unwrap_or_default();
-                        picked.push((file.name(), bytes));
+                        let name = file.name();
+                        match file.read_bytes().await {
+                            Ok(data) if !data.is_empty() => picked.push((name, data.to_vec())),
+                            _ => refused.push(format!("{name}: could not read the dropped file.")),
+                        }
                     }
                 }
                 session.write().queue_files(picked);
-                session.write().refuse_files(admission.refused);
+                session.write().refuse_files(refused);
             },
             if dragging() {
                 div { class: "drop-zone", "aria-hidden": "true",

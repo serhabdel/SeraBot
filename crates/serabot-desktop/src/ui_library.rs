@@ -15,23 +15,24 @@ use dioxus::prelude::*;
 use serabot_desktop::LibraryDocPreview;
 use serabot_desktop::LibraryOnedriveStatus;
 use serabot_desktop::bot_library::{self as lib, DateFilter, KindFilter, SortOrder};
-use serabot_desktop::preview::{ArtifactPreview, PreviewContent, PreviewVisual};
+use serabot_desktop::preview::{
+    ArtifactPreview, PreviewContent, PreviewVisual, SheetVisual, SlideVisual,
+};
 use serabot_desktop::session::{Session, humanize_label};
 
 use crate::ui::{Icon, stamp, today_date};
+use crate::ui_files::{NativePdfViewer, RichDocxView, RichPptxView, RichXlsxView, file_icon_src};
 
 /// Most thumbnails fetched for one grid render. Past this, cards show the
 /// type badge until the member narrows the filters.
 const MAX_GRID_THUMBS: usize = 48;
 /// Images above this size do not get an automatic grid thumbnail.
 const MAX_THUMBNAIL_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
-/// Most slides shown in a deck preview; the rest are counted, not rendered.
-const MAX_PREVIEW_SLIDES_SHOWN: usize = 50;
-/// Most rows / columns shown in a sheet preview.
-const MAX_PREVIEW_ROWS_SHOWN: usize = 50;
-const MAX_PREVIEW_COLS_SHOWN: usize = 20;
 /// Most plain-text preview characters shown in the dialog.
-const MAX_PREVIEW_TEXT_SHOWN: usize = 8_000;
+const MAX_PREVIEW_TEXT_SHOWN: usize = 32_000;
+/// Most CSV rows / columns shown in the table preview.
+const MAX_CSV_ROWS_SHOWN: usize = 200;
+const MAX_CSV_COLS_SHOWN: usize = 30;
 
 /// Run one API job on a dedicated thread, like the mail window's jobs.
 async fn run_library_job<T, F>(session: Signal<Session>, job: F) -> Result<T, String>
@@ -188,46 +189,6 @@ async fn fetch_full_image(session: Signal<Session>, hash: String) -> Option<Stri
     None
 }
 
-/// A deck/workbook preview converted from the artifact preview endpoint, so
-/// slides and sheets still render when `preview-doc` is not shipped yet.
-fn doc_preview_from_artifact(preview: &ArtifactPreview) -> Option<LibraryDocPreview> {
-    match &preview.visual {
-        PreviewVisual::Pptx {
-            slide_count,
-            slides,
-        } => Some(LibraryDocPreview {
-            kind: "pptx".into(),
-            slide_count: Some(*slide_count),
-            sheet_count: None,
-            truncated: false,
-            slides: slides
-                .iter()
-                .map(|slide| serabot_desktop::LibraryDocSlide {
-                    index: slide.slide,
-                    title: slide.title.clone(),
-                    text: slide.text.clone(),
-                })
-                .collect(),
-            sheets: Vec::new(),
-        }),
-        PreviewVisual::Xlsx { sheets } => Some(LibraryDocPreview {
-            kind: "xlsx".into(),
-            slide_count: None,
-            sheet_count: Some(sheets.len()),
-            truncated: false,
-            slides: Vec::new(),
-            sheets: sheets
-                .iter()
-                .map(|sheet| serabot_desktop::LibraryDocSheet {
-                    name: sheet.name.clone(),
-                    rows: sheet.rows.clone(),
-                })
-                .collect(),
-        }),
-        _ => None,
-    }
-}
-
 /// List or grid layout for the items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ViewMode {
@@ -238,6 +199,20 @@ enum ViewMode {
 
 impl ViewMode {
     const ALL: [Self; 2] = [Self::List, Self::Grid];
+
+    fn from_pref(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "grid" => Self::Grid,
+            _ => Self::List,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Grid => "grid",
+        }
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -379,7 +354,7 @@ fn attach_item_to_chat(
 /// The Library page: tabs, search, date/sort filters, upload, and the items.
 #[component]
 pub fn LibraryView(session: Signal<Session>) -> Element {
-    let session = session;
+    let mut session = session;
     let mut items = use_signal(Vec::<lib::LibraryItem>::new);
     let mut onedrive = use_signal(|| Option::<LibraryOnedriveStatus>::None);
     let mut loading = use_signal(|| true);
@@ -392,7 +367,7 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
     let mut sort = use_signal(SortOrder::default);
     let mut query = use_signal(String::new);
     let mut selected = use_signal(|| Option::<lib::LibraryItem>::None);
-    let mut view_mode = use_signal(ViewMode::default);
+    let mut view_mode = use_signal(|| ViewMode::from_pref(&session.read().prefs.library_view_mode));
     let thumbs = use_signal(HashMap::<String, String>::new);
     let thumb_failed = use_signal(BTreeSet::<String>::new);
     let viewer = use_signal(|| Option::<ViewerState>::None);
@@ -596,7 +571,14 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
                             r#type: "button",
                             class: if view_mode() == mode { "seg-btn active" } else { "seg-btn" },
                             "aria-pressed": if view_mode() == mode { "true" } else { "false" },
-                            onclick: move |_| view_mode.set(mode),
+                            onclick: move |_| {
+                                view_mode.set(mode);
+                                let mut next = session.read().prefs.clone();
+                                if next.library_view_mode != mode.as_str() {
+                                    next.library_view_mode = mode.as_str().to_owned();
+                                    session.write().set_prefs(next);
+                                }
+                            },
                             "{mode.label()}"
                         }
                     }
@@ -1058,96 +1040,334 @@ fn ImageViewer(
     }
 }
 
-/// What the item dialog's in-app preview holds. Extracted text is untrusted
-/// data and is only ever rendered as plain text nodes, never as HTML.
-#[derive(Clone, Debug)]
-enum DialogPreview {
+/// View modes available in the Library viewer modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DialogViewMode {
+    Pages,
+    Document,
+    Slides,
+    Sheet,
+    Pdf,
+    Rendered,
+    Table,
+    Text,
+    Raw,
+}
+
+impl DialogViewMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pages => "Pages",
+            Self::Document => "Document",
+            Self::Slides => "Slides",
+            Self::Sheet => "Sheet",
+            Self::Pdf => "PDF",
+            Self::Rendered => "Rendered",
+            Self::Table => "Table",
+            Self::Text => "Text",
+            Self::Raw => "Raw",
+        }
+    }
+}
+
+/// Fetched preview payloads for one item in `LibraryItemDialog`.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DialogContent {
+    pdf_bytes: Option<Vec<u8>>,
+    artifact_preview: Option<ArtifactPreview>,
+    doc_fallback: Option<LibraryDocPreview>,
+    image_url: Option<String>,
+}
+
+/// Loading state for `LibraryItemDialog`.
+#[derive(Clone, Debug, PartialEq)]
+enum DialogLoadState {
     Idle,
     Loading,
-    Image(String),
-    Doc(LibraryDocPreview),
-    Text(String),
+    Ready(Box<DialogContent>),
     Unavailable(String),
 }
 
-/// Load the in-app preview for one item: decks and workbooks from
-/// `preview-doc` (artifact preview as fallback), images full-size, and
-/// Word/Markdown/text from the artifact preview. PDFs are not loaded here —
-/// they open in the existing PreviewDock instead.
-async fn load_dialog_preview(session: Signal<Session>, item: lib::LibraryItem) -> DialogPreview {
+fn is_previewable_item(item: &lib::LibraryItem) -> bool {
+    is_image(item)
+        || is_pdf(item)
+        || matches!(
+            item.extension().as_str(),
+            "pptx" | "xlsx" | "xlsm" | "docx" | "md" | "markdown" | "txt" | "csv"
+        )
+}
+
+fn truncate_preview_text(text: &str) -> String {
+    let mut shown: String = text.chars().take(MAX_PREVIEW_TEXT_SHOWN).collect();
+    if text.chars().count() > MAX_PREVIEW_TEXT_SHOWN {
+        shown.push_str("\n\n[Preview truncated \u{2014} open the file for the full text]");
+    }
+    shown
+}
+
+/// Parse bounded CSV rows for table preview, handling quoted fields and `""` escapes.
+fn parse_csv_rows(raw: &str, max_rows: usize, max_cols: usize) -> (Vec<Vec<String>>, bool) {
+    let mut rows = Vec::new();
+    let mut current_row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut truncated = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' if field.is_empty() => {
+                    in_quotes = true;
+                }
+                ',' => {
+                    if current_row.len() < max_cols {
+                        current_row.push(std::mem::take(&mut field));
+                    } else {
+                        field.clear();
+                        truncated = true;
+                    }
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    if current_row.len() < max_cols {
+                        current_row.push(std::mem::take(&mut field));
+                    } else {
+                        field.clear();
+                        truncated = true;
+                    }
+                    if !current_row.iter().all(|c| c.is_empty()) || !rows.is_empty() {
+                        rows.push(std::mem::take(&mut current_row));
+                        if rows.len() >= max_rows {
+                            truncated = chars.peek().is_some();
+                            break;
+                        }
+                    } else {
+                        current_row.clear();
+                    }
+                }
+                '\n' => {
+                    if current_row.len() < max_cols {
+                        current_row.push(std::mem::take(&mut field));
+                    } else {
+                        field.clear();
+                        truncated = true;
+                    }
+                    if !current_row.iter().all(|c| c.is_empty()) || !rows.is_empty() {
+                        rows.push(std::mem::take(&mut current_row));
+                        if rows.len() >= max_rows {
+                            truncated = chars.peek().is_some();
+                            break;
+                        }
+                    } else {
+                        current_row.clear();
+                    }
+                }
+                _ => field.push(ch),
+            }
+        }
+    }
+    if rows.len() < max_rows && (!field.is_empty() || !current_row.is_empty()) {
+        if current_row.len() < max_cols {
+            current_row.push(field);
+        } else {
+            truncated = true;
+        }
+        rows.push(current_row);
+    }
+    (rows, truncated)
+}
+
+fn available_view_modes(item: &lib::LibraryItem, content: &DialogContent) -> Vec<DialogViewMode> {
+    let ext = item.extension();
+    let has_pdf = content.pdf_bytes.is_some();
+    let has_text = content
+        .artifact_preview
+        .as_ref()
+        .and_then(|p| p.text.as_deref())
+        .is_some_and(|t| !t.trim().is_empty());
+    let visual = content.artifact_preview.as_ref().map(|p| &p.visual);
+
+    if is_pdf(item) {
+        let mut modes = Vec::new();
+        if has_pdf || matches!(visual, Some(PreviewVisual::Pdf { .. })) {
+            modes.push(DialogViewMode::Pages);
+        }
+        if has_text {
+            modes.push(DialogViewMode::Text);
+        }
+        return modes;
+    }
+
+    match ext.as_str() {
+        "docx" => {
+            let mut modes = Vec::new();
+            if has_pdf {
+                modes.push(DialogViewMode::Pages);
+            }
+            if matches!(visual, Some(PreviewVisual::Docx { .. })) {
+                modes.push(DialogViewMode::Document);
+            }
+            if has_text {
+                modes.push(DialogViewMode::Text);
+            }
+            modes
+        }
+        "pptx" => {
+            let mut modes = Vec::new();
+            if has_pdf {
+                modes.push(DialogViewMode::Pages);
+            }
+            let has_slides = matches!(visual, Some(PreviewVisual::Pptx { .. }))
+                || content
+                    .doc_fallback
+                    .as_ref()
+                    .is_some_and(|d| !d.slides.is_empty());
+            if has_slides {
+                modes.push(DialogViewMode::Slides);
+            }
+            if has_text {
+                modes.push(DialogViewMode::Text);
+            }
+            modes
+        }
+        "xlsx" | "xlsm" => {
+            let mut modes = Vec::new();
+            let has_sheets = matches!(visual, Some(PreviewVisual::Xlsx { .. }))
+                || content
+                    .doc_fallback
+                    .as_ref()
+                    .is_some_and(|d| !d.sheets.is_empty());
+            if has_sheets {
+                modes.push(DialogViewMode::Sheet);
+            }
+            if has_pdf {
+                modes.push(DialogViewMode::Pdf);
+            }
+            modes
+        }
+        "md" | "markdown" => vec![DialogViewMode::Rendered, DialogViewMode::Raw],
+        "csv" => vec![DialogViewMode::Table, DialogViewMode::Raw],
+        "txt" => vec![DialogViewMode::Text],
+        _ => Vec::new(),
+    }
+}
+
+/// Load the in-app preview payloads for one item:
+/// - `artifact_preview_pdf` for PDF, DOCX, PPTX, XLSX/XLSM
+/// - `artifact_preview` (with `library_preview_doc` fallback for PPTX/XLSX)
+/// - full-size image for images
+async fn load_dialog_content(session: Signal<Session>, item: lib::LibraryItem) -> DialogLoadState {
     if !valid_hash(&item.id) {
-        return DialogPreview::Unavailable(
+        return DialogLoadState::Unavailable(
             "No in-app preview for this file. Open it with its app instead.".into(),
         );
     }
     if is_image(&item) {
         return match fetch_full_image(session, item.id.clone()).await {
-            Some(url) => DialogPreview::Image(url),
-            None => DialogPreview::Unavailable(
+            Some(url) => DialogLoadState::Ready(Box::new(DialogContent {
+                image_url: Some(url),
+                ..Default::default()
+            })),
+            None => DialogLoadState::Unavailable(
                 "Could not load an image preview. Open the file to view it.".into(),
             ),
         };
     }
+
     let ext = item.extension();
-    match ext.as_str() {
-        "pptx" | "xlsx" | "xlsm" => {
-            // The server takes kind=xlsx for .xlsm files too.
+    if is_pdf(&item) || ext == "docx" {
+        let h1 = item.id.clone();
+        let h2 = item.id.clone();
+        let pdf_res = run_library_job(session, move |c| c.artifact_preview_pdf(&h1)).await;
+        let prev_res = run_library_job(session, move |c| c.artifact_preview(&h2)).await;
+        let pdf_bytes = pdf_res.ok().flatten();
+        let artifact_preview = prev_res.ok().flatten();
+        if pdf_bytes.is_none() && artifact_preview.is_none() {
+            return DialogLoadState::Unavailable(
+                "No preview for this file yet. Open it to see the full file.".into(),
+            );
+        }
+        return DialogLoadState::Ready(Box::new(DialogContent {
+            pdf_bytes,
+            artifact_preview,
+            ..Default::default()
+        }));
+    }
+
+    if matches!(ext.as_str(), "pptx" | "xlsx" | "xlsm") {
+        let h1 = item.id.clone();
+        let h2 = item.id.clone();
+        let pdf_res = run_library_job(session, move |c| c.artifact_preview_pdf(&h1)).await;
+        let prev_res = run_library_job(session, move |c| c.artifact_preview(&h2)).await;
+        let pdf_bytes = pdf_res.ok().flatten();
+        let artifact_preview = prev_res.ok().flatten();
+        let has_native_visual = matches!(
+            (ext.as_str(), artifact_preview.as_ref().map(|p| &p.visual)),
+            ("pptx", Some(PreviewVisual::Pptx { .. }))
+                | ("xlsx" | "xlsm", Some(PreviewVisual::Xlsx { .. }))
+        );
+        let doc_fallback = if !has_native_visual {
             let kind = if ext == "xlsm" {
                 "xlsx".to_owned()
             } else {
                 ext.clone()
             };
-            let hash = item.id.clone();
-            match run_library_job(session, move |c| c.library_preview_doc(&hash, &kind)).await {
-                Ok(Some(doc)) => DialogPreview::Doc(doc),
-                Ok(None) | Err(_) => {
-                    let hash = item.id.clone();
-                    match run_library_job(session, move |c| c.artifact_preview(&hash)).await {
-                        Ok(Some(preview)) => match doc_preview_from_artifact(&preview) {
-                            Some(doc) => DialogPreview::Doc(doc),
-                            None => DialogPreview::Unavailable(
-                                "No preview for this file yet. Open it to see the full file."
-                                    .into(),
-                            ),
-                        },
-                        Ok(None) => DialogPreview::Unavailable(
-                            "No preview for this file yet. Open it to see the full file.".into(),
-                        ),
-                        Err(msg) => DialogPreview::Unavailable(format!("Preview failed: {msg}")),
-                    }
-                }
-            }
+            let h3 = item.id.clone();
+            run_library_job(session, move |c| c.library_preview_doc(&h3, &kind))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        if pdf_bytes.is_none() && artifact_preview.is_none() && doc_fallback.is_none() {
+            return DialogLoadState::Unavailable(
+                "No preview for this file yet. Open it to see the full file.".into(),
+            );
         }
-        "docx" | "md" | "markdown" | "txt" | "csv" => {
-            let hash = item.id.clone();
-            match run_library_job(session, move |c| c.artifact_preview(&hash)).await {
-                Ok(Some(preview)) => match preview.render() {
-                    Some(PreviewContent::Text(text)) => {
-                        let mut shown: String = text.chars().take(MAX_PREVIEW_TEXT_SHOWN).collect();
-                        if text.chars().count() > MAX_PREVIEW_TEXT_SHOWN {
-                            shown.push_str(
-                                "\n\n[Preview truncated \u{2014} open the file for the full text]",
-                            );
-                        }
-                        DialogPreview::Text(shown)
-                    }
-                    _ => DialogPreview::Unavailable(
-                        "No preview for this file yet. Open it to see the full file.".into(),
-                    ),
-                },
-                Ok(None) => DialogPreview::Unavailable(
-                    "No preview for this file yet. Open it to see the full file.".into(),
-                ),
-                Err(msg) => DialogPreview::Unavailable(format!("Preview failed: {msg}")),
-            }
-        }
-        _ => DialogPreview::Unavailable(
-            "No in-app preview for this file type. Open it with its app instead.".into(),
-        ),
+        return DialogLoadState::Ready(Box::new(DialogContent {
+            pdf_bytes,
+            artifact_preview,
+            doc_fallback,
+            ..Default::default()
+        }));
     }
+
+    if matches!(ext.as_str(), "md" | "markdown" | "txt" | "csv") {
+        let hash = item.id.clone();
+        return match run_library_job(session, move |c| c.artifact_preview(&hash)).await {
+            Ok(Some(preview)) => DialogLoadState::Ready(Box::new(DialogContent {
+                artifact_preview: Some(preview),
+                ..Default::default()
+            })),
+            Ok(None) => DialogLoadState::Unavailable(
+                "No preview for this file yet. Open it to see the full file.".into(),
+            ),
+            Err(msg) => DialogLoadState::Unavailable(format!("Preview failed: {msg}")),
+        };
+    }
+
+    DialogLoadState::Unavailable(
+        "No in-app preview for this file type. Open it with its app instead.".into(),
+    )
 }
 
-/// One library item: what it is, where it came from, and what to do with it.
+/// One library item: full-height visual preview modal for previewable files and
+/// PDFs, or compact metadata dialog for other files, with a pinned action bar.
 #[component]
 fn LibraryItemDialog(
     session: Signal<Session>,
@@ -1176,178 +1396,327 @@ fn LibraryItemDialog(
     let id = item.id.clone();
     let conversation = item.conversation_id.clone();
     let mirror_status = match onedrive.as_ref() {
-        Some(o) if o.mirror && o.connected => format!("Mirrored to OneDrive ({})", o.folder),
+        Some(o) if o.mirror && o.connected => format!("OneDrive ({})", o.folder),
         Some(o) if o.mirror => "OneDrive not connected".to_owned(),
-        Some(_) => "Off".to_owned(),
-        None => "Checking\u{2026}".to_owned(),
+        Some(_) => "OneDrive off".to_owned(),
+        None => "Checking OneDrive\u{2026}".to_owned(),
     };
     let is_attaching = attaching().as_deref() == Some(id.as_str());
     let attach_item = item.clone();
-    let ext = item.extension();
-    let previewable = is_image(&item)
-        || matches!(
-            ext.as_str(),
-            "pptx" | "xlsx" | "xlsm" | "docx" | "md" | "markdown" | "txt" | "csv"
-        );
-    let mut preview = use_signal(|| DialogPreview::Idle);
+    let previewable = is_previewable_item(&item);
+
+    let mut load_state = use_signal(|| DialogLoadState::Idle);
+    let mut loaded_id = use_signal(String::new);
+    let mut view_mode = use_signal(|| Option::<DialogViewMode>::None);
     let mut sheet_idx = use_signal(|| 0usize);
+    let mut slide_idx = use_signal(|| 0usize);
+    let mut slide_zoom = use_signal(|| 100u32);
+
     use_effect(move || {
-        // Re-run when the selected item changes (or the dialog closes).
         let Some(current) = selected.read().clone() else {
             return;
         };
-        if !is_image(&current)
-            && !matches!(
-                current.extension().as_str(),
-                "pptx" | "xlsx" | "xlsm" | "docx" | "md" | "markdown" | "txt" | "csv"
-            )
+        if loaded_id.peek().as_str() == current.id.as_str()
+            && !matches!(&*load_state.peek(), DialogLoadState::Idle)
         {
-            preview.set(DialogPreview::Idle);
             return;
         }
-        preview.set(DialogPreview::Loading);
+        loaded_id.set(current.id.clone());
+        view_mode.set(None);
         sheet_idx.set(0);
+        slide_idx.set(0);
+        slide_zoom.set(100);
+        if !is_previewable_item(&current) {
+            load_state.set(DialogLoadState::Idle);
+            return;
+        }
+        load_state.set(DialogLoadState::Loading);
+        let req_id = current.id.clone();
         spawn(async move {
-            let next = load_dialog_preview(session, current).await;
-            preview.set(next);
+            let next = load_dialog_content(session, current).await;
+            if selected.peek().as_ref().is_some_and(|cur| cur.id == req_id) {
+                load_state.set(next);
+            }
         });
     });
 
-    let preview_view = match preview() {
-        DialogPreview::Idle => rsx! {},
-        DialogPreview::Loading => rsx! {
-            p { class: "hint", role: "status", "Loading preview\u{2026}" }
-        },
-        DialogPreview::Image(url) => rsx! {
-            div { class: "library-preview",
-                img {
-                    class: "library-dialog-image",
-                    src: "{url}",
-                    alt: "{item.label()}",
-                }
+    let current_state = load_state();
+    let modes = match &current_state {
+        DialogLoadState::Ready(content) => available_view_modes(&item, content),
+        _ => Vec::new(),
+    };
+    let active_mode = view_mode()
+        .filter(|m| modes.contains(m))
+        .or_else(|| modes.first().copied());
+
+    let filename = item.filename.clone().unwrap_or_else(|| item.label());
+    let ext_icon = file_icon_src(&filename);
+    let view_item = item.clone();
+    let images_for_view = images.clone();
+
+    let viewer_body = match current_state {
+        DialogLoadState::Idle => rsx! {},
+        DialogLoadState::Loading => rsx! {
+            div { class: "preview-dock-empty", role: "status",
+                span { class: "spinner", "aria-hidden": "true" }
+                span { "Loading preview\u{2026}" }
             }
         },
-        DialogPreview::Doc(doc) => {
-            let kind_label = if doc.kind == "pptx" {
-                "Slides"
-            } else {
-                "Sheets"
-            };
-            let total_slides = doc.slide_count.unwrap_or(doc.slides.len());
-            let shown_slides: Vec<_> = doc.slides.iter().take(MAX_PREVIEW_SLIDES_SHOWN).collect();
-            let sheet_count = doc.sheets.len();
-            let total_sheets = doc.sheet_count.unwrap_or(sheet_count);
-            let active_sheet = sheet_idx().min(sheet_count.saturating_sub(1));
-            let sheet = doc.sheets.get(active_sheet);
-            let shown_rows: Vec<_> = sheet
-                .map(|sheet| sheet.rows.iter().take(MAX_PREVIEW_ROWS_SHOWN).collect())
-                .unwrap_or_default();
-            let total_rows = sheet.map(|sheet| sheet.rows.len()).unwrap_or(0);
-            let slides_label = if total_slides == 1 {
-                "1 slide in this deck".to_owned()
-            } else {
-                format!("{total_slides} slides in this deck")
-            };
-            let sheets_label = if total_sheets == 1 {
-                "1 sheet in this workbook".to_owned()
-            } else {
-                format!("{total_sheets} sheets in this workbook")
-            };
-            let more_slides = total_slides.saturating_sub(shown_slides.len());
-            let more_slides_label = if more_slides == 1 {
-                "+ 1 more slide \u{2014} open the file for the full deck.".to_owned()
-            } else {
-                format!("+ {more_slides} more slides \u{2014} open the file for the full deck.")
-            };
-            rsx! {
-                div { class: "library-preview",
-                    p { class: "library-preview-head",
-                        "{kind_label} \u{b7} "
-                        if doc.kind == "pptx" {
-                            "{slides_label}"
-                        } else {
-                            "{sheets_label}"
+        DialogLoadState::Unavailable(message) => rsx! {
+            div { class: "preview-dock-empty",
+                p { class: "hint", "{message}" }
+            }
+        },
+        DialogLoadState::Ready(content) => {
+            if let Some(url) = content.image_url {
+                rsx! {
+                    div { class: "library-preview-scroll library-image-scroll",
+                        img {
+                            class: "library-dialog-image-large",
+                            src: "{url}",
+                            alt: "{item.label()}",
                         }
                     }
-                    if doc.kind == "pptx" {
-                        for (slide_pos, slide) in shown_slides.iter().enumerate() {
-                            div { key: "slide-{slide_pos}", class: "library-slide",
-                                p { class: "library-slide-head",
-                                    "Slide {slide.index}"
-                                    if let Some(title) = &slide.title {
-                                        " \u{b7} {title}"
-                                    }
-                                }
-                                if !slide.text.trim().is_empty() {
-                                    p { class: "library-slide-text", "{slide.text}" }
-                                }
-                            }
-                        }
-                        if more_slides > 0 {
-                            p { class: "hint", "{more_slides_label}" }
-                        }
-                        if shown_slides.is_empty() {
-                            p { class: "hint", "No slide text in this deck." }
-                        }
-                    } else {
-                        div { class: "library-sheet-tabs", role: "tablist", "aria-label": "Sheets",
-                            for (tab_pos, tab_sheet) in doc.sheets.iter().enumerate() {
-                                button {
-                                    key: "sheet-{tab_pos}",
-                                    r#type: "button",
-                                    role: "tab",
-                                    class: if tab_pos == active_sheet { "chip-toggle on" } else { "chip-toggle" },
-                                    "aria-selected": if tab_pos == active_sheet { "true" } else { "false" },
-                                    onclick: move |_| sheet_idx.set(tab_pos),
-                                    "{tab_sheet.name}"
+                }
+            } else {
+                match active_mode {
+                    Some(DialogViewMode::Pages) | Some(DialogViewMode::Pdf) => {
+                        if let Some(bytes) = content.pdf_bytes {
+                            rsx! {
+                                NativePdfViewer {
+                                    hash: item.id.clone(),
+                                    pdf_bytes: bytes,
+                                    title: item.label().to_owned(),
                                 }
                             }
-                        }
-                        if sheet.is_some() {
-                            div { class: "library-preview-table-wrap",
-                                table { class: "library-sheet-table",
-                                    tbody {
-                                        for (row_pos, row) in shown_rows.iter().enumerate() {
-                                            tr { key: "row-{row_pos}",
-                                                for (cell_pos, cell) in row.iter().take(MAX_PREVIEW_COLS_SHOWN).enumerate() {
-                                                    td { key: "cell-{cell_pos}", "{cell}" }
+                        } else if let Some(preview) = content.artifact_preview.as_ref() {
+                            match &preview.visual {
+                                PreviewVisual::Pdf { pages, .. } => rsx! {
+                                    div { class: "library-preview-scroll",
+                                        div { class: "preview-doc-sheet",
+                                            for p in pages.iter() {
+                                                div { key: "pdf-txt-{p.page}", class: "preview-pdf-text-page",
+                                                    div { class: "preview-pdf-page-badge", "Page {p.page}" }
+                                                    for (pi, para) in p.text.split("\n\n").filter(|s| !s.trim().is_empty()).enumerate() {
+                                                        p { key: "para-{pi}", class: "preview-doc-p", "{para.trim()}" }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                },
+                                _ => rsx! {
+                                    div { class: "preview-dock-empty",
+                                        p { class: "hint", "PDF preview unavailable. Open the file to view it." }
+                                    }
+                                },
+                            }
+                        } else {
+                            rsx! {
+                                div { class: "preview-dock-empty",
+                                    p { class: "hint", "PDF preview unavailable. Open the file to view it." }
                                 }
-                            }
-                            if total_rows > shown_rows.len() {
-                                p { class: "hint", "Showing the first {shown_rows.len()} of {total_rows} rows." }
-                            }
-                            if shown_rows.is_empty() {
-                                p { class: "hint", "This sheet has no rows to show." }
                             }
                         }
                     }
-                    if doc.truncated {
-                        p { class: "hint", "Preview truncated \u{2014} open the file for the full document." }
+                    Some(DialogViewMode::Document) => {
+                        if let Some(preview) = content.artifact_preview.as_ref()
+                            && let PreviewVisual::Docx { blocks } = &preview.visual
+                        {
+                            rsx! {
+                                div { class: "library-preview-scroll",
+                                    RichDocxView {
+                                        blocks: blocks.clone(),
+                                        truncated: preview.truncated,
+                                    }
+                                }
+                            }
+                        } else {
+                            let raw = content
+                                .artifact_preview
+                                .as_ref()
+                                .and_then(|p| p.text.as_deref())
+                                .map(truncate_preview_text)
+                                .unwrap_or_else(|| "No document preview available.".into());
+                            rsx! {
+                                div { class: "library-preview-scroll",
+                                    div { class: "preview-doc-sheet",
+                                        pre { class: "preview-raw-text", "{raw}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(DialogViewMode::Slides) => {
+                        let (slide_count, slides) = if let Some(preview) =
+                            content.artifact_preview.as_ref()
+                            && let PreviewVisual::Pptx {
+                                slide_count,
+                                slides,
+                            } = &preview.visual
+                        {
+                            (*slide_count, slides.clone())
+                        } else if let Some(doc) = content.doc_fallback.as_ref() {
+                            let slides: Vec<SlideVisual> = doc
+                                .slides
+                                .iter()
+                                .map(|s| SlideVisual {
+                                    slide: s.index,
+                                    title: s.title.clone(),
+                                    text: s.text.clone(),
+                                    width_pt: 720.0,
+                                    height_pt: 405.0,
+                                    background_hex: None,
+                                    shapes: Vec::new(),
+                                })
+                                .collect();
+                            (doc.slide_count.unwrap_or(slides.len()), slides)
+                        } else {
+                            (0, Vec::new())
+                        };
+                        rsx! {
+                            RichPptxView {
+                                slide_count,
+                                slides,
+                                active_page: slide_idx(),
+                                zoom: slide_zoom(),
+                                on_select_slide: move |idx| slide_idx.set(idx),
+                                on_zoom: move |z| slide_zoom.set(z),
+                            }
+                        }
+                    }
+                    Some(DialogViewMode::Sheet) => {
+                        let sheets = if let Some(preview) = content.artifact_preview.as_ref()
+                            && let PreviewVisual::Xlsx { sheets } = &preview.visual
+                        {
+                            sheets.clone()
+                        } else if let Some(doc) = content.doc_fallback.as_ref() {
+                            doc.sheets
+                                .iter()
+                                .map(|s| SheetVisual {
+                                    name: s.name.clone(),
+                                    range: String::new(),
+                                    rows: s.rows.clone(),
+                                    truncated: doc.truncated,
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        rsx! {
+                            RichXlsxView {
+                                sheets,
+                                active_page: sheet_idx(),
+                                on_select_sheet: move |idx| sheet_idx.set(idx),
+                            }
+                        }
+                    }
+                    Some(DialogViewMode::Rendered) => {
+                        let md = content
+                            .artifact_preview
+                            .as_ref()
+                            .and_then(|p| match &p.visual {
+                                PreviewVisual::Markdown { markdown } => Some(markdown.clone()),
+                                _ => p.text.clone(),
+                            })
+                            .unwrap_or_default();
+                        rsx! {
+                            div { class: "library-preview-scroll",
+                                div { class: "preview-doc-sheet preview-md-sheet",
+                                    crate::ui::MarkdownBody {
+                                        message_id: format!("lib-md-{}", item.id),
+                                        content: md,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(DialogViewMode::Table) => {
+                        let raw = content
+                            .artifact_preview
+                            .as_ref()
+                            .and_then(|p| p.text.as_deref())
+                            .unwrap_or_default();
+                        let (rows, truncated) =
+                            parse_csv_rows(raw, MAX_CSV_ROWS_SHOWN, MAX_CSV_COLS_SHOWN);
+                        let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);
+                        rsx! {
+                            div { class: "library-preview-scroll",
+                                if rows.is_empty() {
+                                    div { class: "preview-dock-empty",
+                                        p { class: "hint", "This CSV file has no rows to display." }
+                                    }
+                                } else {
+                                    div { class: "xlsx-grid-wrap",
+                                        table { class: "xlsx-grid library-csv-table",
+                                            tbody {
+                                                for (ri, row) in rows.iter().enumerate() {
+                                                    tr {
+                                                        key: "csv-r-{ri}",
+                                                        class: if ri == 0 { "xlsx-header-row" } else { "" },
+                                                        th { class: "xlsx-row-head", "{ri + 1}" }
+                                                        for ci in 0..col_count {
+                                                            {
+                                                                let val = row.get(ci).map(String::as_str).unwrap_or("");
+                                                                rsx! {
+                                                                    td { key: "csv-c-{ci}", class: "xlsx-cell", "{val}" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if truncated {
+                                        p { class: "preview-truncated-note",
+                                            "Showing first rows/columns. Open the file for the full table."
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(DialogViewMode::Text) | Some(DialogViewMode::Raw) | None => {
+                        let raw = content
+                            .artifact_preview
+                            .as_ref()
+                            .and_then(|p| match &p.visual {
+                                PreviewVisual::Markdown { markdown }
+                                    if active_mode == Some(DialogViewMode::Raw) =>
+                                {
+                                    Some(truncate_preview_text(markdown))
+                                }
+                                _ => p.text.as_deref().map(truncate_preview_text),
+                            })
+                            .or_else(|| {
+                                content
+                                    .artifact_preview
+                                    .as_ref()
+                                    .and_then(|p| p.render())
+                                    .and_then(|c| match c {
+                                        PreviewContent::Text(t) => Some(truncate_preview_text(&t)),
+                                        _ => None,
+                                    })
+                            })
+                            .unwrap_or_else(|| "No extracted text available.".into());
+                        rsx! {
+                            div { class: "library-preview-scroll",
+                                div { class: "preview-doc-sheet",
+                                    pre { class: "preview-raw-text", "{raw}" }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        DialogPreview::Text(text) => rsx! {
-            div { class: "library-preview",
-                div { class: "library-preview-text", "{text}" }
-            }
-        },
-        DialogPreview::Unavailable(message) => rsx! {
-            p { class: "hint", "{message}" }
-        },
     };
 
-    let pdf_hash = id.clone();
-    let view_item = item.clone();
-    let images_for_view = images.clone();
     rsx! {
         div { class: "library-scrim", onclick: move |_| selected.set(None) }
         div {
-            class: if previewable || is_pdf(&item) { "library-dialog wide" } else { "library-dialog" },
+            class: if previewable { "library-dialog viewer-modal" } else { "library-dialog" },
             role: "dialog",
             "aria-modal": "true",
             "aria-label": "{item.label()}",
@@ -1359,36 +1728,83 @@ fn LibraryItemDialog(
                 }
             },
             div { class: "library-dialog-head",
-                h3 { "{item.label()}" }
-                button {
-                    class: "btn icon",
-                    r#type: "button",
-                    "aria-label": "Close",
-                    onclick: move |_| selected.set(None),
-                    Icon { name: "x", size: 15 }
+                div { class: "library-dialog-title-row",
+                    span { class: "library-dialog-icon",
+                        if let Some(src) = ext_icon {
+                            img { class: "file-ext-icon", src: "{src}", alt: "" }
+                        } else {
+                            Icon {
+                                name: if is_image(&item) { "image" } else { "paperclip" },
+                                size: 18,
+                            }
+                        }
+                    }
+                    div { class: "library-dialog-title-copy",
+                        h3 { "{item.label()}" }
+                        div { class: "library-meta-strip",
+                            span { "{stamp(&item.created_at)}" }
+                            if let Some(size) = size.clone() {
+                                span { "\u{b7} {size}" }
+                            }
+                            span { "\u{b7} {source}" }
+                            if let Some(chat_title) = chat.clone() {
+                                span { "\u{b7} {chat_title}" }
+                            }
+                            span { "\u{b7} {mirror_status}" }
+                        }
+                    }
+                }
+                div { class: "library-dialog-head-right",
+                    if modes.len() > 1 {
+                        div { class: "seg library-view-pills", role: "tablist", "aria-label": "Preview mode",
+                            for mode in modes {
+                                button {
+                                    key: "{mode.label()}",
+                                    r#type: "button",
+                                    role: "tab",
+                                    class: if active_mode == Some(mode) { "seg-btn active" } else { "seg-btn" },
+                                    "aria-selected": if active_mode == Some(mode) { "true" } else { "false" },
+                                    onclick: move |_| view_mode.set(Some(mode)),
+                                    "{mode.label()}"
+                                }
+                            }
+                        }
+                    }
+                    button {
+                        class: "btn icon",
+                        r#type: "button",
+                        "aria-label": "Close",
+                        onclick: move |_| selected.set(None),
+                        Icon { name: "x", size: 15 }
+                    }
                 }
             }
-            dl { class: "library-facts",
-                dt { "Date" }
-                dd { "{stamp(&item.created_at)}" }
-                dt { "Source" }
-                dd { "{source}" }
-                if let Some(chat) = chat.clone() {
-                    dt { "Chat" }
-                    dd { "{chat}" }
+            if previewable {
+                div { class: "library-viewer-body",
+                    {viewer_body}
                 }
-                if let Some(name) = item.filename.clone() {
-                    dt { "File" }
-                    dd { "{name}" }
+            } else {
+                dl { class: "library-facts",
+                    dt { "Date" }
+                    dd { "{stamp(&item.created_at)}" }
+                    dt { "Source" }
+                    dd { "{source}" }
+                    if let Some(chat) = chat.clone() {
+                        dt { "Chat" }
+                        dd { "{chat}" }
+                    }
+                    if let Some(name) = item.filename.clone() {
+                        dt { "File" }
+                        dd { "{name}" }
+                    }
+                    if let Some(size) = size {
+                        dt { "Size" }
+                        dd { "{size}" }
+                    }
+                    dt { "OneDrive" }
+                    dd { "{mirror_status}" }
                 }
-                if let Some(size) = size {
-                    dt { "Size" }
-                    dd { "{size}" }
-                }
-                dt { "OneDrive" }
-                dd { "{mirror_status}" }
             }
-            {preview_view}
             div { class: "library-actions",
                 button {
                     class: "btn primary sm",
@@ -1408,18 +1824,6 @@ fn LibraryItemDialog(
                     },
                     Icon { name: "external", size: 14 }
                     "Open with default app"
-                }
-                if is_pdf(&item) {
-                    button {
-                        class: "btn ghost sm",
-                        r#type: "button",
-                        onclick: move |_| {
-                            session.write().open_preview_dock(&pdf_hash);
-                            selected.set(None);
-                        },
-                        Icon { name: "external", size: 14 }
-                        "Preview PDF"
-                    }
                 }
                 if is_image(&item) {
                     button {
@@ -1466,5 +1870,36 @@ fn LibraryItemDialog(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ViewMode, parse_csv_rows};
+
+    #[test]
+    fn view_mode_pref_round_trip() {
+        assert_eq!(ViewMode::from_pref("grid"), ViewMode::Grid);
+        assert_eq!(ViewMode::from_pref("GRID"), ViewMode::Grid);
+        assert_eq!(ViewMode::from_pref("list"), ViewMode::List);
+        assert_eq!(ViewMode::from_pref("unknown"), ViewMode::List);
+        assert_eq!(ViewMode::Grid.as_str(), "grid");
+        assert_eq!(ViewMode::List.as_str(), "list");
+    }
+
+    #[test]
+    fn parse_csv_handles_quotes_and_limits() {
+        let csv = "name,note,amount\n\"Alice, B.\",\"He said \"\"hi\"\"\",42\nBob,ok,7\n";
+        let (rows, truncated) = parse_csv_rows(csv, 10, 10);
+        assert!(!truncated);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], vec!["name", "note", "amount"]);
+        assert_eq!(rows[1], vec!["Alice, B.", "He said \"hi\"", "42"]);
+        assert_eq!(rows[2], vec!["Bob", "ok", "7"]);
+
+        let (capped, was_truncated) = parse_csv_rows(csv, 2, 2);
+        assert!(was_truncated);
+        assert_eq!(capped.len(), 2);
+        assert_eq!(capped[0].len(), 2);
     }
 }

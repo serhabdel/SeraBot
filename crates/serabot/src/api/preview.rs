@@ -97,6 +97,245 @@ pub(super) async fn artifact_preview(
     })))
 }
 
+const MAX_PREVIEW_PDF_BYTES: usize = 25 * 1024 * 1024;
+const LIBREOFFICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn pdf_response(bytes: Vec<u8>) -> Result<Response> {
+    if bytes.is_empty() || bytes.len() > MAX_PREVIEW_PDF_BYTES {
+        return Err(SeraError::Validation(
+            "PDF preview exceeds the 25 MiB limit".into(),
+        ));
+    }
+    Ok((
+        [
+            ("content-type", "application/pdf"),
+            ("content-disposition", "inline"),
+            ("x-content-type-options", "nosniff"),
+            ("cache-control", "private, max-age=300"),
+        ],
+        axum::body::Body::from(bytes),
+    )
+        .into_response())
+}
+
+fn find_soffice_bin(configured: &str) -> Option<std::path::PathBuf> {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+        let p = std::path::PathBuf::from(trimmed);
+        return p.is_file().then_some(p);
+    }
+    let candidates: &[&str] = if cfg!(windows) {
+        &["soffice.exe", "soffice.com", "libreoffice.exe"]
+    } else {
+        &["soffice", "libreoffice"]
+    };
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in candidates {
+            let full = dir.join(name);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for base in [
+            r"C:\Program Files\LibreOffice\program\soffice.exe",
+            r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+        ] {
+            let p = std::path::PathBuf::from(base);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn convert_with_libreoffice(bin: &std::path::Path, ext: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::process::{Command, Stdio};
+    let temp = tempfile::Builder::new()
+        .prefix("serabot-lo-preview-")
+        .tempdir()
+        .ok()?;
+    let input_path = temp.path().join(format!("input.{ext}"));
+    let profile_dir = temp.path().join("lo_profile");
+    std::fs::create_dir_all(&profile_dir).ok()?;
+    std::fs::write(&input_path, bytes).ok()?;
+
+    let profile_uri = format!(
+        "file:///{}",
+        profile_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    let mut cmd = Command::new(bin);
+    cmd.arg("--headless")
+        .arg("--nologo")
+        .arg("--nodefault")
+        .arg("--norestore")
+        .arg(format!("-env:UserInstallation={profile_uri}"))
+        .arg("--convert-to")
+        .arg("pdf")
+        .arg("--outdir")
+        .arg(temp.path())
+        .arg(&input_path)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for key in [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "SystemRoot",
+        "windir",
+        "LANG",
+        "LC_ALL",
+    ] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    let mut child = cmd.spawn().ok()?;
+    let deadline = std::time::Instant::now() + LIBREOFFICE_TIMEOUT;
+    let status = loop {
+        match child.try_wait().ok()? {
+            Some(status) => break status,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(80)),
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let pdf_path = temp.path().join("input.pdf");
+    let pdf_bytes = std::fs::read(&pdf_path).ok()?;
+    if pdf_bytes.starts_with(b"%PDF-") && pdf_bytes.len() <= MAX_PREVIEW_PDF_BYTES {
+        Some(pdf_bytes)
+    } else {
+        None
+    }
+}
+
+fn render_office_preview_pdf(
+    ext: &str,
+    bytes: &[u8],
+    libreoffice_enabled: bool,
+    libreoffice_bin: &str,
+) -> Result<Vec<u8>> {
+    if libreoffice_enabled
+        && let Some(bin) = find_soffice_bin(libreoffice_bin)
+        && let Some(pdf) = convert_with_libreoffice(&bin, ext, bytes)
+    {
+        return Ok(pdf);
+    }
+    match ext {
+        #[cfg(feature = "docx")]
+        "docx" => {
+            let doc = catch_unwind(AssertUnwindSafe(|| wordcraft_docx::read(bytes)))
+                .map_err(|_| SeraError::Validation("malformed DOCX: importer aborted".into()))?
+                .map_err(|e| SeraError::Validation(format!("cannot read DOCX: {e}")))?;
+            wordcraft_pdf::export(&doc, &wordcraft_pdf::PdfOptions::default())
+                .map_err(|e| SeraError::Internal(format!("cannot render docx preview: {e}")))
+        }
+        #[cfg(feature = "pptx")]
+        "pptx" => {
+            let pres = catch_unwind(AssertUnwindSafe(|| deckcraft_pptx::import(bytes)))
+                .map_err(|_| SeraError::Validation("malformed PPTX: importer aborted".into()))?
+                .map_err(|e| SeraError::Validation(format!("cannot read PPTX: {e}")))?;
+            deckcraft_pdf::export(&pres, &deckcraft_pdf::PdfOptions::default())
+                .map_err(|e| SeraError::Internal(format!("cannot render pptx preview: {e}")))
+        }
+        "xlsx" | "xlsm" => Err(SeraError::Validation(
+            "spreadsheet PDF preview requires LibreOffice; use structured sheet preview".into(),
+        )),
+        _ => Err(SeraError::Validation(
+            "no PDF preview for this artifact type".into(),
+        )),
+    }
+}
+
+/// `GET /v1/artifacts/{hash}/preview-pdf`: return a real PDF for the acting
+/// user's own artifact (raw PDF bytes, or DOCX/PPTX/XLSX rendered to PDF via
+/// optional LibreOffice headless or built-in Rust converters, cached by hash).
+pub(super) async fn artifact_preview_pdf(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(hash): Path<String>,
+) -> Result<Response> {
+    if !is_valid_sha256_hex(&hash) {
+        return Err(SeraError::Validation(
+            "hash must be a 64-character sha256 hex string".into(),
+        ));
+    }
+    if !state.store.user_owns_artifact(&user.id, &hash)? {
+        return Err(SeraError::NotFound("artifact".into()));
+    }
+    let artifact = state.artifacts.load(&hash)?;
+    let ext = std::path::Path::new(&artifact.filename)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if ext == "pdf" {
+        return pdf_response(artifact.bytes);
+    }
+    if !matches!(ext.as_str(), "docx" | "pptx" | "xlsx" | "xlsm") {
+        return Err(SeraError::Validation(
+            "no PDF preview for this artifact type".into(),
+        ));
+    }
+
+    let db_path = state.config.path(&state.config.database.path);
+    let cache_dir = db_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("preview_cache");
+    let cache_path = cache_dir.join(format!("{hash}.pdf"));
+    if let Ok(cached) = tokio::fs::read(&cache_path).await
+        && cached.starts_with(b"%PDF-")
+        && cached.len() <= MAX_PREVIEW_PDF_BYTES
+    {
+        return pdf_response(cached);
+    }
+
+    let bytes = artifact.bytes;
+    let lo_enabled = state.config.pdf.libreoffice_preview;
+    let lo_bin = state.config.pdf.libreoffice_bin.clone();
+    let pdf_bytes = tokio::task::spawn_blocking(move || {
+        render_office_preview_pdf(&ext, &bytes, lo_enabled, &lo_bin)
+    })
+    .await
+    .map_err(|error| SeraError::Internal(format!("PDF preview task failed: {error}")))??;
+
+    if pdf_bytes.starts_with(b"%PDF-")
+        && pdf_bytes.len() <= MAX_PREVIEW_PDF_BYTES
+        && tokio::fs::create_dir_all(&cache_dir).await.is_ok()
+    {
+        let tmp = cache_dir.join(format!("{hash}.pdf.tmp"));
+        if tokio::fs::write(&tmp, &pdf_bytes).await.is_ok() {
+            let _ = tokio::fs::rename(&tmp, &cache_path).await;
+        }
+    }
+
+    pdf_response(pdf_bytes)
+}
+
 fn text_payload(text: String, truncated: bool) -> PreviewPayload {
     PreviewPayload {
         content_type: "text/plain; charset=utf-8",

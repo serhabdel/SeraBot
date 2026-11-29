@@ -501,6 +501,7 @@ pub(crate) const MAIL_DROP_JS: &str = r#"
   const onDrop = async (e) => {
     if (!hasFiles(e) || !inside(e)) return;
     e.preventDefault(); depth = 0; mark(false);
+    if (!e.isTrusted) return;
     for (const file of Array.from(e.dataTransfer.files)) {
       if (file.size > LIMIT) { dioxus.send({ name: file.name, data: '', too_big: true }); continue; }
       const bytes = new Uint8Array(await file.arrayBuffer());

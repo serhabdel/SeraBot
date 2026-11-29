@@ -102,6 +102,9 @@ pub struct Config {
     /// Local loopback gateway wrapping the Claude Agent SDK.
     #[serde(default)]
     pub claude_gateway: ClaudeGatewayConfig,
+    /// `[pdf]`: opt-in ReportLab PDF builder & LibreOffice headless preview.
+    #[serde(default)]
+    pub pdf: PdfConfig,
     #[serde(skip)]
     pub base_dir: PathBuf,
     /// Admin-console bot config overrides (tools/skills/require_approval),
@@ -150,6 +153,7 @@ impl Default for Config {
             fleet: FleetConfig::default(),
             memory: MemoryConfig::default(),
             claude_gateway: ClaudeGatewayConfig::default(),
+            pdf: PdfConfig::default(),
             base_dir: PathBuf::from("."),
             bot_config_overrides: BTreeMap::new(),
         }
@@ -4736,6 +4740,54 @@ fn default_claude_gateway_token_secret() -> String {
 
 fn default_claude_gateway_timeout_secs() -> u64 {
     180
+}
+
+/// `[pdf]`: opt-in ReportLab PDF builder & optional LibreOffice headless preview.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfConfig {
+    /// Enable the managed Python ReportLab PDF builder (`pdf_build` rich mode).
+    /// When `false` (default), `pdf_build` uses the built-in pure-Rust renderer.
+    #[serde(default)]
+    pub reportlab_enabled: bool,
+    /// Automatically create and populate a SeraBot-managed Python venv for ReportLab.
+    #[serde(default = "default_true")]
+    pub reportlab_auto_install: bool,
+    /// Optional explicit Python interpreter for the ReportLab venv/runner.
+    #[serde(default)]
+    pub python_bin: String,
+    /// Hard timeout (seconds) for one ReportLab render, clamped to 10..=180.
+    #[serde(default = "default_pdf_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Use LibreOffice (`soffice --headless`) when installed on the host for
+    /// pixel-accurate DOCX/PPTX/XLSX previews before falling back to Rust.
+    #[serde(default = "default_true")]
+    pub libreoffice_preview: bool,
+    /// Optional explicit path to `soffice` / `libreoffice`.
+    #[serde(default)]
+    pub libreoffice_bin: String,
+}
+
+impl Default for PdfConfig {
+    fn default() -> Self {
+        Self {
+            reportlab_enabled: false,
+            reportlab_auto_install: true,
+            python_bin: String::new(),
+            timeout_secs: default_pdf_timeout_secs(),
+            libreoffice_preview: true,
+            libreoffice_bin: String::new(),
+        }
+    }
+}
+
+impl PdfConfig {
+    pub fn clamped_timeout_secs(&self) -> u64 {
+        self.timeout_secs.clamp(10, 180)
+    }
+}
+
+fn default_pdf_timeout_secs() -> u64 {
+    60
 }
 
 pub(crate) fn validate_loopback_gateway_url(value: &str) -> Result<String> {

@@ -4087,6 +4087,25 @@ impl ApiClient {
         }
     }
 
+    /// `GET /v1/artifacts/{hash}/preview-pdf` (0.74.40): returns real PDF bytes
+    /// for PDFs or converted DOCX/PPTX/XLSX artifacts, or `Ok(None)` when the
+    /// server cannot convert the file or the route is not available.
+    pub fn artifact_preview_pdf(&self, hash: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ApiError::Validation("Invalid artifact hash."));
+        }
+        match self.fetch_file(
+            &["v1", "artifacts", hash, "preview-pdf"],
+            "preview.pdf",
+            25 * 1024 * 1024,
+        ) {
+            Ok((_, bytes)) if bytes.starts_with(b"%PDF-") => Ok(Some(bytes)),
+            Ok(_) => Ok(None),
+            Err(ApiError::Http(400 | 404 | 422)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// `GET /v1/settings/turn-limits` (0.24).
     pub fn turn_limits(&self) -> Result<TurnLimitsView, ApiError> {
         self.request(

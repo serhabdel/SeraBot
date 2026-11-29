@@ -341,3 +341,75 @@ async fn preview_never_leaks_across_users_and_rejects_unsupported_types() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+async fn get_preview_pdf(app: &Router, token: &str, hash: &str) -> (StatusCode, Vec<u8>) {
+    let response = app
+        .clone()
+        .oneshot(request_with_token(
+            "GET",
+            &format!("/v1/artifacts/{hash}/preview-pdf"),
+            token,
+            None,
+        ))
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    (status, bytes)
+}
+
+#[tokio::test]
+async fn preview_pdf_serves_pdf_and_converts_docx_and_pptx_with_uid_scoping() {
+    let (app, _, store, artifacts) = app_with_artifacts(true, Policy::empty(), temp_base());
+    let alice = store
+        .create_user("subject-pdf-a", "pdf-a@example.example", "Alice")
+        .unwrap();
+    let bob = store
+        .create_user("subject-pdf-b", "pdf-b@example.example", "Bob")
+        .unwrap();
+    let alice_token = mint_for(&store, &alice.id, "preview-pdf-a");
+    let bob_token = mint_for(&store, &bob.id, "preview-pdf-b");
+    store
+        .create_conversation(&alice.id, "dir:main", "direct", None)
+        .unwrap();
+
+    let pdf = save_fixture(&artifacts, &store, &alice.id, sample_pdf(), "doc.pdf");
+    let docx = save_fixture(&artifacts, &store, &alice.id, sample_docx(), "doc.docx");
+    let pptx = save_fixture(&artifacts, &store, &alice.id, sample_pptx(), "deck.pptx");
+    let txt = save_fixture(
+        &artifacts,
+        &store,
+        &alice.id,
+        b"plain text".to_vec(),
+        "notes.txt",
+    );
+
+    let (status, bytes) = get_preview_pdf(&app, &alice_token, &pdf.hash).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(bytes.starts_with(b"%PDF-"));
+
+    let (status, docx_pdf) = get_preview_pdf(&app, &alice_token, &docx.hash).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(docx_pdf.starts_with(b"%PDF-"));
+
+    // Second call hits cache and returns the same PDF.
+    let (status, docx_pdf_cached) = get_preview_pdf(&app, &alice_token, &docx.hash).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(docx_pdf_cached, docx_pdf);
+
+    let (status, pptx_pdf) = get_preview_pdf(&app, &alice_token, &pptx.hash).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(pptx_pdf.starts_with(b"%PDF-"));
+
+    // Foreign user gets 404.
+    let (status, _) = get_preview_pdf(&app, &bob_token, &docx.hash).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Unsupported extension gets 422.
+    let (status, _) = get_preview_pdf(&app, &alice_token, &txt.hash).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

@@ -979,8 +979,13 @@ pub fn known_tool_names() -> Vec<&'static str> {
         "vault_list",
         "vault_request_secret",
         "pdf_inspect",
+        "pdf_read",
         "pdf_edit",
         "pdf_merge",
+        "pdf_split",
+        "pdf_stamp",
+        "pdf_forms",
+        "pdf_build",
         "image_inspect",
         "image_resize",
         "image_convert",
@@ -1133,9 +1138,15 @@ pub fn register_pdf_tools(
     registry: &mut crate::gateway::ToolRegistry,
     artifacts: Arc<crate::maker::ArtifactStore>,
     store: Store,
+    policy: Arc<crate::policy::Policy>,
+    config: crate::config::Config,
     inbox: PathBuf,
 ) -> Result<()> {
     registry.register(crate::pdf_ops::PdfInspectTool::new(
+        artifacts.clone(),
+        inbox.clone(),
+    )?)?;
+    registry.register(crate::pdf_ops::PdfReadTool::new(
         artifacts.clone(),
         inbox.clone(),
     )?)?;
@@ -1144,7 +1155,31 @@ pub fn register_pdf_tools(
         store.clone(),
         inbox.clone(),
     )?)?;
-    registry.register(crate::pdf_ops::PdfMergeTool::new(artifacts, store, inbox)?)?;
+    registry.register(crate::pdf_ops::PdfMergeTool::new(
+        artifacts.clone(),
+        store.clone(),
+        inbox.clone(),
+    )?)?;
+    registry.register(crate::pdf_ops::PdfSplitTool::new(
+        artifacts.clone(),
+        store.clone(),
+        inbox.clone(),
+    )?)?;
+    registry.register(crate::pdf_ops::PdfStampTool::new(
+        artifacts.clone(),
+        store.clone(),
+        policy.clone(),
+        inbox.clone(),
+    )?)?;
+    registry.register(crate::pdf_ops::PdfFormsTool::new(
+        artifacts.clone(),
+        store.clone(),
+        policy.clone(),
+        inbox,
+    )?)?;
+    registry.register(crate::pdf_reportlab::PdfBuildTool::new(
+        artifacts, store, policy, config,
+    ))?;
     Ok(())
 }
 
