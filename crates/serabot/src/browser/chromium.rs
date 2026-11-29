@@ -25,17 +25,26 @@ use super::banners::BannerCandidate;
 use super::cdp::{CdpConnection, CdpEvent};
 use super::guard::allow_subrequest;
 use super::manager::{
-    BrowserBackend, BrowserLauncher, Download, LoadState, PageInfo, Pointer, ScrollState, TabInfo,
+    BrowserBackend, BrowserLauncher, Controller, Download, LiveState, LoadState, Modifiers,
+    MouseAction, MouseButton, PageInfo, Pointer, ScrollState, TabInfo, Viewport,
 };
-use super::outline::{Outline, RefTarget, build_outline, key_def};
+use super::outline::{Outline, RefTarget, build_outline};
 use crate::config::BrowserConfig;
 use crate::error::{Result, SeraError};
 
 pub mod actions;
+mod input;
+pub mod live;
+
+use live::Live;
+#[cfg(test)]
+mod live_tests;
 
 pub const VIEWPORT_WIDTH: u32 = 1280;
 pub const VIEWPORT_HEIGHT: u32 = 800;
 pub const MAX_SCREENSHOT_BYTES: usize = 512 * 1024;
+/// Widest screenshot in image pixels.
+pub const MAX_SHOT_WIDTH: u32 = 1280;
 const SNAPSHOT_CHARS: usize = 12_000;
 const SNAPSHOT_REFS: usize = 200;
 const VERDICT_TTL: Duration = Duration::from_secs(30);
@@ -418,18 +427,10 @@ impl BrowserLauncher for ChromiumLauncher {
         };
         let outline: SharedOutline = Arc::default();
         let heavy = Arc::new(AtomicBool::new(self.block_heavy));
-        let (frames, _) = tokio::sync::broadcast::channel(4);
-        match ChromiumBackend::setup(
-            port,
-            &path,
-            self.timeout,
-            outline.clone(),
-            heavy.clone(),
-            frames,
-        )
-        .await
+        match ChromiumBackend::setup(port, &path, self.timeout, outline.clone(), heavy.clone())
+            .await
         {
-            Ok((cdp, tabs, tasks, frames)) => Ok(Arc::new(ChromiumBackend {
+            Ok((cdp, tabs, tasks, live)) => Ok(Arc::new(ChromiumBackend {
                 cdp,
                 tabs,
                 child: Mutex::new(Some(child)),
@@ -438,7 +439,7 @@ impl BrowserLauncher for ChromiumLauncher {
                 pointer: std::sync::Mutex::new(None),
                 pointer_seq: AtomicU64::new(0),
                 block_heavy: heavy,
-                frames,
+                live,
                 temp_root: self.base_dir.join(".tmp").join(user_id),
             })),
             Err(error) => {
@@ -463,8 +464,8 @@ pub struct ChromiumBackend {
     pointer_seq: AtomicU64,
     /// Skip images, media and fonts (shared with the event loop).
     block_heavy: Arc<AtomicBool>,
-    /// Live screencast frames (0.74.36), fed by the event loop.
-    frames: tokio::sync::broadcast::Sender<Vec<u8>>,
+    /// Live view state and screencast, fed by the event loop.
+    live: Arc<Live>,
     /// `<base>/.tmp/<user>`: where a download is saved before it is read.
     temp_root: PathBuf,
 }
@@ -476,12 +477,11 @@ impl ChromiumBackend {
         timeout: Duration,
         outline: SharedOutline,
         heavy: Arc<AtomicBool>,
-        frames: tokio::sync::broadcast::Sender<Vec<u8>>,
     ) -> Result<(
         Arc<CdpConnection>,
         SharedTabs,
         Vec<JoinHandle<()>>,
-        tokio::sync::broadcast::Sender<Vec<u8>>,
+        Arc<Live>,
     )> {
         let cdp = Arc::new(CdpConnection::connect(port, path, timeout).await?);
         let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
@@ -501,15 +501,16 @@ impl ChromiumBackend {
         };
         let tabs: SharedTabs = Arc::default();
         // Subscribe before enabling Fetch so no paused request is missed.
-        let events = spawn_event_loop(cdp.clone(), tabs.clone(), outline, heavy, frames.clone());
+        let live = Live::new(cdp.clone(), tabs.clone());
+        let events = spawn_event_loop(cdp.clone(), tabs.clone(), outline, heavy, live.clone());
         let _ = cdp
             .call(
                 None,
                 "Browser.setDownloadBehavior",
-                json!({"behavior": "deny"}),
+                json!({"behavior": "deny", "eventsEnabled": true}),
             )
             .await;
-        if let Err(error) = Self::attach_tab(&cdp, &tabs, &target_id).await {
+        if let Err(error) = Self::attach_tab(&cdp, &tabs, &target_id, Viewport::default()).await {
             events.abort();
             return Err(error);
         }
@@ -527,7 +528,7 @@ impl ChromiumBackend {
             events.abort();
             return Err(error);
         }
-        Ok((cdp, tabs, vec![events], frames))
+        Ok((cdp, tabs, vec![events], live))
     }
 
     /// Attach to a page, register it (so its requests are guarded from the
@@ -536,6 +537,7 @@ impl ChromiumBackend {
         cdp: &Arc<CdpConnection>,
         tabs: &SharedTabs,
         target_id: &str,
+        viewport: Viewport,
     ) -> Result<String> {
         let attached = cdp
             .call(
@@ -549,7 +551,7 @@ impl ChromiumBackend {
             .ok_or_else(|| browser_error("attach returned no session"))?
             .to_owned();
         let label = lock_tabs(tabs).reserve(target_id.to_owned(), session_id.clone());
-        if let Err(error) = Self::configure(cdp, &session_id).await {
+        if let Err(error) = Self::configure(cdp, &session_id, viewport).await {
             lock_tabs(tabs).remove(&label);
             return Err(error);
         }
@@ -557,7 +559,11 @@ impl ChromiumBackend {
         Ok(label)
     }
 
-    async fn configure(cdp: &Arc<CdpConnection>, session_id: &str) -> Result<()> {
+    async fn configure(
+        cdp: &Arc<CdpConnection>,
+        session_id: &str,
+        viewport: Viewport,
+    ) -> Result<()> {
         let sid = Some(session_id);
         cdp.call(None, "Target.setDiscoverTargets", json!({"discover": true}))
             .await?;
@@ -567,9 +573,17 @@ impl ChromiumBackend {
         cdp.call(
             sid,
             "Emulation.setDeviceMetricsOverride",
-            json!({"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT, "deviceScaleFactor": 1, "mobile": false}),
+            live::metrics(viewport),
         )
         .await?;
+        // File inputs report to the live view instead of opening a chooser.
+        let _ = cdp
+            .call(
+                sid,
+                "Page.setInterceptFileChooserDialog",
+                json!({"enabled": true}),
+            )
+            .await;
         cdp.call(
             sid,
             "Fetch.enable",
@@ -592,21 +606,27 @@ impl ChromiumBackend {
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
         let tab = self.active()?;
-        self.cdp
-            .call(Some(tab.session_id.as_str()), method, params)
-            .await
+        self.live.page_call(&tab.session_id, method, params).await
+    }
+
+    /// [`ChromiumBackend::call`] for a command that acts on the page, see
+    /// [`Live::page_action`].
+    async fn act(&self, method: &str, params: Value) -> Result<Value> {
+        let tab = self.active()?;
+        self.live.page_action(&tab.session_id, method, params).await
     }
 
     fn set_pointer(&self, x: f64, y: f64, action: &'static str) {
         let seq = self.pointer_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let viewport = self.live.lock().viewport;
         if let Ok(mut slot) = self.pointer.lock() {
             *slot = Some(Pointer {
                 x,
                 y,
                 action,
                 seq,
-                vw: VIEWPORT_WIDTH,
-                vh: VIEWPORT_HEIGHT,
+                vw: viewport.width,
+                vh: viewport.height,
             });
         }
     }
@@ -656,13 +676,13 @@ async fn wait_for_load(
     let _ = tokio::time::timeout(limit, wait).await;
 }
 
-/// Handles Fetch pauses (guard), popups and JS dialogs for one page session.
+/// Handles Fetch pauses (guard) and popups, and feeds the live view.
 fn spawn_event_loop(
     cdp: Arc<CdpConnection>,
     tabs: SharedTabs,
     outline: SharedOutline,
     heavy: Arc<AtomicBool>,
-    frames: tokio::sync::broadcast::Sender<Vec<u8>>,
+    live: Arc<Live>,
 ) -> JoinHandle<()> {
     let mut events = cdp.subscribe();
     let verdicts: Arc<std::sync::Mutex<HashMap<String, (Instant, bool)>>> = Arc::default();
@@ -673,7 +693,8 @@ fn spawn_event_loop(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
             };
-            handle_event(&cdp, &tabs, &outline, &verdicts, &heavy, &frames, event);
+            live.handle_event(&event);
+            handle_event(&cdp, &tabs, &outline, &verdicts, &heavy, &live, event);
         }
     })
 }
@@ -707,6 +728,7 @@ async fn adopt_child(
     cdp: &Arc<CdpConnection>,
     tabs: &SharedTabs,
     outline: &SharedOutline,
+    live: &Arc<Live>,
     child_session: &str,
     info: &Value,
     waiting: bool,
@@ -765,7 +787,8 @@ async fn adopt_child(
     };
     // Fetch (the guard) is on before the page is allowed to run. Requests the
     // page had already issued are not covered; see docs/browser.md.
-    if ChromiumBackend::configure(cdp, child_session)
+    let viewport = live.lock().viewport;
+    if ChromiumBackend::configure(cdp, child_session, viewport)
         .await
         .is_err()
     {
@@ -783,6 +806,12 @@ async fn adopt_child(
             .await;
         return;
     }
+    live.set_page(
+        &target_id,
+        info["url"].as_str().unwrap_or_default(),
+        info["title"].as_str().unwrap_or_default(),
+    );
+    live.tabs_changed();
     let _ = cdp
         .call(
             Some(child_session),
@@ -808,7 +837,7 @@ fn handle_event(
     outline: &SharedOutline,
     verdicts: &Arc<std::sync::Mutex<HashMap<String, (Instant, bool)>>>,
     heavy: &Arc<AtomicBool>,
-    frames: &tokio::sync::broadcast::Sender<Vec<u8>>,
+    live: &Arc<Live>,
     event: CdpEvent,
 ) {
     let known_session = event
@@ -857,6 +886,7 @@ fn handle_event(
             let cdp = cdp.clone();
             let tabs = tabs.clone();
             let outline = outline.clone();
+            let live = live.clone();
             let child = event.params["sessionId"]
                 .as_str()
                 .unwrap_or_default()
@@ -866,7 +896,7 @@ fn handle_event(
                 .as_bool()
                 .unwrap_or(false);
             tokio::spawn(async move {
-                adopt_child(&cdp, &tabs, &outline, &child, &info, waiting).await;
+                adopt_child(&cdp, &tabs, &outline, &live, &child, &info, waiting).await;
             });
         }
         "Target.targetCreated" => {
@@ -894,41 +924,27 @@ fn handle_event(
                 });
             }
         }
-        "Page.screencastFrame" if known_session.is_some() => {
-            // Live frame for the owner view (0.74.36): decode, cap, broadcast,
-            // then ack so Chromium sends the next one.
-            let cdp = cdp.clone();
-            let session_id = known_session.unwrap_or_default();
-            let frames = frames.clone();
-            tokio::spawn(async move {
-                let data = event.params["data"].as_str().unwrap_or_default();
-                let frame_id = event.params["sessionId"].as_str().unwrap_or_default();
-                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data)
-                    && bytes.len() <= MAX_SCREENSHOT_BYTES
-                {
-                    let _ = frames.send(bytes);
+        "Target.targetDestroyed" => {
+            let id = event.params["targetId"].as_str().unwrap_or_default();
+            let session = {
+                let mut set = lock_tabs(tabs);
+                let session = set
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.target_id == id)
+                    .map(|tab| tab.session_id.clone());
+                if session.is_some() {
+                    set.forget_target(id);
                 }
-                let _ = cdp
-                    .call(
-                        Some(&session_id),
-                        "Page.screencastFrameAck",
-                        json!({"sessionId": frame_id}),
-                    )
-                    .await;
-            });
-        }
-        "Page.javascriptDialogOpening" if known_session.is_some() => {
-            let cdp = cdp.clone();
-            let session_id = known_session.unwrap_or_default();
-            tokio::spawn(async move {
-                let _ = cdp
-                    .call(
-                        Some(&session_id),
-                        "Page.handleJavaScriptDialog",
-                        json!({"accept": false}),
-                    )
-                    .await;
-            });
+                session
+            };
+            if let Some(session) = session {
+                *outline
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Outline::default();
+                live.forget_page(id, Some(&session));
+                live.tabs_changed();
+            }
         }
         _ => {}
     }
@@ -974,7 +990,7 @@ impl BrowserBackend for ChromiumBackend {
     async fn navigate(&self, url: &str) -> Result<PageInfo> {
         let events = self.cdp.subscribe();
         let wanted = self.sid();
-        let result = self.call("Page.navigate", json!({"url": url})).await?;
+        let result = self.act("Page.navigate", json!({"url": url})).await?;
         if let Some(error) = result["errorText"].as_str() {
             return Err(browser_error(format!("navigation failed: {error}")));
         }
@@ -994,7 +1010,7 @@ impl BrowserBackend for ChromiumBackend {
             .ok_or_else(|| browser_error("history entry has no id"))?;
         let events = self.cdp.subscribe();
         let wanted = self.sid();
-        self.call("Page.navigateToHistoryEntry", json!({"entryId": entry_id}))
+        self.act("Page.navigateToHistoryEntry", json!({"entryId": entry_id}))
             .await?;
         self.reset_outline()?;
         // A page restored from the back/forward cache fires no load event.
@@ -1005,7 +1021,7 @@ impl BrowserBackend for ChromiumBackend {
     async fn reload(&self) -> Result<PageInfo> {
         let events = self.cdp.subscribe();
         let wanted = self.sid();
-        self.call("Page.reload", json!({})).await?;
+        self.act("Page.reload", json!({})).await?;
         self.reset_outline()?;
         wait_for_load(events, wanted, Duration::from_secs(20)).await;
         self.info().await
@@ -1052,6 +1068,12 @@ impl BrowserBackend for ChromiumBackend {
         }
         self.call("Input.insertText", json!({"text": text})).await?;
         if submit {
+            if self.live.dialog_on(&self.sid()) {
+                return Err(SeraError::InvalidState(
+                    "the text was typed, but the page opened a dialog before Enter was pressed; answer it with browser_dialog"
+                        .into(),
+                ));
+            }
             self.press("Enter").await?;
             self.settle().await;
         }
@@ -1059,36 +1081,19 @@ impl BrowserBackend for ChromiumBackend {
     }
 
     async fn press(&self, key: &str) -> Result<()> {
-        let def = key_def(key)
-            .ok_or_else(|| SeraError::Validation(format!("unsupported key '{key}'")))?;
-        let mut down = json!({
-            "type": if def.text.is_some() { "keyDown" } else { "rawKeyDown" },
-            "key": def.key,
-            "code": def.code,
-            "windowsVirtualKeyCode": def.windows_virtual_key_code,
-        });
-        if let Some(text) = &def.text {
-            down["text"] = json!(text);
-        }
-        self.call("Input.dispatchKeyEvent", down).await?;
-        self.call(
-            "Input.dispatchKeyEvent",
-            json!({"type": "keyUp", "key": def.key, "code": def.code, "windowsVirtualKeyCode": def.windows_virtual_key_code}),
-        )
-        .await?;
-        Ok(())
+        self.do_press_chord(key, Modifiers::default()).await
     }
 
     async fn click_at(&self, x: f64, y: f64) -> Result<()> {
-        self.set_pointer(x, y, "click");
-        for (kind, extra) in [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 1)] {
-            self.call(
-                "Input.dispatchMouseEvent",
-                json!({"type": kind, "x": x, "y": y, "button": if extra == 1 { "left" } else { "none" }, "clickCount": extra}),
-            )
-            .await?;
-        }
-        Ok(())
+        self.do_mouse(
+            MouseAction::Click,
+            x,
+            y,
+            MouseButton::Left,
+            1,
+            Modifiers::default(),
+        )
+        .await
     }
 
     async fn insert_text(&self, text: &str) -> Result<()> {
@@ -1097,51 +1102,45 @@ impl BrowserBackend for ChromiumBackend {
     }
 
     async fn scroll(&self, dy: f64) -> Result<()> {
-        self.set_pointer(
-            f64::from(VIEWPORT_WIDTH / 2),
-            f64::from(VIEWPORT_HEIGHT / 2),
-            "scroll",
-        );
-        self.call(
-            "Input.dispatchMouseEvent",
-            json!({"type": "mouseWheel", "x": VIEWPORT_WIDTH / 2, "y": VIEWPORT_HEIGHT / 2, "deltaX": 0, "deltaY": dy}),
+        let viewport = self.live.lock().viewport;
+        self.do_wheel(
+            f64::from(viewport.width / 2),
+            f64::from(viewport.height / 2),
+            0.0,
+            dy,
+            Modifiers::default(),
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     async fn screenshot_jpeg(&self) -> Result<Vec<u8>> {
-        for quality in [70u32, 50, 35, 20] {
-            let shot = self
-                .call(
-                    "Page.captureScreenshot",
-                    json!({"format": "jpeg", "quality": quality}),
-                )
-                .await?;
-            let data = shot["data"]
-                .as_str()
-                .ok_or_else(|| browser_error("screenshot returned no data"))?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|_| browser_error("screenshot was not valid base64"))?;
-            if bytes.len() <= MAX_SCREENSHOT_BYTES {
-                return Ok(bytes);
-            }
-        }
-        Err(browser_error("screenshot exceeds the 512 KiB limit"))
+        self.screenshot_jpeg_quality(70).await
     }
 
     async fn screenshot_jpeg_quality(&self, max_quality: u32) -> Result<Vec<u8>> {
         let start = max_quality.clamp(20, 90);
         let mut qualities = vec![start, 50, 35, 20];
         qualities.retain(|q| *q <= start);
+        // At most MAX_SHOT_WIDTH image pixels across.
+        let viewport = self.live.lock().viewport;
+        let pixels = f64::from(viewport.width) * viewport.dpr;
+        let mut params = json!({"format": "jpeg"});
+        let mut shot_scale = viewport.dpr;
+        if pixels > f64::from(MAX_SHOT_WIDTH) {
+            let metrics = self.call("Page.getLayoutMetrics", json!({})).await?;
+            let page = &metrics["cssVisualViewport"];
+            params["clip"] = json!({
+                "x": page["pageX"].as_f64().unwrap_or(0.0),
+                "y": page["pageY"].as_f64().unwrap_or(0.0),
+                "width": viewport.width,
+                "height": viewport.height,
+                "scale": f64::from(MAX_SHOT_WIDTH) / pixels,
+            });
+            shot_scale = f64::from(MAX_SHOT_WIDTH) / f64::from(viewport.width);
+        }
         for quality in qualities {
-            let shot = self
-                .call(
-                    "Page.captureScreenshot",
-                    json!({"format": "jpeg", "quality": quality}),
-                )
-                .await?;
+            params["quality"] = json!(quality);
+            let shot = self.call("Page.captureScreenshot", params.clone()).await?;
             let data = shot["data"]
                 .as_str()
                 .ok_or_else(|| browser_error("screenshot returned no data"))?;
@@ -1149,6 +1148,7 @@ impl BrowserBackend for ChromiumBackend {
                 .decode(data)
                 .map_err(|_| browser_error("screenshot was not valid base64"))?;
             if bytes.len() <= MAX_SCREENSHOT_BYTES {
+                self.live.lock().shot_scale = shot_scale;
                 return Ok(bytes);
             }
         }
@@ -1175,18 +1175,79 @@ impl BrowserBackend for ChromiumBackend {
     }
 
     async fn frames(&self) -> Result<tokio::sync::broadcast::Receiver<Vec<u8>>> {
-        self.call(
-            "Page.startScreencast",
-            json!({
-                "format": "jpeg",
-                "quality": 60,
-                "maxWidth": VIEWPORT_WIDTH,
-                "maxHeight": VIEWPORT_HEIGHT,
-                "everyNthFrame": 1,
-            }),
-        )
-        .await?;
-        Ok(self.frames.subscribe())
+        self.live.subscribe_frames().await
+    }
+
+    async fn mouse(
+        &self,
+        action: MouseAction,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        mods: Modifiers,
+    ) -> Result<()> {
+        self.do_mouse(action, x, y, button, count, mods).await
+    }
+    async fn wheel(&self, x: f64, y: f64, dx: f64, dy: f64, mods: Modifiers) -> Result<()> {
+        self.do_wheel(x, y, dx, dy, mods).await
+    }
+    async fn press_chord(&self, key: &str, mods: Modifiers) -> Result<()> {
+        self.do_press_chord(key, mods).await
+    }
+    async fn set_viewport(&self, viewport: Viewport) -> Result<Viewport> {
+        self.live.set_viewport(viewport).await
+    }
+    async fn viewport(&self) -> Result<Viewport> {
+        Ok(self.live.lock().viewport)
+    }
+    async fn live_state(&self) -> Result<LiveState> {
+        let target = self.active()?.target_id;
+        let page = self.info().await?;
+        self.live.set_page(&target, &page.url, &page.title);
+        Ok(self.live.state())
+    }
+    async fn state_events(&self) -> Result<tokio::sync::broadcast::Receiver<LiveState>> {
+        Ok(self.live.states.subscribe())
+    }
+    fn note_controller(&self, controller: Controller) {
+        self.live.note_controller(controller);
+    }
+    async fn frames_config(&self, quality: u32, max_width: u32, every_nth: u32) -> Result<()> {
+        self.live
+            .configure_frames(quality, max_width, every_nth)
+            .await
+    }
+    fn hold_dialog(&self, id: &str) {
+        self.live.hold_dialog(id);
+    }
+    fn holding_dialog(&self) -> bool {
+        self.live.holding_dialog()
+    }
+    async fn answer_dialog(&self, id: &str, accept: bool, text: Option<&str>) -> Result<()> {
+        self.live.answer_dialog(id, accept, text).await
+    }
+    async fn chooser_set_file(&self, path: &Path) -> Result<()> {
+        self.live.chooser_set_file(path).await
+    }
+    async fn chooser_cancel(&self) -> Result<()> {
+        self.live.chooser_cancel()
+    }
+    async fn download_offer(&self, id: &str) -> Result<String> {
+        self.live.download_url(id)
+    }
+    async fn selection_text(&self, max_chars: usize) -> Result<String> {
+        self.do_selection_text(max_chars).await
+    }
+    async fn select_text_ref(&self, reference: &str, all: bool) -> Result<()> {
+        self.do_select_text(reference, all).await
+    }
+    async fn cursor_at(&self, x: f64, y: f64) -> Result<String> {
+        let session = self.active()?.session_id;
+        self.live.cursor_at(&session, x, y).await
+    }
+    fn last_shot_scale(&self) -> f64 {
+        self.live.lock().shot_scale
     }
 
     async fn info(&self) -> Result<PageInfo> {
@@ -1285,10 +1346,11 @@ impl BrowserBackend for ChromiumBackend {
             })
             .map(|tab| tab.label.clone())
             .collect();
+        let pruned = !gone.is_empty();
         for label in gone {
             set.remove(&label);
         }
-        Ok(set
+        let list = set
             .tabs
             .iter()
             .filter(|tab| tab.ready)
@@ -1309,7 +1371,12 @@ impl BrowserBackend for ChromiumBackend {
                     active: tab.label == set.active,
                 }
             })
-            .collect())
+            .collect();
+        drop(set);
+        if pruned {
+            self.live.tabs_changed();
+        }
+        Ok(list)
     }
 
     async fn open_tab(&self, url: &str) -> Result<Vec<TabInfo>> {
@@ -1390,11 +1457,12 @@ impl BrowserBackend for ChromiumBackend {
             .cdp
             .call(None, "Target.activateTarget", json!({"targetId": target}))
             .await;
+        self.live.tabs_changed();
         Ok(())
     }
 
     async fn close_tab(&self, tab: &str) -> Result<()> {
-        let (target, next) = {
+        let (target, session, next) = {
             let mut set = lock_tabs(&self.tabs);
             let found = set
                 .find(tab)
@@ -1408,6 +1476,7 @@ impl BrowserBackend for ChromiumBackend {
             set.remove(tab);
             (
                 found.target_id,
+                found.session_id,
                 set.active_tab().map(|next| next.target_id.clone()),
             )
         };
@@ -1422,6 +1491,8 @@ impl BrowserBackend for ChromiumBackend {
                 .call(None, "Target.activateTarget", json!({"targetId": next}))
                 .await;
         }
+        self.live.forget_page(&target, Some(&session));
+        self.live.tabs_changed();
         Ok(())
     }
 
@@ -1463,17 +1534,25 @@ impl ChromiumBackend {
             let label = set.reserve("T1".into(), "S1".into());
             set.mark_ready(&label);
         }
-        let (frames, _) = tokio::sync::broadcast::channel(4);
+        let live = Live::new(cdp.clone(), tabs.clone());
+        let outline: SharedOutline = Arc::default();
+        let events = spawn_event_loop(
+            cdp.clone(),
+            tabs.clone(),
+            outline.clone(),
+            Arc::default(),
+            live.clone(),
+        );
         Self {
             cdp,
             tabs,
             child: Mutex::new(None),
-            outline: Arc::default(),
-            tasks: std::sync::Mutex::new(Vec::new()),
+            outline,
+            tasks: std::sync::Mutex::new(vec![events]),
             pointer: std::sync::Mutex::new(None),
             pointer_seq: AtomicU64::new(0),
             block_heavy: Arc::default(),
-            frames,
+            live,
             temp_root,
         }
     }
@@ -1823,6 +1902,100 @@ mod tests {
         }
         let tabs = backend.tabs().await.unwrap();
         assert_eq!(tabs.len(), 2, "{tabs:?}");
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Needs a real Chromium: `CHROME_PATH=... cargo test -- --ignored live_upload`.
+    /// The page reads the chosen file only after the upload call returned.
+    #[tokio::test]
+    #[ignore = "requires a local Chromium"]
+    async fn live_upload_then_read_file() {
+        let config = BrowserConfig {
+            enabled: true,
+            no_sandbox: true,
+            ..BrowserConfig::default()
+        };
+        let base = std::env::temp_dir().join(format!("serabot-live-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("note.txt");
+        std::fs::write(&file, "synthetic upload").unwrap();
+        let launcher = ChromiumLauncher::new(&config, base.clone()).unwrap();
+        let backend = launcher.launch("live-user", "upload").await.unwrap();
+        backend
+            .navigate("data:text/html,<input type=file aria-label=doc><button onclick=\"document.querySelector('input').files[0].text().then(t=>document.title=t,e=>document.title=e.name)\">Read</button>")
+            .await
+            .unwrap();
+        let (_, outline) = backend.snapshot().await.unwrap();
+        let find = |name: &str| {
+            let index = outline.refs.iter().position(|r| r.name == name);
+            format!("e{}", index.expect(&outline.text) + 1)
+        };
+        backend.upload_ref(&find("doc"), &file).await.unwrap();
+        backend.click_ref(&find("Read")).await.unwrap();
+        let mut title = String::new();
+        for _ in 0..50 {
+            title = backend.info().await.unwrap().title;
+            if title == "synthetic upload" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(title, "synthetic upload");
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Needs a real Chromium: `CHROME_PATH=... cargo test -- --ignored live_dialog`.
+    #[tokio::test]
+    #[ignore = "requires a local Chromium"]
+    async fn live_dialog_opened_by_actions_is_answered() {
+        let config = BrowserConfig {
+            enabled: true,
+            no_sandbox: true,
+            ..BrowserConfig::default()
+        };
+        let base = std::env::temp_dir().join(format!("serabot-live-{}", uuid::Uuid::new_v4()));
+        let launcher = ChromiumLauncher::new(&config, base.clone()).unwrap();
+        let backend = launcher.launch("live-user", "dialog").await.unwrap();
+        backend
+            .navigate("data:text/html,<button onclick=\"document.title=String(confirm('Sure?'))\">Ask</button><select aria-label=pick onchange=\"alert('picked')\"><option>one</option><option>two</option></select><input type=checkbox aria-label=box style=\"display:none\" onclick=\"alert('boxed')\"><input type=checkbox aria-label=tick onclick=\"alert('ticked')\">")
+            .await
+            .unwrap();
+        let (_, outline) = backend.snapshot().await.unwrap();
+        let find = |name: &str| {
+            let index = outline.refs.iter().position(|r| r.name == name);
+            format!("e{}", index.expect(&outline.text) + 1)
+        };
+        let answer = async |message: &str| {
+            let mut dialog = None;
+            for _ in 0..50 {
+                dialog = backend.live_state().await.unwrap().dialog;
+                if dialog.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let dialog = dialog.expect(message);
+            assert_eq!(dialog.message, message);
+            backend.answer_dialog(&dialog.id, true, None).await.unwrap();
+        };
+        backend.click_ref(&find("Ask")).await.unwrap();
+        answer("Sure?").await;
+        for _ in 0..50 {
+            if backend.info().await.unwrap().title == "true" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(backend.info().await.unwrap().title, "true");
+        assert_eq!(
+            backend.select_ref(&find("pick"), "two").await.unwrap(),
+            "two"
+        );
+        answer("picked").await;
+        assert!(backend.set_checked(&find("tick"), true).await.unwrap());
+        answer("ticked").await;
         backend.shutdown().await;
         let _ = std::fs::remove_dir_all(base);
     }

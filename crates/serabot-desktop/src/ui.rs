@@ -561,6 +561,36 @@ fn tool_sentence(tool: &str, summary: &str, done: bool) -> Option<String> {
             "Wants to press a key"
         }
         .to_owned(),
+        "browser_mouse" => if done {
+            "Used the mouse on the page"
+        } else {
+            "Wants to use the mouse on the page"
+        }
+        .to_owned(),
+        "browser_drag" => if done {
+            "Dragged something on the page"
+        } else {
+            "Wants to drag something on the page"
+        }
+        .to_owned(),
+        "browser_select_text" => if done {
+            "Selected text on the page"
+        } else {
+            "Wants to select text on the page"
+        }
+        .to_owned(),
+        "browser_copy" => if done {
+            "Copied text from the page"
+        } else {
+            "Wants to copy text from the page"
+        }
+        .to_owned(),
+        "browser_dialog" => if done {
+            "Answered a pop-up on the page"
+        } else {
+            "Wants to answer a pop-up on the page"
+        }
+        .to_owned(),
         "browser_snapshot" | "browser_screenshot" => "Looked at the page".to_owned(),
         "browser_tabs" => "Checked the browser tabs".to_owned(),
         "browser_new_tab" => if done {
@@ -1485,6 +1515,13 @@ break
             tool_sentence("browser_click", "", true).as_deref(),
             Some("Clicked on the page")
         );
+        assert_eq!(
+            tool_sentence("browser_drag", "", true).as_deref(),
+            Some("Dragged something on the page")
+        );
+        for tool in serabot_desktop::capabilities::LIVE_BROWSER_TOOLS {
+            assert!(tool_sentence(tool, "", false).is_some(), "{tool}");
+        }
         assert_eq!(tool_sentence("deck_build", "x", false), None);
     }
 

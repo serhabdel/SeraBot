@@ -22,26 +22,6 @@ pub struct AccountProvider {
 
 pub const ACCOUNT_PROVIDERS: &[AccountProvider] = &[
     AccountProvider {
-        id: "google",
-        name: "Google",
-        domain: "google.com",
-        markers: &[
-            "SAPISID",
-            "SSID",
-            "HSID",
-            "SID",
-            "__Secure-1PSID",
-            "__Secure-3PSID",
-        ],
-    },
-    AccountProvider {
-        id: "youtube",
-        name: "YouTube",
-        domain: "youtube.com",
-        // A Google sign-in also covers YouTube; these are set on YouTube itself.
-        markers: &["SAPISID", "SSID", "SID", "VISITOR_INFO1_LIVE", "YSC"],
-    },
-    AccountProvider {
         id: "linkedin",
         name: "LinkedIn",
         domain: "linkedin.com",
@@ -111,18 +91,18 @@ mod tests {
     }
 
     #[test]
-    fn google_session_cookies_mark_google_and_youtube_signed_in() {
+    fn google_is_not_an_account_of_this_browser() {
         let cookies = vec![
             cookie(".google.com", "SAPISID"),
-            cookie("accounts.google.com", "HSID"),
-            cookie(".youtube.com", "VISITOR_INFO1_LIVE"),
+            cookie(".youtube.com", "SID"),
         ];
         let statuses = account_statuses(&cookies);
-        let google = statuses.iter().find(|s| s.id == "google").unwrap();
-        let youtube = statuses.iter().find(|s| s.id == "youtube").unwrap();
-        assert!(google.signed_in);
-        assert!(youtube.signed_in);
-        assert!(!statuses.iter().find(|s| s.id == "x").unwrap().signed_in);
+        assert!(statuses.iter().all(|s| !s.signed_in));
+        assert!(
+            !statuses
+                .iter()
+                .any(|s| s.id == "google" || s.id == "youtube")
+        );
     }
 
     #[test]
@@ -140,21 +120,14 @@ mod tests {
                 "{id} should be signed in"
             );
         }
-        assert!(
-            !statuses
-                .iter()
-                .find(|s| s.id == "google")
-                .unwrap()
-                .signed_in
-        );
     }
 
     #[test]
     fn look_alike_domains_and_unrelated_cookies_do_not_count() {
         let cookies = vec![
-            cookie("evil-google.com", "SAPISID"),
-            cookie("google.com.evil.example", "SAPISID"),
-            cookie(".google.com", "NID"), // real cookie, not a session marker
+            cookie("evil-x.com", "auth_token"),
+            cookie("x.com.evil.example", "auth_token"),
+            cookie(".x.com", "guest_id"), // real cookie, not a session marker
             cookie("notlinkedin.com", "li_at"),
         ];
         let statuses = account_statuses(&cookies);

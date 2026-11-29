@@ -8,6 +8,22 @@
 //! Toggling a capability on adds all of its tools; toggling it off removes
 //! them. Tools no capability covers are never touched.
 
+/// Browser tools added in 0.74.38.
+pub const LIVE_BROWSER_TOOLS: &[&str] = &[
+    "browser_mouse",
+    "browser_drag",
+    "browser_select_text",
+    "browser_copy",
+    "browser_dialog",
+];
+
+/// Whether the connected server knows [`LIVE_BROWSER_TOOLS`]. An unknown
+/// version counts as older.
+pub fn server_has_live_tools(version: &str) -> bool {
+    semver::Version::parse(version.trim().trim_start_matches('v'))
+        .is_ok_and(|v| (v.major, v.minor, v.patch) >= (0, 74, 38))
+}
+
 /// One switch in the Bots screen.
 /// What an ability needs before it can do anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +66,11 @@ pub const CAPABILITIES: &[Capability] = &[
             "browser_close",
             "browser_tabs",
             "browser_new_tab",
+            "browser_mouse",
+            "browser_drag",
+            "browser_select_text",
+            "browser_copy",
+            "browser_dialog",
         ],
     },
     Capability {
@@ -456,6 +477,19 @@ mod tests {
                     "{tool} is not allowlisted"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn live_browser_tools_need_a_new_enough_server() {
+        for old in ["", "0.74.37", "0.73.99", "dev"] {
+            assert!(!server_has_live_tools(old), "{old}");
+        }
+        for new in ["0.74.38", "v0.74.40", "0.75.0", "1.0.0"] {
+            assert!(server_has_live_tools(new), "{new}");
+        }
+        for tool in LIVE_BROWSER_TOOLS {
+            assert!(CAPABILITIES[0].tools.contains(tool), "{tool}");
         }
     }
 

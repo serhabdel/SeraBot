@@ -11,6 +11,7 @@
 //! `Browser.downloadWillBegin` / `Browser.downloadProgress` events.
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -327,6 +328,22 @@ pub fn resolve_mime(header_mime: Option<&str>, filename: &str, bytes: &[u8]) -> 
     normalize_mime(header_mime).unwrap_or_else(|| "application/octet-stream".to_owned())
 }
 
+fn function_call(object_id: &str, function: &str, arguments: Vec<Value>) -> Value {
+    json!({
+        "objectId": object_id,
+        "functionDeclaration": function,
+        "arguments": arguments,
+        "returnByValue": true,
+    })
+}
+
+fn inspected(result: Value) -> Result<Value> {
+    if result.get("exceptionDetails").is_some() {
+        return Err(browser_error("the element could not be inspected"));
+    }
+    Ok(result)
+}
+
 impl ChromiumBackend {
     async fn eval_string(&self, expression: &str) -> Result<String> {
         let result = self
@@ -344,7 +361,7 @@ impl ChromiumBackend {
             .to_owned())
     }
 
-    async fn object_id(&self, target: &RefTarget) -> Result<String> {
+    pub(super) async fn object_id(&self, target: &RefTarget) -> Result<String> {
         let node = self
             .call(
                 "DOM.resolveNode",
@@ -366,27 +383,26 @@ impl ChromiumBackend {
             })
     }
 
-    async fn call_on(
+    pub(super) async fn call_on(
         &self,
         object_id: &str,
         function: &str,
         arguments: Vec<Value>,
     ) -> Result<Value> {
-        let result = self
-            .call(
-                "Runtime.callFunctionOn",
-                json!({
-                    "objectId": object_id,
-                    "functionDeclaration": function,
-                    "arguments": arguments,
-                    "returnByValue": true,
-                }),
-            )
-            .await?;
-        if result.get("exceptionDetails").is_some() {
-            return Err(browser_error("the element could not be inspected"));
-        }
-        Ok(result)
+        let params = function_call(object_id, function, arguments);
+        inspected(self.call("Runtime.callFunctionOn", params).await?)
+    }
+
+    /// [`ChromiumBackend::call_on`] for a function that acts on the page; the
+    /// reply is null when it opened a dialog.
+    pub(super) async fn act_on(
+        &self,
+        object_id: &str,
+        function: &str,
+        arguments: Vec<Value>,
+    ) -> Result<Value> {
+        let params = function_call(object_id, function, arguments);
+        inspected(self.act("Runtime.callFunctionOn", params).await?)
     }
 
     async fn probe(&self, object_id: &str, point: Option<(f64, f64)>) -> Result<Probe> {
@@ -482,7 +498,7 @@ impl ChromiumBackend {
         self.check_ready(&target, Action::Edit).await?;
         let object_id = self.object_id(&target).await?;
         let result = self
-            .call_on(&object_id, SELECT_JS, vec![json!({"value": option})])
+            .act_on(&object_id, SELECT_JS, vec![json!({"value": option})])
             .await?;
         let raw = result["result"]["value"].as_str().unwrap_or_default();
         let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
@@ -538,6 +554,7 @@ impl ChromiumBackend {
                 "a radio button cannot be switched off; choose another option instead".into(),
             ));
         }
+        let session = self.active()?.session_id;
         let probe = self.probe(&object_id, None).await?;
         let visually_hidden = probe.hidden || probe.display_none;
         if visually_hidden && probe.tag == "input" {
@@ -546,14 +563,19 @@ impl ChromiumBackend {
             if let Some(message) = probe.blocker(Action::Click, &target.role) {
                 return Err(SeraError::Validation(message));
             }
-            self.call_on(&object_id, "function() { this.click(); }", Vec::new())
+            self.act_on(&object_id, "function() { this.click(); }", Vec::new())
                 .await?;
         } else {
             let (x, y) = self.actionable_point(&target, Action::Click).await?;
             self.click_at(x, y).await?;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
-        let (_, after, _) = self.checked_state(&object_id).await?;
+        let state = self.checked_state(&object_id).await;
+        // The click was delivered; the dialog it opened blocks reading back.
+        if self.live.dialog_on(&session) {
+            return Ok(checked);
+        }
+        let (_, after, _) = state?;
         if after != checked {
             return Err(SeraError::Validation(
                 "the checkbox did not change; the page may lock it".into(),
@@ -568,12 +590,13 @@ impl ChromiumBackend {
         dx: f64,
         dy: f64,
     ) -> Result<ScrollState> {
+        let session = self.active()?.session_id;
         let raw = match reference {
             Some(reference) => {
                 let target = self.target_ref(reference)?;
                 let object_id = self.object_id(&target).await?;
                 let result = self
-                    .call_on(
+                    .act_on(
                         &object_id,
                         SCROLL_ELEMENT_JS,
                         vec![json!({"value": dx}), json!({"value": dy})],
@@ -584,13 +607,31 @@ impl ChromiumBackend {
                     .unwrap_or_default()
                     .to_owned()
             }
-            None => self.eval_string(&scroll_page_js(dx, dy)).await?,
+            None => self
+                .act(
+                    "Runtime.evaluate",
+                    json!({"expression": scroll_page_js(dx, dy), "returnByValue": true}),
+                )
+                .await?["result"]["value"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
         };
+        if raw.is_empty() && self.live.dialog_on(&session) {
+            // Scrolled, but the position cannot be read behind the dialog.
+            return Ok(ScrollState {
+                x: 0.0,
+                y: 0.0,
+                height: 0.0,
+                view: 0.0,
+            });
+        }
         let value: Value = serde_json::from_str(&raw)
             .map_err(|_| browser_error("the page did not report its scroll position"))?;
+        let viewport = self.live.lock().viewport;
         self.set_pointer(
-            f64::from(super::VIEWPORT_WIDTH / 2),
-            f64::from(super::VIEWPORT_HEIGHT / 2),
+            f64::from(viewport.width / 2),
+            f64::from(viewport.height / 2),
             "scroll",
         );
         Ok(ScrollState {
@@ -604,7 +645,7 @@ impl ChromiumBackend {
     pub(super) async fn do_scroll_to(&self, reference: &str) -> Result<()> {
         let target = self.target_ref(reference)?;
         let object_id = self.object_id(&target).await?;
-        self.call_on(
+        self.act_on(
             &object_id,
             "function() { this.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'}); }",
             Vec::new(),
@@ -625,7 +666,7 @@ impl ChromiumBackend {
                 "that element is not a file input; look for the field that says choose file".into(),
             ));
         }
-        self.call(
+        self.act(
             "DOM.setFileInputFiles",
             json!({"files": [path.to_string_lossy()], "backendNodeId": target.backend_node_id}),
         )
@@ -672,14 +713,16 @@ impl ChromiumBackend {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
+        self.live.bot_download.store(true, Ordering::SeqCst);
         let result = self.download_inner(&target, &dir, timeout, max_bytes).await;
+        self.live.bot_download.store(false, Ordering::SeqCst);
         // Downloads go back to "refused" and the temp copy is removed, always.
         let _ = self
             .cdp
             .call(
                 None,
                 "Browser.setDownloadBehavior",
-                json!({"behavior": "deny"}),
+                json!({"behavior": "deny", "eventsEnabled": true}),
             )
             .await;
         let _ = std::fs::remove_dir_all(&dir);
@@ -1191,12 +1234,13 @@ impl ChromiumBackend {
 
     pub(super) async fn do_click_banner(&self, index: usize) -> Result<()> {
         let clicked = self
-            .call(
+            .act(
                 "Runtime.evaluate",
                 json!({"expression": click_js(index), "returnByValue": true}),
             )
             .await?;
-        if clicked["result"]["value"].as_bool() == Some(true) {
+        // Null: the button was pressed and opened a dialog.
+        if clicked.is_null() || clicked["result"]["value"].as_bool() == Some(true) {
             Ok(())
         } else {
             Err(SeraError::Validation("the banner button is gone".into()))

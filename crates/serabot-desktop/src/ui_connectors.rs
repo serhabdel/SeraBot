@@ -2040,50 +2040,56 @@ fn social_platform_badge(id: &str) -> (&'static str, &'static str) {
         "instagram" => ("IG", "Instagram"),
         "x" => ("𝕏", "X"),
         "facebook" => ("f", "Facebook"),
-        "youtube" | "youtube_studio" => ("▶", "YouTube Studio"),
         _ => ("@", "Social"),
     }
 }
 
-fn default_social_platforms() -> Vec<serabot_desktop::SocialPlatformInfo> {
-    vec![
-        serabot_desktop::SocialPlatformInfo {
-            id: "linkedin".to_owned(),
-            name: "LinkedIn".to_owned(),
-            url: "https://www.linkedin.com/login".to_owned(),
-            domain: "linkedin.com".to_owned(),
-        },
-        serabot_desktop::SocialPlatformInfo {
-            id: "instagram".to_owned(),
-            name: "Instagram".to_owned(),
-            url: "https://www.instagram.com/accounts/login/".to_owned(),
-            domain: "instagram.com".to_owned(),
-        },
-        serabot_desktop::SocialPlatformInfo {
-            id: "x".to_owned(),
-            name: "X".to_owned(),
-            url: "https://x.com/i/flow/login".to_owned(),
-            domain: "x.com".to_owned(),
-        },
-        serabot_desktop::SocialPlatformInfo {
-            id: "facebook".to_owned(),
-            name: "Facebook".to_owned(),
-            url: "https://www.facebook.com/login".to_owned(),
-            domain: "facebook.com".to_owned(),
-        },
-        serabot_desktop::SocialPlatformInfo {
-            id: "youtube".to_owned(),
-            name: "YouTube Studio".to_owned(),
-            url: "https://studio.youtube.com/".to_owned(),
-            domain: "studio.youtube.com".to_owned(),
-        },
-    ]
+/// Google refuses sign-in in a server browser: send the member to the Google
+/// connector instead.
+#[component]
+pub(crate) fn GoogleConnectCard(session: Signal<Session>) -> Element {
+    let mut session = session;
+    rsx! {
+        div { class: "card connector-card google-connect-card",
+            div { class: "card-head",
+                div { class: "connector-id",
+                    BrandLogo { brand: "google_drive".to_owned(), size: 28 }
+                    div {
+                        h3 { class: "card-title", "Connect Google" }
+                        span { class: "card-sub",
+                            "Google and YouTube do not allow sign-in in the server browser. Connect your account to let bots read Drive, Calendar and Gmail (read-only)."
+                        }
+                    }
+                }
+            }
+            div { class: "social-accounts-foot",
+                button {
+                    class: "btn primary sm",
+                    r#type: "button",
+                    onclick: move |_| session.write().open_google_connector("google_drive"),
+                    "Connect Google Drive"
+                }
+                button {
+                    class: "btn ghost sm",
+                    r#type: "button",
+                    onclick: move |_| session.write().open_google_connector("google_calendar"),
+                    "Calendar"
+                }
+                button {
+                    class: "btn ghost sm",
+                    r#type: "button",
+                    onclick: move |_| session.write().open_google_connector("gmail"),
+                    "Gmail"
+                }
+            }
+        }
+    }
 }
 
-/// Persistent `social` browser profile card for LinkedIn, Instagram, X, Facebook, and YouTube Studio.
+/// Persistent `social` browser profile card for LinkedIn, Instagram, X and Facebook.
 #[component]
 pub(crate) fn SocialAccountsCard(session: Signal<Session>) -> Element {
-    use serabot_desktop::{BotSettingsUpdate, SocialBrowserStatus};
+    use serabot_desktop::{BotSettingsUpdate, SocialBrowserStatus, SocialState, social_platforms};
     let mut status = use_signal(|| Option::<SocialBrowserStatus>::None);
     let mut loading = use_signal(|| true);
     let mut opening_platform = use_signal(|| Option::<String>::None);
@@ -2120,11 +2126,7 @@ pub(crate) fn SocialAccountsCard(session: Signal<Session>) -> Element {
         .as_ref()
         .is_some_and(|s| s.assigned_bots.iter().any(|b| b == "marketer"));
 
-    let platforms = current
-        .as_ref()
-        .filter(|s| !s.platforms.is_empty())
-        .map(|s| s.platforms.clone())
-        .unwrap_or_else(default_social_platforms);
+    let platforms = social_platforms(current.as_ref().map_or(&[][..], |s| s.platforms.as_slice()));
 
     let busy = opening_platform().is_some() || assigning();
 
@@ -2172,6 +2174,27 @@ pub(crate) fn SocialAccountsCard(session: Signal<Session>) -> Element {
                         } else {
                             plat.url.clone()
                         };
+                        let state = SocialState::of(&plat);
+                        let tone = match state {
+                            SocialState::SignedIn => Tone::Ok,
+                            SocialState::NeedsYou | SocialState::Refused => Tone::Warn,
+                            SocialState::Unknown => Tone::Muted,
+                        };
+                        let note: String = plat
+                            .message
+                            .as_deref()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(240)
+                            .collect();
+                        let checked: String = plat
+                            .checked_at
+                            .as_deref()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(16)
+                            .collect::<String>()
+                            .replace('T', " ");
                         let is_opening = opening_platform().as_deref() == Some(plat_id.as_str());
                         rsx! {
                             div {
@@ -2190,7 +2213,14 @@ pub(crate) fn SocialAccountsCard(session: Signal<Session>) -> Element {
                                         if !domain.is_empty() {
                                             span { class: "social-platform-domain mono", "{domain}" }
                                         }
+                                        if !note.is_empty() {
+                                            span { class: "caption", "{note}" }
+                                        }
                                     }
+                                }
+                                span {
+                                    title: if checked.is_empty() { String::new() } else { format!("Checked {checked}") },
+                                    StatusChip { tone, text: state.label().to_owned() }
                                 }
                                 button {
                                     class: "btn ghost sm",
@@ -2227,7 +2257,7 @@ pub(crate) fn SocialAccountsCard(session: Signal<Session>) -> Element {
                                             }
                                         });
                                     },
-                                    if is_opening { "Opening\u{2026}" } else { "Sign in / Open" }
+                                    if is_opening { "Opening\u{2026}" } else { "{state.action()}" }
                                 }
                             }
                         }

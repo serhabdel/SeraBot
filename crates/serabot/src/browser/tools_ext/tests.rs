@@ -536,12 +536,14 @@ async fn upload_binds_file_and_site_and_cleans_up() {
             .calls_for(&user)
             .contains(&"upload e1 12 bytes".to_owned())
     );
-    // The temp copy lived under the browser's own temp dir and is gone.
+    // The copy is under the browser's own temp dir until the session closes.
     let paths = h.launcher.uploaded_paths(&user);
     assert_eq!(paths.len(), 1);
     assert!(paths[0].starts_with(h.base.join(".tmp").join(&user)));
+    assert!(paths[0].exists());
+    h.manager.close(&user, "default").await;
     assert!(!paths[0].exists());
-    assert!(!paths[0].parent().unwrap().exists());
+    assert!(!paths[0].parent().unwrap().parent().unwrap().exists());
 }
 
 #[tokio::test]

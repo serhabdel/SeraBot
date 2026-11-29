@@ -17,6 +17,7 @@ pub mod outline;
 pub mod signin;
 pub mod tools;
 pub mod tools_ext;
+pub mod tools_input;
 pub mod ws;
 
 #[cfg(test)]
@@ -33,7 +34,10 @@ use crate::error::{Result, SeraError};
 use crate::user_secrets::UserSecrets;
 use crate::vault_providers::Providers;
 
-pub use manager::{BrowserInfo, BrowserManager, Controller, Driver, SecretResolver};
+pub use manager::{
+    BrowserInfo, BrowserManager, ChooserInfo, Controller, DialogInfo, DownloadOffer, Driver,
+    LiveState, Modifiers, MouseAction, MouseButton, SecretResolver, SigninMemory, Viewport,
+};
 pub use tools::{BrowserToolDeps, register_browser_tools};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +133,7 @@ pub fn build_manager(config: &Config) -> Result<Arc<BrowserManager>> {
         config.path(&browser.user_data_dir)
     };
     std::fs::create_dir_all(&base)?;
+    manager::clean_stale_temp(&base);
     let launcher = chromium::ChromiumLauncher::new(browser, base.clone())?;
     Ok(Arc::new(
         BrowserManager::new(

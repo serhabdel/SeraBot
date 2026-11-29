@@ -833,3 +833,10 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 - [x] Managed venv with pinned gateway dependencies.
 - [x] Gateway environment isolation and SDK error reporting.
 - [ ] Owner: live sign-in and one real turn on the server.
+
+
+## Release 0.74.38 — native-feel browser and Google via connector
+
+- [x] Live frame stream, full input, pane-sized viewport, dialogs, files, copy.
+- [x] Matching bot tools; social sign-in cards; Google moved to the connector.
+- [ ] Owner: try the live view and the four site sign-ins against the server.

@@ -58,6 +58,7 @@ mod bot_chats;
 mod bot_health_api;
 mod bots;
 mod browser;
+mod browser_live;
 mod cards;
 mod composio;
 mod connectors;
@@ -103,6 +104,7 @@ use bot_chats::*;
 use bot_health_api::*;
 use bots::*;
 use browser::*;
+use browser_live::*;
 use cards::*;
 use composio::*;
 use connectors::*;
@@ -513,6 +515,25 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/browser/sessions/{id}/takeover", post(session_takeover))
         .route("/v1/browser/sessions/{id}/handback", post(session_handback))
         .route("/v1/browser/sessions/{id}/input", post(session_input))
+        .route(
+            "/v1/browser/sessions/{id}/input/batch",
+            post(session_input_batch),
+        )
+        .route("/v1/browser/sessions/{id}/viewport", post(session_viewport))
+        .route(
+            "/v1/browser/sessions/{id}/frames/config",
+            post(session_frames_config),
+        )
+        .route("/v1/browser/sessions/{id}/dialog", post(session_dialog))
+        .route(
+            "/v1/browser/sessions/{id}/file-chooser/cancel",
+            post(session_file_chooser_cancel),
+        )
+        .route(
+            "/v1/browser/sessions/{id}/downloads/{offer}/save",
+            post(session_download_save),
+        )
+        .route("/v1/browser/sessions/{id}/copy", post(session_copy))
         .route("/v1/browser/sessions/{id}/close", post(session_close))
         .route("/v1/browser/sessions/{id}/open", post(session_open))
         .route("/v1/browser/sessions/{id}/tabs", post(session_tab_open))
@@ -959,6 +980,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(mail::routes())
         .merge(mail_extras::routes())
         .merge(library::routes())
+        .merge(browser_live::routes())
         .merge(local::routes())
         .layer(middleware::from_fn_with_state(shared.clone(), rate_limit))
         .layer(middleware::from_fn_with_state(shared.clone(), authorize));

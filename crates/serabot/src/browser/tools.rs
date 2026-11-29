@@ -8,9 +8,15 @@ use chrono::Utc;
 use serde_json::{Value, json};
 
 use super::guard::{host_of, validate_navigation_url, validate_resolved};
-use super::manager::{BrowserManager, Driver, Lease, PageInfo, SecretResolver, TabInfo};
+use super::manager::{
+    BrowserManager, Driver, Lease, MouseAction, MouseButton, PageInfo, SecretResolver, TabInfo,
+};
 use super::outline::SnapshotMode;
 use super::signin::signin_block_hint;
+use super::tools_input::{
+    Shots, Target, button_arg, chord_arg, live_notes, modifiers_arg, popup_note, tab_ids,
+    target_arg,
+};
 use crate::domain::Language;
 use crate::error::{Result, SeraError};
 use crate::gateway::{ApprovalDetails, Tool, ToolContext, ToolOutput, ToolSpec};
@@ -73,6 +79,7 @@ pub fn register_browser_tools(
     registry: &mut crate::gateway::ToolRegistry,
     deps: BrowserToolDeps,
 ) -> Result<()> {
+    let shots = Arc::new(Shots::default());
     for kind in [
         Kind::Navigate,
         Kind::Snapshot,
@@ -89,9 +96,11 @@ pub fn register_browser_tools(
         registry.register(BrowserTool {
             kind,
             deps: deps.clone(),
+            shots: shots.clone(),
         })?;
     }
-    super::tools_ext::register_ext_tools(registry, deps)?;
+    super::tools_input::register_input_tools(registry, deps.clone(), shots.clone())?;
+    super::tools_ext::register_ext_tools(registry, deps, shots)?;
     Ok(())
 }
 
@@ -113,6 +122,7 @@ enum Kind {
 struct BrowserTool {
     kind: Kind,
     deps: BrowserToolDeps,
+    shots: Arc<Shots>,
 }
 
 pub(super) fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
@@ -138,9 +148,13 @@ pub(super) fn page_lines(info: &PageInfo) -> String {
 /// A note for the model when the page is a provider refusing this browser's
 /// sign-in. Our own words, not page data.
 pub(super) fn signin_note(url: &str) -> String {
-    signin_block_hint(url)
-        .map(|block| format!("\nnote: {}", block.bot_note))
-        .unwrap_or_default()
+    if let Some(block) = signin_block_hint(url) {
+        return format!("\nnote: {}", block.bot_note);
+    }
+    if super::signin::is_google_signin(url) {
+        return format!("\nnote: {}", super::signin::GOOGLE_SIGNIN_NOTE);
+    }
+    String::new()
 }
 
 /// The host a vault secret may be typed into, read from the page URL. Only an
@@ -226,6 +240,23 @@ pub(crate) fn find_credential_refs(
     }
 
     (username_ref, password_ref)
+}
+
+/// `Ctrl+Shift+K`, as an approval card and a reply name a key press.
+fn chord_label(args: &Value) -> Result<String> {
+    let (key, mods) = chord_arg(args)?;
+    let mut label = String::new();
+    for (held, name) in [
+        (mods.ctrl, "Ctrl+"),
+        (mods.alt, "Alt+"),
+        (mods.shift, "Shift+"),
+        (mods.meta, "Meta+"),
+    ] {
+        if held {
+            label.push_str(name);
+        }
+    }
+    Ok(label + &key)
 }
 
 impl BrowserTool {
@@ -329,8 +360,15 @@ impl Tool for BrowserTool {
                 false,
             ),
             Kind::Click => (
-                "Click an element by ref from the latest browser_snapshot.",
-                json!({"type":"object","properties":{"ref":{"type":"string"}},"required":["ref"],"additionalProperties":false}),
+                "Click an element by ref from the latest browser_snapshot, or a point x,y in pixels of the last browser_screenshot image (exactly one of the two). button, count (2 double-clicks) and modifiers are optional.",
+                json!({"type":"object","properties":{
+                    "ref":{"type":"string"},
+                    "x":{"type":"number","minimum":0},
+                    "y":{"type":"number","minimum":0},
+                    "button":{"type":"string","enum":["left","middle","right"]},
+                    "count":{"type":"integer","minimum":1,"maximum":3},
+                    "modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["ctrl","shift","alt","meta"]}}
+                },"additionalProperties":false}),
                 true,
             ),
             Kind::Type => (
@@ -353,12 +391,15 @@ impl Tool for BrowserTool {
                 true,
             ),
             Kind::Press => (
-                "Press one key: Enter, Tab, Escape, Backspace, Delete, Space, arrows, Home, End, PageUp, PageDown, or a single letter or digit.",
-                json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}),
+                "Press one key: Enter, Tab, Escape, Backspace, Delete, Insert, Space, arrows, Home, End, PageUp, PageDown, F1-F12, or one letter, digit or punctuation mark. Hold modifiers by writing a chord (\"Ctrl+Shift+K\") or with modifiers.",
+                json!({"type":"object","properties":{
+                    "key":{"type":"string","maxLength":40},
+                    "modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["ctrl","shift","alt","meta"]}}
+                },"required":["key"],"additionalProperties":false}),
                 true,
             ),
             Kind::Screenshot => (
-                "Capture the current page as an image artifact for the owner. The image is not returned to you.",
+                "Capture the current page as an image artifact for the owner. The image is not returned to you; the reply gives the page size and image scale, and x,y in the other browser tools are pixels of this image.",
                 json!({"type":"object","properties":{},"additionalProperties":false}),
                 false,
             ),
@@ -381,7 +422,7 @@ impl Tool for BrowserTool {
                 true,
             ),
             Kind::Accounts => (
-                "Which external accounts (Google, YouTube, LinkedIn, Instagram, X, Facebook) your browser profile is signed into, read from cookie names only. Read-only. Use it to know whether a task will hit a login wall or captcha before navigating.",
+                "Which external accounts (LinkedIn, Instagram, X, Facebook) your browser profile is signed into, read from cookie names only. Read-only. Use it to know whether a task will hit a login wall or captcha before navigating.",
                 json!({"type":"object","properties":{},"additionalProperties":false}),
                 false,
             ),
@@ -453,7 +494,10 @@ impl Tool for BrowserTool {
             Kind::Click => Ok(ApprovalDetails {
                 summary: format!(
                     "Click {} in the server browser",
-                    truncate_chars(str_arg(args, "ref")?, 16)
+                    match target_arg(args, "")? {
+                        Target::Ref(reference) => truncate_chars(&reference, 16),
+                        Target::Point(x, y) => format!("at {x:.0},{y:.0}"),
+                    }
                 ),
                 destination: None,
                 artifact_hash: None,
@@ -493,10 +537,7 @@ impl Tool for BrowserTool {
                 }
             }
             Kind::Press => Ok(ApprovalDetails {
-                summary: format!(
-                    "Press {} in the server browser",
-                    truncate_chars(str_arg(args, "key")?, 24)
-                ),
+                summary: format!("Press {} in the server browser", chord_label(args)?),
                 destination: None,
                 artifact_hash: None,
             }),
@@ -531,10 +572,12 @@ impl Tool for BrowserTool {
                     ));
                 }
                 lease.note_navigation(&info.url);
+                manager.note_signin_url(user, profile, &info.url);
                 let banner = auto_dismiss(&self.deps, &lease).await;
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
-                    format!("navigated\n{}{banner}", page_lines(&info)),
+                    format!("navigated\n{}{banner}{notes}", page_lines(&info)),
                     json!({"url": info.url, "title": info.title}),
                 ))
             }
@@ -544,8 +587,9 @@ impl Tool for BrowserTool {
                 if mode == SnapshotMode::Text {
                     let info = lease.backend().info().await?;
                     let text = lease.backend().page_text(MAX_TEXT_MODE_CHARS).await?;
+                    let notes = live_notes(&lease).await;
                     let body = format!(
-                        "{}\n---\n{}\n---\n(text mode: no element refs; use mode interactive or full to act on the page)",
+                        "{}{notes}\n---\n{}\n---\n(text mode: no element refs; use mode interactive or full to act on the page)",
                         page_lines(&info),
                         text
                     );
@@ -561,8 +605,9 @@ impl Tool for BrowserTool {
                 } else {
                     &outline.text
                 };
+                let notes = live_notes(&lease).await;
                 let body = format!(
-                    "{}\n---\n{}",
+                    "{}{notes}\n---\n{}",
                     page_lines(&info),
                     truncate_chars(shown, MAX_SNAPSHOT_CHARS)
                 );
@@ -573,12 +618,44 @@ impl Tool for BrowserTool {
                 ))
             }
             Kind::Click => {
-                let reference = str_arg(&args, "ref")?;
+                let target = target_arg(&args, "")?;
+                let button = button_arg(&args)?;
+                let mods = modifiers_arg(&args)?;
+                let count = match args.get("count") {
+                    None | Some(Value::Null) => 1,
+                    Some(value) => value
+                        .as_u64()
+                        .filter(|n| (1..=3).contains(n))
+                        .ok_or_else(|| SeraError::Validation("count must be 1 to 3".into()))?
+                        as u32,
+                };
                 let lease = manager.bot_lease(user, profile, false, driver).await?;
-                let info = lease.backend().click_ref(reference).await?;
+                let before = tab_ids(&lease).await;
+                let plain = button == MouseButton::Left && count == 1 && mods == Default::default();
+                let (clicked, info) = match &target {
+                    Target::Ref(reference) if plain => (
+                        reference.clone(),
+                        lease.backend().click_ref(reference).await?,
+                    ),
+                    _ => {
+                        let (x, y) = self.shots.locate(user, profile, &lease, &target).await?;
+                        lease
+                            .backend()
+                            .mouse(MouseAction::Click, x, y, button, count, mods)
+                            .await?;
+                        let clicked = match &target {
+                            Target::Ref(reference) => reference.clone(),
+                            Target::Point(x, y) => format!("at {x:.0},{y:.0}"),
+                        };
+                        (clicked, lease.backend().info().await.unwrap_or_default())
+                    }
+                };
+                manager.note_signin_url(user, profile, &info.url);
+                let popup = popup_note(&lease, &before).await;
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
-                    format!("clicked {reference}\n{}", page_lines(&info)),
+                    format!("clicked {clicked}\n{}{popup}{notes}", page_lines(&info)),
                     json!({"url": info.url}),
                 ))
             }
@@ -592,9 +669,13 @@ impl Tool for BrowserTool {
                         }
                         let lease = manager.bot_lease(user, profile, false, driver).await?;
                         lease.backend().type_ref(reference, text, submit).await?;
+                        let notes = live_notes(&lease).await;
                         Ok(text_output(
                             &lease,
-                            format!("typed {} characters into {reference}", text.chars().count()),
+                            format!(
+                                "typed {} characters into {reference}{notes}",
+                                text.chars().count()
+                            ),
                             json!({"typed": true}),
                         ))
                     }
@@ -631,10 +712,11 @@ impl Tool for BrowserTool {
                             .map_err(|error| {
                                 SeraError::External(lease.redact(&error.to_string()))
                             })?;
+                        let notes = live_notes(&lease).await;
                         Ok(text_output(
                             &lease,
                             format!(
-                                "typed vault secret '{secret}' ({field}) into {reference} on {host}"
+                                "typed vault secret '{secret}' ({field}) into {reference} on {host}{notes}"
                             ),
                             json!({"typed": true, "secret": secret, "host": host}),
                         ))
@@ -701,9 +783,10 @@ impl Tool for BrowserTool {
                         .map_err(|error| SeraError::External(lease.redact(&error.to_string())))?;
                     password_filled = true;
                 }
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
-                    format!("autofilled vault credentials '{secret}' on {host}"),
+                    format!("autofilled vault credentials '{secret}' on {host}{notes}"),
                     json!({
                         "filled": true,
                         "secret": secret,
@@ -714,16 +797,22 @@ impl Tool for BrowserTool {
                 ))
             }
             Kind::Press => {
-                let key = str_arg(&args, "key")?;
-                if super::outline::key_def(key).is_none() {
-                    return Err(SeraError::Validation(format!("unsupported key '{key}'")));
-                }
+                let (key, mods) = chord_arg(&args)?;
+                let pressed = chord_label(&args)?;
                 let lease = manager.bot_lease(user, profile, false, driver).await?;
-                lease.backend().press(key).await?;
+                let before = tab_ids(&lease).await;
+                if mods == Default::default() {
+                    lease.backend().press(&key).await?;
+                } else {
+                    lease.backend().press_chord(&key, mods).await?;
+                }
                 let info = lease.backend().info().await.unwrap_or_default();
+                manager.note_signin_url(user, profile, &info.url);
+                let popup = popup_note(&lease, &before).await;
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
-                    format!("pressed {key}\n{}", page_lines(&info)),
+                    format!("pressed {pressed}\n{}{popup}{notes}", page_lines(&info)),
                     json!({"url": info.url}),
                 ))
             }
@@ -733,6 +822,7 @@ impl Tool for BrowserTool {
                 })?;
                 let lease = manager.bot_lease(user, profile, false, driver).await?;
                 let bytes = lease.backend().screenshot_jpeg().await?;
+                let (viewport, scale) = self.shots.record(user, profile, &lease).await?;
                 let filename = format!("browser-{}.jpg", Utc::now().format("%Y%m%d-%H%M%S"));
                 let stored = store.save(
                     &bytes,
@@ -747,9 +837,12 @@ impl Tool for BrowserTool {
                 )?;
                 Ok(ToolOutput {
                     content: format!(
-                        "Screenshot saved as artifact {} ({} bytes). The image is not shown to you.",
+                        "Screenshot saved as artifact {} ({} bytes). The image is not shown to you.\nviewport {}x{} (dpr {}), image scale {scale}: x,y in browser_click, browser_mouse, browser_drag and browser_hover are pixels of this image.",
                         stored.filename,
-                        bytes.len()
+                        bytes.len(),
+                        viewport.width,
+                        viewport.height,
+                        viewport.dpr
                     ),
                     data: Some(json!({"bytes": bytes.len()})),
                     artifact_path: Some(format!("artifacts/{}", stored.filename)),
@@ -799,12 +892,17 @@ impl Tool for BrowserTool {
                 }
                 if let Some(active) = active {
                     lease.note_navigation(&active.url);
+                    manager.note_signin_url(user, profile, &active.url);
                 }
                 let note = active.map(|tab| signin_note(&tab.url)).unwrap_or_default();
                 let banner = auto_dismiss(&self.deps, &lease).await;
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
-                    format!("opened a new tab\n{}{note}{banner}", tab_lines(&tabs)),
+                    format!(
+                        "opened a new tab\n{}{note}{banner}{notes}",
+                        tab_lines(&tabs)
+                    ),
                     json!({"tabs": tabs.len()}),
                 ))
             }
@@ -1034,7 +1132,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            run(&h, "alice", "browser_press", json!({"key": "Ctrl+C"}))
+            run(&h, "alice", "browser_press", json!({"key": "Hyper+C"}))
                 .await
                 .is_err()
         );
@@ -1614,7 +1712,7 @@ mod tests {
         );
         assert!(h.launcher.launches().is_empty());
 
-        // Open a session, then give the profile a Google session cookie.
+        // Open a session, then give the profile a LinkedIn session cookie.
         run(
             &h,
             "alice",
@@ -1626,17 +1724,21 @@ mod tests {
         h.launcher.set_cookies(
             "alice",
             vec![
-                (".google.com".into(), "SAPISID".into()),
+                (".linkedin.com".into(), "li_at".into()),
                 (".x.com".into(), "guest".into()),
             ],
         );
         let out = run(&h, "alice", "browser_account_status", json!({}))
             .await
             .unwrap();
-        assert!(out.content.contains("Google: signed in"), "{}", out.content);
+        assert!(
+            out.content.contains("LinkedIn: signed in"),
+            "{}",
+            out.content
+        );
         assert!(out.content.contains("X: not signed in"), "{}", out.content);
         assert!(
-            !out.content.contains("SAPISID"),
+            !out.content.contains("li_at"),
             "cookie names of non-markers must not leak as values: {}",
             out.content
         );

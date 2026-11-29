@@ -4,6 +4,7 @@
 //! snapshot (or from `browser_find`, which takes a fresh one). Page content is
 //! untrusted data, like everywhere in the browser.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -13,9 +14,10 @@ use serde_json::{Value, json};
 use super::banners;
 use super::chromium::actions::{clean_download_name, resolve_mime};
 use super::guard::{host_of, validate_navigation_url, validate_resolved};
-use super::manager::{Driver, Lease, LoadState};
+use super::manager::{Driver, Lease, LoadState, MouseAction, MouseButton};
 use super::outline::find_in_outline;
 use super::tools::{BrowserToolDeps, UNTRUSTED_BANNER, opt_str, page_lines, str_arg, text_output};
+use super::tools_input::{Shots, Target, live_notes, modifiers_arg, target_arg};
 use crate::domain::Language;
 use crate::error::{Result, SeraError};
 use crate::gateway::{ApprovalDetails, Tool, ToolContext, ToolOutput, ToolSpec};
@@ -29,6 +31,8 @@ const MAX_WAIT_SECS: u64 = 30;
 const FIND_LIMIT: usize = 20;
 const MAX_ARG_CHARS: usize = 200;
 const SCROLL_MAX_PIXELS: f64 = 20_000.0;
+const SCROLL_MAX_DELTA: f64 = 5000.0;
+const MAX_OFFER_CHARS: usize = 64;
 const PDF_PREVIEW_CHARS: usize = 1500;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,6 +53,7 @@ enum Kind {
 pub(super) fn register_ext_tools(
     registry: &mut crate::gateway::ToolRegistry,
     deps: BrowserToolDeps,
+    shots: Arc<Shots>,
 ) -> Result<()> {
     for kind in [
         Kind::Find,
@@ -66,6 +71,7 @@ pub(super) fn register_ext_tools(
         registry.register(ExtTool {
             kind,
             deps: deps.clone(),
+            shots: shots.clone(),
         })?;
     }
     Ok(())
@@ -74,6 +80,7 @@ pub(super) fn register_ext_tools(
 struct ExtTool {
     kind: Kind,
     deps: BrowserToolDeps,
+    shots: Arc<Shots>,
 }
 
 fn bounded(args: &Value, key: &str) -> Result<Option<String>> {
@@ -108,6 +115,8 @@ enum DownloadTarget {
     Ref(String),
     Url(String),
     Current,
+    /// A download the page itself started, by its offer id.
+    Offer(String),
 }
 
 fn parse_download_target(args: &Value) -> Result<DownloadTarget> {
@@ -124,14 +133,24 @@ fn parse_download_target(args: &Value) -> Result<DownloadTarget> {
             return Err(SeraError::Validation("current must be a boolean".into()));
         }
     };
-    let modes =
-        usize::from(reference.is_some()) + usize::from(url.is_some()) + usize::from(current);
+    let offer = opt_str(args, "offer")
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let modes = usize::from(reference.is_some())
+        + usize::from(url.is_some())
+        + usize::from(current)
+        + usize::from(offer.is_some());
     if modes != 1 {
         return Err(SeraError::Validation(
-            "give exactly one of ref, url, or current=true".into(),
+            "give exactly one of ref, url, current=true, or offer".into(),
         ));
     }
-    if let Some(reference) = reference {
+    if let Some(offer) = offer {
+        if offer.len() > MAX_OFFER_CHARS {
+            return Err(SeraError::Validation("offer is not a download id".into()));
+        }
+        Ok(DownloadTarget::Offer(offer.to_owned()))
+    } else if let Some(reference) = reference {
         super::outline::parse_ref(reference)?;
         Ok(DownloadTarget::Ref(reference.to_owned()))
     } else if let Some(url) = url {
@@ -385,18 +404,25 @@ impl Tool for ExtTool {
                 true,
             ),
             Kind::Scroll => (
-                "Scroll the page (or one scrollable element, with ref) by direction and amount in pixels (default 600), or scroll an element into view with to_ref.",
+                "Scroll the page (or one scrollable element, with ref) by direction and amount in pixels (default 600) or by dx and dy pixels, or scroll an element into view with to_ref.",
                 json!({"type":"object","properties":{
                     "direction":{"type":"string","enum":["up","down","left","right"]},
                     "amount":{"type":"integer","minimum":1,"maximum":SCROLL_MAX_PIXELS as i64},
+                    "dx":{"type":"number","minimum":-SCROLL_MAX_DELTA,"maximum":SCROLL_MAX_DELTA},
+                    "dy":{"type":"number","minimum":-SCROLL_MAX_DELTA,"maximum":SCROLL_MAX_DELTA},
                     "ref":reference,
                     "to_ref":reference
                 },"additionalProperties":false}),
                 false,
             ),
             Kind::Hover => (
-                "Move the pointer over an element (to open a menu or tooltip). ref comes from the latest browser_snapshot or browser_find.",
-                json!({"type":"object","properties":{"ref":reference},"required":["ref"],"additionalProperties":false}),
+                "Move the pointer (to open a menu or tooltip) over an element by ref from the latest browser_snapshot or browser_find, or over a point x,y in pixels of the last browser_screenshot image (exactly one of the two).",
+                json!({"type":"object","properties":{
+                    "ref":reference,
+                    "x":{"type":"number","minimum":0},
+                    "y":{"type":"number","minimum":0},
+                    "modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["ctrl","shift","alt","meta"]}}
+                },"additionalProperties":false}),
                 false,
             ),
             Kind::Upload => (
@@ -408,11 +434,12 @@ impl Tool for ExtTool {
                 true,
             ),
             Kind::Download => (
-                "Download a file (at most 30 seconds, up to 25 MB) into an artifact for the owner and return its hash and next reading tool. Give exactly one of: ref (click a link/button, also saves PDFs that open in a viewer), url (fetch a public http(s) URL in the current browser session with cookies), or current=true (save the PDF/document currently open in the active tab).",
+                "Download a file (at most 30 seconds, up to 25 MB) into an artifact for the owner and return its hash and next reading tool. Give exactly one of: offer (the id of a download the page offered), ref (click a link/button, also saves PDFs that open in a viewer), url (fetch a public http(s) URL in the current browser session with cookies), or current=true (save the PDF/document currently open in the active tab).",
                 json!({"type":"object","properties":{
                     "ref":reference,
                     "url":{"type":"string","maxLength":2048},
                     "current":{"type":"boolean"},
+                    "offer":{"type":"string","maxLength":MAX_OFFER_CHARS},
                     "timeout_secs":{"type":"integer","minimum":1,"maximum":MAX_WAIT_SECS}
                 },"additionalProperties":false}),
                 true,
@@ -474,6 +501,11 @@ impl Tool for ExtTool {
                 DownloadTarget::Url(url) => Ok(ApprovalDetails {
                     summary: format!("Download {url} in the server browser"),
                     destination: Some(url),
+                    artifact_hash: None,
+                }),
+                DownloadTarget::Offer(offer) => Ok(ApprovalDetails {
+                    summary: format!("Save the download {offer} the page offered"),
+                    destination: None,
                     artifact_hash: None,
                 }),
                 DownloadTarget::Current => Ok(ApprovalDetails {
@@ -687,10 +719,11 @@ impl Tool for ExtTool {
                 let option = bounded(&args, "option")?
                     .ok_or_else(|| SeraError::Validation("option is required".into()))?;
                 let chosen = backend.select_ref(&reference, &option).await?;
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
                     format!(
-                        "selected \"{}\" in {reference}",
+                        "selected \"{}\" in {reference}{notes}",
                         truncate_chars(&chosen, 80)
                     ),
                     json!({"selected": true}),
@@ -700,16 +733,51 @@ impl Tool for ExtTool {
                 let reference = ref_arg(&args, "ref")?;
                 let wanted = args.get("checked").and_then(Value::as_bool).unwrap_or(true);
                 let state = backend.set_checked(&reference, wanted).await?;
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
                     format!(
-                        "{reference} is now {}",
+                        "{reference} is now {}{notes}",
                         if state { "checked" } else { "unchecked" }
                     ),
                     json!({"checked": state}),
                 ))
             }
             Kind::Scroll => {
+                if args.get("dx").is_some() || args.get("dy").is_some() {
+                    if ["direction", "amount", "to_ref"]
+                        .iter()
+                        .any(|key| args.get(*key).is_some())
+                    {
+                        return Err(SeraError::Validation(
+                            "dx and dy cannot be combined with direction, amount or to_ref".into(),
+                        ));
+                    }
+                    let delta = |key: &str| match args.get(key) {
+                        None | Some(Value::Null) => Ok(0.0),
+                        Some(value) => value
+                            .as_f64()
+                            .filter(|n| n.abs() <= SCROLL_MAX_DELTA)
+                            .ok_or_else(|| {
+                                SeraError::Validation("dx and dy must be -5000 to 5000".into())
+                            }),
+                    };
+                    let (dx, dy) = (delta("dx")?, delta("dy")?);
+                    let reference = opt_str(&args, "ref");
+                    if let Some(reference) = reference {
+                        super::outline::parse_ref(reference)?;
+                    }
+                    let at = backend.scroll_by(reference, dx, dy).await?;
+                    let notes = live_notes(&lease).await;
+                    return Ok(text_output(
+                        &lease,
+                        format!(
+                            "scrolled by {dx:.0},{dy:.0}px; now at {:.0} of {:.0}px{notes}",
+                            at.y, at.height
+                        ),
+                        json!({"y": at.y, "x": at.x, "height": at.height}),
+                    ));
+                }
                 if let Some(to) = opt_str(&args, "to_ref") {
                     if args.get("direction").is_some()
                         || args.get("amount").is_some()
@@ -721,9 +789,10 @@ impl Tool for ExtTool {
                     }
                     super::outline::parse_ref(to)?;
                     backend.scroll_to_ref(to).await?;
+                    let notes = live_notes(&lease).await;
                     return Ok(text_output(
                         &lease,
-                        format!("scrolled {to} into view"),
+                        format!("scrolled {to} into view{notes}"),
                         json!({"scrolled": true}),
                     ));
                 }
@@ -756,11 +825,12 @@ impl Tool for ExtTool {
                     None => None,
                 };
                 let at = backend.scroll_by(reference, dx, dy).await?;
-                let bottom = at.y + at.view >= at.height - 2.0;
+                let bottom = at.height > 0.0 && at.y + at.view >= at.height - 2.0;
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
                     format!(
-                        "scrolled {direction} {amount:.0}px; now at {:.0} of {:.0}px{}",
+                        "scrolled {direction} {amount:.0}px; now at {:.0} of {:.0}px{}{notes}",
                         at.y,
                         at.height,
                         if bottom { " (bottom reached)" } else { "" }
@@ -769,11 +839,25 @@ impl Tool for ExtTool {
                 ))
             }
             Kind::Hover => {
-                let reference = ref_arg(&args, "ref")?;
-                backend.hover_ref(&reference).await?;
+                let target = target_arg(&args, "")?;
+                let mods = modifiers_arg(&args)?;
+                let over = match &target {
+                    Target::Ref(reference) => {
+                        backend.hover_ref(reference).await?;
+                        reference.clone()
+                    }
+                    Target::Point(x, y) => {
+                        let (px, py) = self.shots.locate(user, profile, &lease, &target).await?;
+                        backend
+                            .mouse(MouseAction::Move, px, py, MouseButton::None, 0, mods)
+                            .await?;
+                        format!("{x:.0},{y:.0}")
+                    }
+                };
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
-                    format!("hovering over {reference}"),
+                    format!("hovering over {over}{notes}"),
                     json!({"hovered": true}),
                 ))
             }
@@ -785,24 +869,21 @@ impl Tool for ExtTool {
                         SeraError::Config("uploads need the artifact store".into())
                     })?;
                 let stored = artifacts.load(&hash)?;
-                // A private temp folder inside the browser's own space, removed
-                // whatever happens.
-                let dir = manager
-                    .temp_dir(user)?
-                    .join(format!("ul-{}", uuid::Uuid::new_v4().simple()));
-                std::fs::create_dir_all(&dir)?;
-                let path = dir.join(clean_download_name(&filename));
-                let result = async {
-                    std::fs::write(&path, &stored.bytes)?;
-                    backend.upload_ref(&reference, &path).await
+                // The page reads the file later, so the copy stays for the session.
+                let path = lease.stage_upload(
+                    &manager.temp_dir(user)?,
+                    &clean_download_name(&filename),
+                    &stored.bytes,
+                )?;
+                if let Err(error) = backend.upload_ref(&reference, &path).await {
+                    lease.discard_upload(&path);
+                    return Err(error);
                 }
-                .await;
-                let _ = std::fs::remove_dir_all(&dir);
-                result?;
+                let notes = live_notes(&lease).await;
                 Ok(text_output(
                     &lease,
                     format!(
-                        "attached \"{}\" to {reference}; submit the form to send it",
+                        "attached \"{}\" to {reference}; submit the form to send it{notes}",
                         truncate_chars(&filename, 80)
                     ),
                     json!({"uploaded": true, "artifact": hash}),
@@ -811,7 +892,23 @@ impl Tool for ExtTool {
             Kind::Download => {
                 let target = parse_download_target(&args)?;
                 let limit = Duration::from_secs(timeout_secs(&args, 15)?);
+                let mut offered_name = None;
                 let file = match target {
+                    DownloadTarget::Offer(offer) => {
+                        offered_name = backend
+                            .live_state()
+                            .await
+                            .ok()
+                            .and_then(|state| state.download)
+                            .filter(|current| current.id == offer)
+                            .map(|current| current.filename);
+                        // The URL stays on the server and gets the same check.
+                        let url = backend.download_offer(&offer).await?;
+                        let resolved = validate_resolved(&url).await?;
+                        backend
+                            .download_url(resolved.as_str(), limit, MAX_FILE_BYTES)
+                            .await?
+                    }
                     DownloadTarget::Ref(reference) => {
                         backend
                             .click_download(&reference, limit, MAX_FILE_BYTES)
@@ -830,7 +927,8 @@ impl Tool for ExtTool {
                 if file.bytes.is_empty() {
                     return Err(SeraError::Validation("the downloaded file is empty".into()));
                 }
-                let filename = clean_download_name(&file.filename);
+                let filename =
+                    clean_download_name(offered_name.as_deref().unwrap_or(&file.filename));
                 if !self.deps.policy.is_allowed(&filename) {
                     return Err(SeraError::PolicyViolation);
                 }

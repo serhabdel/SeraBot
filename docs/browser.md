@@ -41,10 +41,10 @@ when you must run as root.
 | --- | --- | --- |
 | `browser_navigate{url}` | yes | Open a public http(s) URL (starts the browser). |
 | `browser_snapshot{}` | no | Text outline with element refs `e1..eN`. |
-| `browser_click{ref}` | yes | Click a ref from the latest snapshot. |
+| `browser_click{ref \| x,y, button?, count?, modifiers?}` | yes | Click a ref from the latest snapshot, or a point of the last screenshot image (exactly one). `count` 1-3. |
 | `browser_type{ref, text}` or `{ref, secret, field}` | yes | Type text, or a vault secret by name. A secret needs the owner's approval for the current page's host, and the entry must list that host. The value never reaches tool output; later page text is scrubbed to `[vault:<name>]`. See `docs/vault.md`. |
-| `browser_press{key}` | yes | Enter, Tab, Escape, arrows, a single letter or digit, ... |
-| `browser_screenshot{}` | no | JPEG stored as an artifact; not returned to the model. |
+| `browser_press{key, modifiers?}` | yes | Enter, Tab, Escape, Insert, arrows, F1-F12, a letter, digit or punctuation mark; chords such as `Ctrl+Shift+K`. |
+| `browser_screenshot{}` | no | JPEG stored as an artifact; not returned to the model. The reply gives the viewport and the image scale. |
 | `browser_close{}` | no | Close the session. |
 | `browser_tabs{action?, tab?}` | no | List tabs (`t1`, `t2`, ...) or `switch`/`close` one by id. The active tab is the one the other tools act on; switching clears the refs. |
 | `browser_new_tab{url}` | yes | Open a public http(s) URL in a new active tab (at most 8 tabs; same URL policy as `browser_navigate`). |
@@ -60,13 +60,38 @@ Ideas borrowed from agent-browser, built into the Rust browser (no Node, no extr
 | `browser_wait{text \| role/name \| state, timeout_secs?}` | no | Wait up to 30 s for text, an element, `load` or `networkidle`. A timeout is a normal answer, not an error. |
 | `browser_select{ref, option}` | yes | Choose a `<select>` option by label or value. |
 | `browser_check{ref, checked?}` | yes | Tick or untick a checkbox, radio or switch; verified after the click. |
-| `browser_scroll{direction?, amount?, ref? \| to_ref}` | no | Scroll the page or an element, or bring a ref into view. |
-| `browser_hover{ref}` | no | Pointer move only. |
-| `browser_upload{ref, artifact}` | **owner approval** | Sets a file input to a member-owned artifact through a temp file under `<browser dir>/.tmp/<user>`, deleted right after. The approval names the file and the site and binds the artifact hash and the page host. |
-| `browser_download{ref, timeout_secs?}` | yes | Click, wait for the download (25 MB cap), save it as an artifact. Downloads are refused again afterwards and the temp file is deleted. |
+| `browser_scroll{direction?, amount?, ref? \| dx,dy \| to_ref}` | no | Scroll the page or an element (`dx`, `dy` within 5000 px), or bring a ref into view. |
+| `browser_hover{ref \| x,y, modifiers?}` | no | Pointer move only. |
+| `browser_upload{ref, artifact}` | **owner approval** | Sets a file input to a member-owned artifact through a copy under `<browser dir>/.tmp/<user>` (see Uploaded files). The approval names the file and the site and binds the artifact hash and the page host. |
+| `browser_download{ref \| url \| current \| offer, timeout_secs?}` | yes | Save a download (25 MB cap) as an artifact. `offer` is the id of a download the page started; its URL stays on the server and passes the public-address check. |
 | `browser_pdf{}` | no | `Page.printToPDF` saved as an artifact (25 MB cap). |
 | `browser_dismiss_banners{}` | yes | Cookie and consent banners. |
 | `browser_forget_logins{}` | **owner approval** | Closes the browser and deletes the member's profile directory (cookies, local storage). |
+
+## Pointer, selection and dialogs (0.74.38)
+
+| Tool | Approval | Purpose |
+| --- | --- | --- |
+| `browser_mouse{action, x, y, button?, modifiers?}` | yes | `move`, `down` or `up` at a point of the last screenshot image. |
+| `browser_drag{from_ref \| from_x,from_y, to_ref \| to_x,to_y, steps?}` | yes | Left-button drag, 1-40 steps. |
+| `browser_select_text{ref, all?}` | no | Select an element's text. |
+| `browser_copy{}` | no | The selected text (at most 20,000 characters), under the untrusted banner, redacted and checked against the blocklist. Password fields, and selections holding 8 or more characters of a remembered vault secret, are refused. |
+| `browser_dialog{dialog_id, action, text?}` | yes | `accept` or `dismiss` the open JavaScript dialog named by `dialog_id` (from the page note); another dialog is refused. `text` answers a prompt. |
+
+x and y are pixels of the last `browser_screenshot` image. Without a screenshot of the same browser at
+the current viewport size they are refused with "take a browser_screenshot first". Replies note a page
+still loading, an open dialog or file chooser, a new popup tab, a download offer, and any
+`accounts.google.com` page (use the Google connector). A bot whose approval list holds `browser_click`
+also asks before `browser_mouse`, `browser_drag` and `browser_dialog`.
+
+The `browser_dialog` approval card shows the dialog kind, the page host and its message (untrusted,
+truncated), and binds the dialog id and host. An action that opens a dialog after it was sent succeeds
+and its reply notes the dialog.
+
+**Uploaded files.** Chromium reads a chosen file only when the page does, so each upload is copied into an
+owner-only folder of the browser session (`<browser dir>/.tmp/<user>/ul-*`; on Windows it inherits the
+browser directory's permissions), at most 20 files and 100 MB per session. The folder is removed when the
+session closes; leftovers are removed at startup.
 
 **Actionability.** A click, hover, type, select, check or upload first resolves the node, then checks it is
 attached, visible (non-zero box, not `visibility:hidden` or `display:none`), enabled (`:disabled`,
@@ -136,6 +161,29 @@ The 0.14 routes `GET /v1/browser`, `GET /v1/browser/screenshot`, `POST /v1/brows
 `/handback`, `/input`, `/close` are aliases for the `default` profile's session. All routes act
 on the authenticated user's profiles and sessions only.
 
+## Interactive live view (0.74.38)
+
+All under `/v1/browser/sessions/{id}`; another user's profile id is `404`. "User" routes answer `409`
+unless the owner holds control.
+
+| Route | Who | Body and reply |
+| --- | --- | --- |
+| `POST input` | user | Also `click{x,y,button?,count?,modifiers?}`, `mouse{action: move\|down\|up,x,y,button?,modifiers?}`, `wheel{x?,y?,dx,dy,modifiers?}` (at most 5000), `key{key,modifiers?}`, `text` (1-2000). Coordinates 0-4000. |
+| `POST input/batch` | user | `{"events":[...]}`, at most 32, no navigation or history. All are checked first. Reply `{applied,cursor,seq}`; a failure part way is a 4xx body with `applied`. |
+| `POST viewport` | either | `{width 320-1920, height 240-1200, dpr 1-2}`; replies with the size applied (the browser keeps a bot's page at least 800 wide). |
+| `GET frames?q=&max_w=&every=` | either | SSE: `state` (on connect and on change), `frame` (`{seq,tab,w,h,dpr,jpeg}`), `skip` (`{lagged}`). |
+| `POST frames/config` | either | `{q 20-90, max_w 320-2560, every 1-6}`. |
+| `POST dialog` | user | `{id,accept,prompt_text?}` (at most 2000). |
+| `POST file-chooser` | user | Raw body with `X-Filename` (at most 200 characters, blocklist), at most 25 MB. The copy is kept until the session closes. Audit `browser.user_upload`. |
+| `POST file-chooser/cancel` | user | Closes the chooser. |
+| `POST downloads/{offer}/save` | user | Public-address check, 30 s, 25 MB; saved to the member's Library. Audit `browser.user_download`. |
+| `POST copy` | user | `{text}` (at most 20,000), password fields refused, vault values scrubbed, blocklist. Audit `browser.copy` (length only). |
+
+Session entries also carry `loading`, `viewport`, `cursor`, and `dialog`, `file_chooser` and `download`
+when present. `signin_blocked` has `kind`: `needs_you` or `refused`. `GET /v1/browser/social/status`
+lists LinkedIn, Instagram, X and Facebook with `state` (`signed_in`, `needs_you`, `refused`,
+`unknown`), `message?` and `checked_at?`, from what this server saw since it started.
+
 ## Navigation guard and its limits
 
 Only `http` and `https`. Refused: embedded credentials, internal names (`localhost`,
@@ -144,7 +192,9 @@ private, link-local (including 169.254.169.254 metadata), CGNAT 100.64/10, unspe
 multicast, reserved and documentation ranges, and the IPv6 equivalents including
 IPv4-mapped, NAT64 and 6to4 forms. Names are resolved and **every** address must be public.
 The same check runs on every subresource and redirect hop via CDP `Fetch.requestPaused`;
-blocked requests fail with `AccessDenied`. Downloads are denied and JavaScript dialogs dismissed.
+blocked requests fail with `AccessDenied`. Downloads are only taken on request; a JavaScript dialog is held
+for an answer for 60 seconds, or up to one hour once an approval to answer it was asked for (the session is
+then not closed as idle), then dismissed.
 
 Popups: every page the browser creates attaches to us paused (browser-level `Target.setAutoAttach`
 with `waitForDebuggerOnStart`). A page one of our tabs opened (`window.open`, `target=_blank`) is
@@ -195,21 +245,19 @@ not count) and, when the active tab shows a provider's sign-in refusal, `signin_
 
 Some providers refuse sign-in in a browser they consider automated. Google answers a sign-in from
 such a browser with `accounts.google.com/.../signin/rejected` ("This browser or app may not be
-secure"). SeraBot does not try to get past that: no user-agent spoofing and no webdriver patching.
-`browser/signin.rs` recognises the refusal pages in a small table (one row per provider, https
+secure"). SeraBot does not try to get past that: no user-agent spoofing, CAPTCHA solving or cookie
+import. `browser/signin.rs` recognises the refusal pages in a small table (one row per provider, https
 only). When the active tab lands on one, the session reports `signin_blocked`, the desktop shows a
-banner with an "Open Connectors" button, and bot tool replies carry the refusal note. Use the
-Google connector (Connectors → Google) for Gmail, Drive and Calendar, or sign in from a regular
-browser on the owner's PC.
+banner, and bot tool replies carry the note. Use the Google connector (Connectors → Google) for
+Gmail, Drive and Calendar; Google and YouTube are not offered in the server browser (0.74.38).
 
 ## Accounts and anti-captcha (0.74.36)
 
 - `GET /v1/browser/sessions/{id}/accounts` and the bot tool `browser_account_status` report which
-  external accounts a profile is signed into (Google, YouTube, LinkedIn, Instagram, X, Facebook),
+  external accounts a profile is signed into (LinkedIn, Instagram, X, Facebook),
   read from cookie **names and domains only — never values**. Audited as `browser.accounts`.
-- Google is now in the Social connect-in-browser flow (`POST /v1/browser/social/open`), so the
-  owner can complete one Google sign-in in the Browser tab. The refusal-page rule above is
-  unchanged: a shown captcha is never retried or bypassed.
+- `POST /v1/browser/social/open` refuses `google` and `youtube` with `422 use_google_connector`
+  (0.74.38).
 - `[browser] hide_automation = true` (default) adds `--disable-blink-features=AutomationControlled`
   so `navigator.webdriver` reads undefined; this lowers captcha frequency without bypassing any.
 

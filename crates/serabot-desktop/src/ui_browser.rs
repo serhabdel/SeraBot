@@ -11,10 +11,10 @@
 //! section lists, adds, renames and deletes profiles.
 //!
 //! The pictures, polling and 429 back-off live in `panel.rs`; this file draws
-//! and forwards clicks. Pointer and key capture on the large picture is done
-//! by the script in `ui_dock.rs`, which looks for `#dock-stage`/`#dock-shot`.
+//! the page. The large picture and its input are `ui_live_view.rs`.
 
 use crate::ui::{ChatView, Icon, Overlay, avatar_style};
+use crate::ui_live_view::LiveView;
 use dioxus::prelude::*;
 use serabot_desktop::SigninHelperStatus;
 use serabot_desktop::panel::{
@@ -38,8 +38,8 @@ pub fn BrowserView(session: Signal<Session>, overlay: Signal<Overlay>) -> Elemen
     }
 }
 
-/// Where the bot last moved or clicked, drawn over the live picture by the
-/// script in `ui_dock.rs` (which maps viewport pixels onto the image). Hidden
+/// Where the bot last moved or clicked, drawn over the live picture by
+/// `assets/live_view.js` (which maps viewport pixels onto the image). Hidden
 /// from assistive tech; only rendered while the bot drives.
 #[component]
 pub fn PointerOverlay(pointer: Option<BrowserPointer>) -> Element {
@@ -144,18 +144,50 @@ fn TabStrip(
 /// Focus the address field when "+" asks for a new tab.
 const FOCUS_ADDRESS_JS: &str = "document.getElementById('browser-address')?.focus();";
 
-/// The sign-in refusal banner: the page refuses this automated browser. The
-/// button goes to the Integrations page, where the supported route lives.
+/// Where the sign-in banner's button leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BannerAction {
+    /// The person can finish this sign-in in the browser.
+    TakeControl,
+    /// Google refuses this browser: its connector is the supported route.
+    ConnectGoogle,
+    Integrations,
+}
+
+fn banner_action(block: &SigninBlocked) -> BannerAction {
+    if matches!(block.provider.as_str(), "google" | "youtube") {
+        BannerAction::ConnectGoogle
+    } else if block.kind.as_deref() == Some("needs_you") {
+        BannerAction::TakeControl
+    } else {
+        BannerAction::Integrations
+    }
+}
+
+/// The sign-in banner: the page refuses this automated browser, or waits for
+/// the person.
 #[component]
-fn SigninBanner(session: Signal<Session>, block: SigninBlocked) -> Element {
+fn SigninBanner(session: Signal<Session>, block: SigninBlocked, in_control: bool) -> Element {
     let mut session = session;
+    let action = banner_action(&block);
+    let label = match action {
+        BannerAction::TakeControl => "Take control",
+        BannerAction::ConnectGoogle => "Connect Google",
+        BannerAction::Integrations => "Open Integrations",
+    };
     rsx! {
         div { class: "signin-banner", role: "alert",
             p { class: "signin-banner-text", "{block.message}" }
-            button {
-                class: "btn ghost sm",
-                onclick: move |_| session.write().open_section(Section::Integrations),
-                "Open Integrations"
+            if !(in_control && action == BannerAction::TakeControl) {
+                button {
+                    class: "btn ghost sm",
+                    onclick: move |_| match action {
+                        BannerAction::TakeControl => session.write().panel.take_over(),
+                        BannerAction::ConnectGoogle => session.write().open_google_connector("google_drive"),
+                        BannerAction::Integrations => session.write().open_section(Section::Integrations),
+                    },
+                    "{label}"
+                }
             }
         }
     }
@@ -387,7 +419,13 @@ fn BrowserGrid(session: Signal<Session>) -> Element {
                                     .then(|| tab_count_label(info.tabs.len()));
                                 let idle = if info.active { idle_label(info.idle_secs) } else { None };
                                 let last_nav = info.last_nav_host.clone();
-                                let refused = info.signin_blocked.is_some();
+                                let refused = info.signin_blocked.as_ref().map(|block| {
+                                    if block.kind.as_deref() == Some("needs_you") {
+                                        "Sign-in needs you"
+                                    } else {
+                                        "Sign-in refused"
+                                    }
+                                });
                                 rsx! {
                                     div { key: "{info.id}", class: "browser-card",
                                         button {
@@ -420,8 +458,8 @@ fn BrowserGrid(session: Signal<Session>) -> Element {
                                                     if let Some(nav_host) = last_nav {
                                                         span { class: "browser-last-nav", "Last nav {nav_host}" }
                                                     }
-                                                    if refused {
-                                                        span { class: "browser-flag", "Sign-in refused" }
+                                                    if let Some(flag) = refused {
+                                                        span { class: "browser-flag", "{flag}" }
                                                     }
                                                 }
                                                 if let Some((bot_id, name)) = bot {
@@ -685,7 +723,7 @@ fn FocusView(session: Signal<Session>, overlay: Signal<Overlay>, id: String) -> 
     let mut confirm_end = use_signal(|| false);
     let (
         info,
-        shot,
+        has_picture,
         busy,
         autofill_busy,
         autofill_feedback,
@@ -700,7 +738,7 @@ fn FocusView(session: Signal<Session>, overlay: Signal<Overlay>, id: String) -> 
         let bot = info.as_ref().and_then(|i| i.bot.clone());
         (
             info,
-            s.panel.shots.get(&id).cloned(),
+            s.panel.has_picture(&id),
             s.panel.control_busy,
             s.panel.autofill_busy,
             s.panel.autofill_feedback.clone(),
@@ -777,7 +815,7 @@ fn FocusView(session: Signal<Session>, overlay: Signal<Overlay>, id: String) -> 
                     BrowserConsoleMeta { idle_ttl: None, helpers: helpers.clone() }
                 }
                 if let Some(block) = signin.clone() {
-                    SigninBanner { session, block }
+                    SigninBanner { session, block, in_control }
                 }
                 if !tabs.is_empty() {
                     TabStrip { session, tabs: tabs.clone(), active, in_control, opening }
@@ -917,24 +955,16 @@ fn FocusView(session: Signal<Session>, overlay: Signal<Overlay>, id: String) -> 
                         if autofill_busy { "Filling\u{2026}" } else { "Autofill" }
                     }
                 }
-                div { class: if active && shot.is_some() { "focus-view has-shot" } else { "focus-view" },
-                    if active && shot.is_some() {
-                        div {
-                            id: "focus-stage",
-                            class: if in_control { "dock-stage taking-control control" } else { "dock-stage" },
-                            tabindex: if in_control { 0 } else { -1 },
-                            "data-control": if in_control { "user" } else { "bot" },
-                            "aria-label": if in_control { "Live page. You are in control: click, scroll and type here." } else { "Live page" },
-                            img {
-                                id: "focus-shot",
-                                class: "dock-shot",
-                                alt: "Live view of the page",
-                                draggable: false,
-                                src: shot.clone().unwrap_or_default(),
-                            }
-                            if !in_control {
-                                PointerOverlay { pointer }
-                            }
+                div {
+                    class: if !(active && has_picture) { "focus-view" } else if in_control { "focus-view has-shot driving" } else { "focus-view has-shot" },
+                    if active && has_picture {
+                        LiveView {
+                            session,
+                            id: id.clone(),
+                            stage: "focus-stage",
+                            img: "focus-shot",
+                            in_control,
+                            pointer,
                         }
                     } else if active {
                         div { class: "skeleton block", " " }
@@ -1036,6 +1066,27 @@ mod tests {
     fn the_pill_names_who_is_driving() {
         assert_eq!(controller_pill(BrowserController::Bot).1, "Bot is driving");
         assert_eq!(controller_pill(BrowserController::User).1, "You're driving");
+    }
+
+    #[test]
+    fn the_signin_banner_leads_to_the_supported_route() {
+        let block = |provider: &str, kind: Option<&str>| SigninBlocked {
+            provider: provider.into(),
+            message: "x".into(),
+            kind: kind.map(str::to_owned),
+        };
+        assert_eq!(
+            banner_action(&block("google", None)),
+            BannerAction::ConnectGoogle
+        );
+        assert_eq!(
+            banner_action(&block("linkedin", Some("needs_you"))),
+            BannerAction::TakeControl
+        );
+        assert_eq!(
+            banner_action(&block("x", Some("refused"))),
+            BannerAction::Integrations
+        );
     }
 
     #[test]

@@ -9,13 +9,48 @@ use zeroize::Zeroizing;
 
 use super::banners::BannerCandidate;
 use super::manager::{
-    BrowserBackend, BrowserLauncher, BrowserManager, Download, LoadState, PageInfo, Pointer,
-    ScrollState, SecretResolver, TabInfo,
+    BrowserBackend, BrowserLauncher, BrowserManager, ChooserInfo, Controller, DialogInfo, Download,
+    DownloadOffer, LiveState, LoadState, Modifiers, MouseAction, MouseButton, PageInfo, Pointer,
+    ScrollState, SecretResolver, TabInfo, Viewport,
 };
 use super::outline::{Outline, RefTarget};
 use crate::error::{Result, SeraError};
 
 pub(crate) const FAKE_SECRET: &str = "s3cr3t-value-123";
+
+/// The scripted live view of a fake page.
+pub(crate) struct FakeLive {
+    pub viewport: Viewport,
+    pub controller: Controller,
+    pub cursor: String,
+    pub dialog: Option<DialogInfo>,
+    pub file_chooser: Option<ChooserInfo>,
+    /// The offered download and its URL.
+    pub download: Option<(DownloadOffer, String)>,
+    pub selection: String,
+    pub shot_scale: f64,
+    pub tabs_rev: u64,
+    pub events: tokio::sync::broadcast::Sender<LiveState>,
+    pub frames: tokio::sync::broadcast::Sender<Vec<u8>>,
+}
+
+impl Default for FakeLive {
+    fn default() -> Self {
+        Self {
+            viewport: Viewport::default(),
+            controller: Controller::Bot,
+            cursor: "default".into(),
+            dialog: None,
+            file_chooser: None,
+            download: None,
+            selection: "selected text".into(),
+            shot_scale: 1.0,
+            tabs_rev: 0,
+            events: tokio::sync::broadcast::channel(32).0,
+            frames: tokio::sync::broadcast::channel(4).0,
+        }
+    }
+}
 
 /// Tabs as `(label, url)`, the active label, and the next tab number.
 type TabState = (Vec<(String, String)>, String, u32);
@@ -39,6 +74,7 @@ pub(crate) struct FakeBackend {
     pub fake_download: std::sync::Mutex<Option<(String, String, Vec<u8>)>>,
     /// `(domain, name)` cookie pairs the profile appears to hold (names only).
     pub cookies: std::sync::Mutex<Vec<(String, String)>>,
+    pub live: std::sync::Mutex<FakeLive>,
 }
 
 impl FakeBackend {
@@ -86,6 +122,46 @@ impl FakeBackend {
     fn record(&self, call: impl Into<String>) {
         self.calls.lock().unwrap().push(call.into());
     }
+
+    fn state(&self) -> LiveState {
+        let url = self.url();
+        let tab = self.tab_state.lock().unwrap().1.clone();
+        let live = self.live.lock().unwrap();
+        LiveState {
+            loading: false,
+            url,
+            title: format!("title of {}", self.user),
+            tab,
+            tabs_rev: live.tabs_rev,
+            controller: live.controller,
+            cursor: live.cursor.clone(),
+            viewport: live.viewport,
+            dialog: live.dialog.clone(),
+            file_chooser: live.file_chooser.clone(),
+            download: live.download.as_ref().map(|(offer, _)| offer.clone()),
+        }
+    }
+
+    /// Change the live view and tell subscribers.
+    pub fn update_live(&self, change: impl FnOnce(&mut FakeLive)) {
+        change(&mut self.live.lock().unwrap());
+        let state = self.state();
+        let _ = self.live.lock().unwrap().events.send(state);
+    }
+
+    fn move_pointer(&self, x: f64, y: f64) {
+        let viewport = self.live.lock().unwrap().viewport;
+        let mut slot = self.pointer.lock().unwrap();
+        let seq = slot.map_or(0, |p| p.seq) + 1;
+        *slot = Some(Pointer {
+            x,
+            y,
+            action: "click",
+            seq,
+            vw: viewport.width,
+            vh: viewport.height,
+        });
+    }
 }
 
 #[async_trait]
@@ -127,16 +203,7 @@ impl BrowserBackend for FakeBackend {
     }
     async fn click_at(&self, x: f64, y: f64) -> Result<()> {
         self.record(format!("click_at {x} {y}"));
-        let mut slot = self.pointer.lock().unwrap();
-        let seq = slot.map_or(0, |p| p.seq) + 1;
-        *slot = Some(Pointer {
-            x,
-            y,
-            action: "click",
-            seq,
-            vw: 1280,
-            vh: 800,
-        });
+        self.move_pointer(x, y);
         Ok(())
     }
     async fn insert_text(&self, text: &str) -> Result<()> {
@@ -188,6 +255,7 @@ impl BrowserBackend for FakeBackend {
             state.0.push((label.clone(), url.to_owned()));
             state.1 = label;
         }
+        self.update_live(|live| live.tabs_rev += 1);
         Ok(self.tab_list())
     }
     async fn switch_tab(&self, tab: &str) -> Result<()> {
@@ -197,6 +265,8 @@ impl BrowserBackend for FakeBackend {
             return Err(SeraError::Validation(format!("no tab {tab}")));
         }
         state.1 = tab.to_owned();
+        drop(state);
+        self.update_live(|_| {});
         Ok(())
     }
     async fn close_tab(&self, tab: &str) -> Result<()> {
@@ -212,6 +282,8 @@ impl BrowserBackend for FakeBackend {
         if state.1 == tab {
             state.1 = state.0[0].0.clone();
         }
+        drop(state);
+        self.update_live(|live| live.tabs_rev += 1);
         Ok(())
     }
     async fn history_step(&self, delta: i64) -> Result<PageInfo> {
@@ -231,7 +303,11 @@ impl BrowserBackend for FakeBackend {
     }
     async fn hover_ref(&self, reference: &str) -> Result<()> {
         self.record(format!("hover {reference}"));
-        self.take_failure()
+        self.take_failure()?;
+        // Each element sits at its own spot: `e3` at 30,30.
+        let spot = reference.trim_start_matches('e').parse().unwrap_or(0.0_f64) * 10.0;
+        self.move_pointer(spot, spot);
+        Ok(())
     }
     async fn select_ref(&self, reference: &str, option: &str) -> Result<String> {
         self.record(format!("select {reference} {option}"));
@@ -368,6 +444,124 @@ impl BrowserBackend for FakeBackend {
     fn set_block_heavy(&self, on: bool) {
         self.record(format!("block_heavy {on}"));
     }
+    async fn mouse(
+        &self,
+        action: MouseAction,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        mods: Modifiers,
+    ) -> Result<()> {
+        self.record(format!(
+            "mouse {action:?} {x} {y} {button:?} {count} {}",
+            mods.bits()
+        ));
+        self.take_failure()?;
+        self.move_pointer(x, y);
+        Ok(())
+    }
+    async fn wheel(&self, x: f64, y: f64, dx: f64, dy: f64, mods: Modifiers) -> Result<()> {
+        self.record(format!("wheel {x} {y} {dx} {dy} {}", mods.bits()));
+        self.take_failure()
+    }
+    async fn press_chord(&self, key: &str, mods: Modifiers) -> Result<()> {
+        self.record(format!("chord {key} {}", mods.bits()));
+        self.take_failure()
+    }
+    async fn set_viewport(&self, viewport: Viewport) -> Result<Viewport> {
+        self.record(format!(
+            "set_viewport {}x{}@{}",
+            viewport.width, viewport.height, viewport.dpr
+        ));
+        self.take_failure()?;
+        self.update_live(|live| live.viewport = viewport);
+        Ok(viewport)
+    }
+    async fn viewport(&self) -> Result<Viewport> {
+        Ok(self.live.lock().unwrap().viewport)
+    }
+    async fn live_state(&self) -> Result<LiveState> {
+        Ok(self.state())
+    }
+    async fn state_events(&self) -> Result<tokio::sync::broadcast::Receiver<LiveState>> {
+        Ok(self.live.lock().unwrap().events.subscribe())
+    }
+    fn note_controller(&self, controller: Controller) {
+        self.update_live(|live| live.controller = controller);
+    }
+    async fn frames(&self) -> Result<tokio::sync::broadcast::Receiver<Vec<u8>>> {
+        Ok(self.live.lock().unwrap().frames.subscribe())
+    }
+    async fn frames_config(&self, quality: u32, max_width: u32, every_nth: u32) -> Result<()> {
+        self.record(format!("frames_config {quality} {max_width} {every_nth}"));
+        Ok(())
+    }
+    async fn answer_dialog(&self, id: &str, accept: bool, text: Option<&str>) -> Result<()> {
+        self.record(format!(
+            "answer_dialog {id} {accept} {}",
+            text.unwrap_or("-")
+        ));
+        if self
+            .live
+            .lock()
+            .unwrap()
+            .dialog
+            .as_ref()
+            .is_none_or(|dialog| dialog.id != id)
+        {
+            return Err(SeraError::NotFound("no such dialog".into()));
+        }
+        self.update_live(|live| live.dialog = None);
+        Ok(())
+    }
+    async fn chooser_set_file(&self, path: &std::path::Path) -> Result<()> {
+        if self.live.lock().unwrap().file_chooser.is_none() {
+            return Err(SeraError::NotFound("no file chooser is open".into()));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|_| SeraError::Validation("fake: upload file missing".into()))?;
+        self.uploaded.lock().unwrap().push(path.to_path_buf());
+        self.record(format!("chooser_file {} bytes", bytes.len()));
+        self.take_failure()?;
+        self.update_live(|live| live.file_chooser = None);
+        Ok(())
+    }
+    async fn chooser_cancel(&self) -> Result<()> {
+        self.record("chooser_cancel");
+        if self.live.lock().unwrap().file_chooser.is_none() {
+            return Err(SeraError::NotFound("no file chooser is open".into()));
+        }
+        self.update_live(|live| live.file_chooser = None);
+        Ok(())
+    }
+    async fn download_offer(&self, id: &str) -> Result<String> {
+        self.record(format!("download_offer {id}"));
+        self.live
+            .lock()
+            .unwrap()
+            .download
+            .as_ref()
+            .filter(|(offer, _)| offer.id == id)
+            .map(|(_, url)| url.clone())
+            .ok_or_else(|| SeraError::NotFound("no such download".into()))
+    }
+    async fn selection_text(&self, max_chars: usize) -> Result<String> {
+        self.record(format!("selection_text {max_chars}"));
+        let selection = self.live.lock().unwrap().selection.clone();
+        Ok(selection.chars().take(max_chars).collect())
+    }
+    async fn select_text_ref(&self, reference: &str, all: bool) -> Result<()> {
+        self.record(format!("select_text {reference} {all}"));
+        self.take_failure()
+    }
+    async fn cursor_at(&self, x: f64, y: f64) -> Result<String> {
+        self.record(format!("cursor_at {x} {y}"));
+        Ok(self.live.lock().unwrap().cursor.clone())
+    }
+    fn last_shot_scale(&self) -> f64 {
+        self.live.lock().unwrap().shot_scale
+    }
 }
 
 #[derive(Default)]
@@ -425,6 +619,46 @@ impl FakeLauncher {
                 *backend.cookies.lock().unwrap() = cookies.clone();
             }
         }
+    }
+    /// Change the live view of every session of `user`, emitting a state event.
+    pub fn update_live(&self, user: &str, change: impl Fn(&mut FakeLive)) {
+        for backend in self.backends.lock().unwrap().iter() {
+            if backend.user == user {
+                backend.update_live(&change);
+            }
+        }
+    }
+    /// Send one frame (a `FramePayload` as JSON) to `user`'s subscribers.
+    pub fn push_frame(&self, user: &str, jpeg: &[u8]) {
+        use base64::Engine;
+        let jpeg = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        for backend in self.backends.lock().unwrap().iter() {
+            if backend.user != user {
+                continue;
+            }
+            let tab = backend.tab_state.lock().unwrap().1.clone();
+            let live = backend.live.lock().unwrap();
+            let frame = super::chromium::live::FramePayload {
+                seq: 1,
+                tab,
+                w: live.viewport.width,
+                h: live.viewport.height,
+                dpr: live.viewport.dpr,
+                jpeg: jpeg.clone(),
+            };
+            let _ = live.frames.send(serde_json::to_vec(&frame).unwrap());
+        }
+    }
+    pub fn set_dialog(&self, user: &str, dialog: DialogInfo) {
+        self.update_live(user, |live| live.dialog = Some(dialog.clone()));
+    }
+    pub fn set_file_chooser(&self, user: &str, chooser: ChooserInfo) {
+        self.update_live(user, |live| live.file_chooser = Some(chooser.clone()));
+    }
+    pub fn set_download_offer(&self, user: &str, offer: DownloadOffer, url: &str) {
+        self.update_live(user, |live| {
+            live.download = Some((offer.clone(), url.to_owned()));
+        });
     }
     /// Set the next download response `(filename, mime, bytes)` for `user`.
     pub fn set_fake_download(&self, user: &str, filename: &str, mime: &str, bytes: Vec<u8>) {
@@ -489,6 +723,7 @@ impl BrowserLauncher for FakeLauncher {
             uploaded: Default::default(),
             fake_download: Default::default(),
             cookies: Default::default(),
+            live: Default::default(),
         });
         self.backends.lock().unwrap().push(backend.clone());
         Ok(backend)
@@ -617,6 +852,9 @@ where
             let (result, events) = handler(&method, &value["params"]);
             for event in events {
                 let _ = server.write_all(&frame(event.to_string().as_bytes())).await;
+            }
+            if result.get("__silent").is_some() {
+                continue;
             }
             let reply = if let Some(message) = result.get("__error").and_then(|m| m.as_str()) {
                 serde_json::json!({"id": value["id"], "error": {"message": message}})

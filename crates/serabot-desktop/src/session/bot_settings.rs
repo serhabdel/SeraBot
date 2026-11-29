@@ -293,12 +293,20 @@ impl Session {
             .iter()
             .find(|bot| Some(bot.id.as_str()) == self.bot_settings.bot.as_deref())
             .is_some_and(|bot| bot.role == "orchestrator");
-        let tools = crate::capabilities::toggled(
+        let mut tools = crate::capabilities::toggled(
             capability,
             &self.bot_settings.draft.tools,
             on,
             allow_delegate,
         );
+        // An older server refuses tool names it does not know.
+        if !crate::capabilities::server_has_live_tools(&self.state.version) {
+            let draft = &self.bot_settings.draft.tools;
+            tools.retain(|tool| {
+                !crate::capabilities::LIVE_BROWSER_TOOLS.contains(&tool.as_str())
+                    || draft.contains(tool)
+            });
+        }
         if let Err(error) = crate::validate_tool_edit(&tools) {
             self.bot_settings.error = Some(error.to_string());
             return;

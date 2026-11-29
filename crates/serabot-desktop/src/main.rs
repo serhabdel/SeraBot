@@ -27,6 +27,8 @@ mod ui_jobs;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_library;
 #[cfg(any(windows, feature = "ui-check"))]
+mod ui_live_view;
+#[cfg(any(windows, feature = "ui-check"))]
 mod ui_logs;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_mail;

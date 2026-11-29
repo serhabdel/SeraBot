@@ -141,7 +141,7 @@ pub struct SseFrame {
 }
 
 /// Incremental Server-Sent Events parser with a bounded internal buffer.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SseParser {
     buffer: String,
     last_id: Option<i64>,
@@ -149,12 +149,33 @@ pub struct SseParser {
     data: String,
     data_seen: bool,
     overflow: bool,
+    /// Largest line or frame kept.
+    limit: usize,
+}
+
+impl Default for SseParser {
+    fn default() -> Self {
+        Self::with_limit(MAX_SSE_BUFFER)
+    }
 }
 
 impl SseParser {
     /// Creates an empty parser.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A parser for a stream with larger frames (the live browser view).
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            buffer: String::new(),
+            last_id: None,
+            event: None,
+            data: String::new(),
+            data_seen: false,
+            overflow: false,
+            limit,
+        }
     }
 
     fn reset_frame(&mut self) {
@@ -167,14 +188,18 @@ impl SseParser {
     /// Feed a decoded chunk and return every frame completed by a blank line.
     pub fn feed(&mut self, chunk: &str) -> Vec<SseFrame> {
         let mut frames = Vec::new();
-        if self.buffer.len().saturating_add(chunk.len()) > MAX_SSE_BUFFER {
+        if self.buffer.len().saturating_add(chunk.len()) > self.limit {
             // A peer must not be able to grow this buffer without bound.
             self.buffer.clear();
             self.reset_frame();
             return frames;
         }
+        // What was already buffered holds no newline: search only what is new.
+        let mut from = self.buffer.len();
         self.buffer.push_str(chunk);
-        while let Some(end) = self.buffer.find('\n') {
+        while let Some(found) = self.buffer[from..].find('\n') {
+            let end = from + found;
+            from = 0;
             let mut line = self.buffer.drain(..=end).collect::<String>();
             line.pop();
             if line.ends_with('\r') {
@@ -215,7 +240,7 @@ impl SseParser {
             "event" => self.event = Some(value.to_owned()),
             "data" => {
                 let extra = usize::from(self.data_seen).saturating_add(value.len());
-                if self.data.len().saturating_add(extra) > MAX_SSE_BUFFER {
+                if self.data.len().saturating_add(extra) > self.limit {
                     // Drop oversized multi-line frames without OOMing or returning
                     // a truncated half-payload; parsing resumes at the next blank line.
                     self.event = None;

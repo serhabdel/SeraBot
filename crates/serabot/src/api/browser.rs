@@ -6,22 +6,17 @@
 //! for the `default` profile; `/v1/browser/sessions/{id}/...` addresses any
 //! profile by its id.
 
+use super::browser_live::{BrowserInput, add_live, input_for};
 use super::*;
 use crate::browser::accounts::AccountStatus;
-use crate::browser::guard::{validate_navigation_url, validate_resolved};
-use crate::browser::manager::{BrowserBackend, PageInfo};
-use crate::browser::outline::key_def;
+use crate::browser::guard::validate_resolved;
 use crate::browser::signin::signin_helper_statuses;
-use crate::browser::{BrowserManager, Controller};
+use crate::browser::{BrowserManager, Controller, SigninMemory};
 use crate::browser_profiles::{
     BrowserProfile, DEFAULT_PROFILE, MAX_PROFILE_NAME_CHARS, remove_profile_dir, valid_profile_id,
 };
 
-const MAX_INPUT_TEXT_CHARS: usize = 2000;
-const MAX_COORD: f64 = 4000.0;
-const MAX_SCROLL: f64 = 5000.0;
-
-fn manager(state: &ApiState) -> Result<&Arc<BrowserManager>> {
+pub(super) fn manager(state: &ApiState) -> Result<&Arc<BrowserManager>> {
     state
         .browser
         .as_ref()
@@ -29,7 +24,11 @@ fn manager(state: &ApiState) -> Result<&Arc<BrowserManager>> {
 }
 
 /// A profile from a request path; unknown or malformed ids are a 404.
-fn existing_profile(state: &ApiState, user: &ActingUser, id: &str) -> Result<BrowserProfile> {
+pub(super) fn existing_profile(
+    state: &ApiState,
+    user: &ActingUser,
+    id: &str,
+) -> Result<BrowserProfile> {
     if !valid_profile_id(id) {
         return Err(SeraError::NotFound(format!("browser profile {id}")));
     }
@@ -41,7 +40,11 @@ fn existing_profile(state: &ApiState, user: &ActingUser, id: &str) -> Result<Bro
 
 async fn status_for(state: &ApiState, user: &ActingUser, profile: &str) -> Result<Json<Value>> {
     match state.browser.as_ref() {
-        Some(browser) => Ok(Json(browser.info(&user.id, profile).await.to_json())),
+        Some(browser) => {
+            let mut info = browser.info(&user.id, profile).await.to_json();
+            add_live(browser, &user.id, profile, &mut info).await;
+            Ok(Json(info))
+        }
         None => Ok(Json(json!({
             "active": false,
             "controller": "bot",
@@ -92,11 +95,12 @@ async fn controller_for(
         profile,
         browser.info(&user.id, profile).await.to_json(),
     )
+    .await
 }
 
 /// The shape the desktop expects for a session: the live info plus the
 /// profile `id` and `profile_name` (the list route adds the same two).
-fn session_reply(
+pub(super) async fn session_reply(
     state: &ApiState,
     user: &ActingUser,
     profile: &str,
@@ -109,6 +113,9 @@ fn session_reply(
         .unwrap_or_else(|| profile.to_owned());
     info["id"] = json!(profile);
     info["profile_name"] = json!(name);
+    if let Some(browser) = state.browser.as_ref() {
+        add_live(browser, &user.id, profile, &mut info).await;
+    }
     Ok(Json(info))
 }
 
@@ -315,7 +322,7 @@ pub(super) async fn sessions_list(
         Some(browser) => browser.user_sessions(&user.id).await,
         None => Vec::new(),
     };
-    let sessions = profiles
+    let mut sessions = profiles
         .into_iter()
         .map(|profile| {
             let mut entry = match live.iter().find(|(id, _)| *id == profile.id) {
@@ -334,6 +341,12 @@ pub(super) async fn sessions_list(
             entry
         })
         .collect::<Vec<_>>();
+    if let Some(browser) = state.browser.as_ref() {
+        for entry in &mut sessions {
+            let profile = entry["id"].as_str().unwrap_or_default().to_owned();
+            add_live(browser, &user.id, &profile, entry).await;
+        }
+    }
     Ok(Json(sessions_envelope(&state, sessions)))
 }
 
@@ -354,6 +367,7 @@ pub(super) async fn session_open(
         &id,
         browser.info(&user.id, &id).await.to_json(),
     )
+    .await
 }
 
 pub(super) async fn session_screenshot(
@@ -387,35 +401,6 @@ pub(super) async fn session_accounts(
         Some(&json!({"profile": id, "signed_in": accounts.iter().filter(|a| a.signed_in).map(|a| a.id).collect::<Vec<_>>()})),
     )?;
     Ok(Json(json!({"profile": id, "accounts": accounts})))
-}
-
-/// `GET /v1/browser/sessions/{id}/frames` — SSE stream of live JPEG frames
-/// (base64 in `data:`), pushed by the server-side screencast (0.74.36).
-/// Clients that cannot stream fall back to polling `/screenshot`.
-pub(super) async fn session_frames(
-    State(state): State<Arc<ApiState>>,
-    Extension(user): Extension<ActingUser>,
-    Path(id): Path<String>,
-) -> Result<Sse<impl futures::Stream<Item = std::result::Result<SseEvent, std::convert::Infallible>>>>
-{
-    existing_profile(&state, &user, &id)?;
-    let browser = manager(&state)?;
-    let rx = browser.frames(&user.id, &id).await?;
-    let stream = futures::stream::unfold(rx, |mut rx| async move {
-        match rx.recv().await {
-            Ok(bytes) => {
-                let encoded =
-                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-                Some((Ok(SseEvent::default().event("frame").data(encoded)), rx))
-            }
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                // A slow client misses frames; keep streaming.
-                Some((Ok(SseEvent::default().event("skip")), rx))
-            }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
-        }
-    });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
 pub(super) async fn session_takeover(
@@ -489,6 +474,7 @@ pub(super) async fn session_tab_open(
         &id,
         browser.info(&user.id, &id).await.to_json(),
     )
+    .await
 }
 
 async fn tab_op(
@@ -513,7 +499,7 @@ async fn tab_op(
         }
     }
     drop(lease);
-    session_reply(state, user, id, browser.info(&user.id, id).await.to_json())
+    session_reply(state, user, id, browser.info(&user.id, id).await.to_json()).await
 }
 
 /// `POST /v1/browser/sessions/{id}/tabs/{tab}/switch`
@@ -532,128 +518,6 @@ pub(super) async fn session_tab_close(
     Path((id, tab)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
     tab_op(&state, &user, &id, &tab, true).await
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-pub(super) enum BrowserInput {
-    Click {
-        x: f64,
-        y: f64,
-    },
-    Text {
-        text: String,
-    },
-    Key {
-        key: String,
-    },
-    Scroll {
-        dy: f64,
-    },
-    Navigate {
-        url: String,
-    },
-    /// History of the active tab (the owner's back, forward and reload buttons).
-    Back,
-    Forward,
-    Reload,
-}
-
-/// Back, forward and reload land on a page the guard has not checked at the
-/// top level. A non-public landing is reset to `about:blank`, as bot
-/// navigation does.
-async fn check_landing(backend: &dyn BrowserBackend, landed: PageInfo) -> Result<()> {
-    if validate_navigation_url(&landed.url).is_err() && landed.url != "about:blank" {
-        let _ = backend.navigate("about:blank").await;
-        return Err(SeraError::Validation(
-            "navigation ended on a non-public address and was reset".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn coord(value: f64) -> Result<f64> {
-    if value.is_finite() && (0.0..=MAX_COORD).contains(&value) {
-        Ok(value)
-    } else {
-        Err(SeraError::Validation("coordinates out of range".into()))
-    }
-}
-
-async fn input_for(
-    state: &ApiState,
-    user: &ActingUser,
-    profile: &str,
-    input: BrowserInput,
-) -> Result<Json<Value>> {
-    let browser = manager(state)?;
-    // Validate before touching the session.
-    match &input {
-        BrowserInput::Click { x, y } => {
-            coord(*x)?;
-            coord(*y)?;
-        }
-        BrowserInput::Text { text } => {
-            if text.is_empty() || text.chars().count() > MAX_INPUT_TEXT_CHARS {
-                return Err(SeraError::Validation(
-                    "text must be 1..2000 characters".into(),
-                ));
-            }
-        }
-        BrowserInput::Key { key } => {
-            if key_def(key).is_none() {
-                return Err(SeraError::Validation("unsupported key".into()));
-            }
-        }
-        BrowserInput::Scroll { dy } => {
-            if !dy.is_finite() || dy.abs() > MAX_SCROLL {
-                return Err(SeraError::Validation("scroll out of range".into()));
-            }
-        }
-        BrowserInput::Navigate { .. }
-        | BrowserInput::Back
-        | BrowserInput::Forward
-        | BrowserInput::Reload => {}
-    }
-    let url = match &input {
-        BrowserInput::Navigate { url } => Some(validate_resolved(url).await?),
-        _ => None,
-    };
-    let lease = browser.user_lease(&user.id, profile).await?;
-    let backend = lease.backend();
-    match (&input, url) {
-        (BrowserInput::Click { x, y }, _) => backend.click_at(*x, *y).await?,
-        (BrowserInput::Text { text }, _) => backend.insert_text(text).await?,
-        (BrowserInput::Key { key }, _) => backend.press(key).await?,
-        (BrowserInput::Scroll { dy }, _) => backend.scroll(*dy).await?,
-        (BrowserInput::Navigate { .. }, Some(url)) => {
-            let page = backend.navigate(url.as_str()).await?;
-            lease.note_navigation(&page.url);
-        }
-        (BrowserInput::Back, _) => {
-            let landed = backend.history_step(-1).await?;
-            check_landing(backend.as_ref(), landed.clone()).await?;
-            lease.note_navigation(&landed.url);
-        }
-        (BrowserInput::Forward, _) => {
-            let landed = backend.history_step(1).await?;
-            check_landing(backend.as_ref(), landed.clone()).await?;
-            lease.note_navigation(&landed.url);
-        }
-        (BrowserInput::Reload, _) => {
-            let landed = backend.reload().await?;
-            check_landing(backend.as_ref(), landed.clone()).await?;
-            lease.note_navigation(&landed.url);
-        }
-        _ => {}
-    }
-    drop(lease);
-    session_reply(
-        state,
-        user,
-        profile,
-        browser.info(&user.id, profile).await.to_json(),
-    )
 }
 
 // ---- profiles ----
@@ -808,12 +672,6 @@ pub struct SocialPlatform {
 
 pub const SOCIAL_PLATFORMS: &[SocialPlatform] = &[
     SocialPlatform {
-        id: "google",
-        name: "Google",
-        login_url: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.google.com",
-        domain: "google.com",
-    },
-    SocialPlatform {
         id: "linkedin",
         name: "LinkedIn",
         login_url: "https://www.linkedin.com/login",
@@ -837,13 +695,44 @@ pub const SOCIAL_PLATFORMS: &[SocialPlatform] = &[
         login_url: "https://www.facebook.com/login/",
         domain: "facebook.com",
     },
-    SocialPlatform {
-        id: "youtube",
-        name: "YouTube Studio",
-        login_url: "https://studio.youtube.com/",
-        domain: "studio.youtube.com",
-    },
 ];
+
+/// Providers that refuse this browser; their connector is the supported route.
+const CONNECTOR_ONLY: &[&str] = &["google", "youtube"];
+
+/// A platform with what was last seen about the member's sign-in there:
+/// `signed_in`, `needs_you`, `refused` or `unknown`. The newer of the last
+/// refusal page and the last account check wins.
+fn platform_status(platform: &SocialPlatform, memory: Option<&SigninMemory>) -> Value {
+    let block = memory
+        .and_then(|memory| memory.block.as_ref())
+        .filter(|(block, _)| block.provider == platform.id);
+    let checked = memory
+        .and_then(|memory| memory.accounts.as_ref())
+        .and_then(|(accounts, at)| {
+            accounts
+                .iter()
+                .find(|account| account.id == platform.id)
+                .map(|account| (account.signed_in, *at))
+        });
+    let (state, message, at) = match (block, checked) {
+        (Some((block, at)), checked) if checked.is_none_or(|(_, seen)| *at >= seen) => {
+            (block.kind, Some(block.message), Some(*at))
+        }
+        (_, Some((true, at))) => ("signed_in", None, Some(at)),
+        (_, Some((false, at))) => ("needs_you", None, Some(at)),
+        _ => ("unknown", None, None),
+    };
+    let mut value = json!(platform);
+    value["state"] = json!(state);
+    if let Some(message) = message {
+        value["message"] = json!(message);
+    }
+    if let Some(at) = at {
+        value["checked_at"] = json!(at.to_rfc3339_opts(SecondsFormat::Secs, true));
+    }
+    value
+}
 
 /// `GET /v1/browser/social/status`: UID-scoped status of the dedicated `"social"`
 /// browser profile, its assigned bots, and the supported social platforms.
@@ -868,6 +757,14 @@ pub(super) async fn browser_social_status(
         }
         None => (false, "bot", None),
     };
+    let memory = state
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.last_block(&user.id, SOCIAL_PROFILE_ID));
+    let platforms = SOCIAL_PLATFORMS
+        .iter()
+        .map(|platform| platform_status(platform, memory.as_ref()))
+        .collect::<Vec<_>>();
     Ok(Json(json!({
         "profile_id": SOCIAL_PROFILE_ID,
         "profile_exists": profile_exists,
@@ -876,7 +773,7 @@ pub(super) async fn browser_social_status(
         "controller": controller,
         "url": url,
         "assigned_bots": assigned_bots,
-        "platforms": SOCIAL_PLATFORMS,
+        "platforms": platforms,
     })))
 }
 
@@ -895,6 +792,12 @@ pub(super) async fn browser_social_open(
     Json(req): Json<SocialOpenRequest>,
 ) -> Result<Json<Value>> {
     let platform_id = req.platform.trim().to_ascii_lowercase();
+    if CONNECTOR_ONLY.contains(&platform_id.as_str()) {
+        return Err(SeraError::Rejected {
+            code: "use_google_connector",
+            message: "Google refuses sign-in from SeraBot's server browser. Use the Google connector (Connectors → Google) for Gmail, Drive and Calendar.".into(),
+        });
+    }
     let platform = SOCIAL_PLATFORMS
         .iter()
         .find(|p| p.id == platform_id)
@@ -919,6 +822,7 @@ pub(super) async fn browser_social_open(
     let lease = browser.user_lease(&user.id, SOCIAL_PROFILE_ID).await?;
     let page = lease.backend().navigate(platform.login_url).await?;
     lease.note_navigation(&page.url);
+    browser.note_signin_url(&user.id, SOCIAL_PROFILE_ID, &page.url);
     drop(lease);
 
     state.store.record_audit(
@@ -938,4 +842,5 @@ pub(super) async fn browser_social_open(
         SOCIAL_PROFILE_ID,
         browser.info(&user.id, SOCIAL_PROFILE_ID).await.to_json(),
     )
+    .await
 }
