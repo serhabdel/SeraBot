@@ -2119,10 +2119,10 @@ mod tests {
         }
     }
 
-    fn test_runtime(
+    fn test_runtime<T: Tool + 'static>(
         server_uri: &str,
         notifier: Arc<TestNotifier>,
-        tools: Vec<SlowTool>,
+        tools: Vec<T>,
     ) -> (Runtime, Store) {
         let mut config = Config::default();
         config.llm.data_egress_approved = true;
@@ -2139,7 +2139,7 @@ mod tests {
         let mut registry = ToolRegistry::default();
         let mut tool_names = Vec::new();
         for tool in tools {
-            tool_names.push(tool.name.to_string());
+            tool_names.push(tool.spec().name.to_string());
             registry.register(tool).unwrap();
         }
         let gateway = Gateway::new(
@@ -2313,5 +2313,106 @@ mod tests {
         let stored_task = store.get_task(&owner, &task.id).unwrap();
         assert!(stored_task.uncertain);
         assert_eq!(stored_task.status, crate::store::TASK_NEEDS_REVIEW);
+    }
+
+    /// A tool that answers at once.
+    struct FastTool {
+        name: &'static str,
+    }
+
+    #[async_trait]
+    impl Tool for FastTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.into(),
+                description: "fast tool".into(),
+                parameters: json!({"type": "object"}),
+                external_effect: false,
+            }
+        }
+
+        async fn execute(&self, _args: Value, _context: &ToolContext) -> Result<ToolOutput> {
+            Ok(ToolOutput {
+                content: "tool says hi".into(),
+                ..ToolOutput::default()
+            })
+        }
+    }
+
+    /// 0.74.39 invariant: a finished turn is terminal, its tool executions are
+    /// audited for the acting user, and the reply is delivered exactly once.
+    #[tokio::test]
+    async fn a_finished_turn_is_terminal_audited_and_delivered_once() {
+        let server = MockServer::start().await;
+        let notifier = Arc::new(TestNotifier::default());
+        let (runtime, store) = test_runtime(
+            &server.uri(),
+            notifier.clone(),
+            vec![FastTool { name: "fast_read" }],
+        );
+        let owner = store.admin_user_id().unwrap();
+        // First call asks for the tool, second call ends the turn (one-shot).
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "fast_read", "arguments": "{}"}
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{
+                    "message": {"role": "assistant", "content": "all done"},
+                    "finish_reason": "stop"
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        runtime
+            .submit_text(&owner, "owner", "run fast read", None)
+            .unwrap();
+        let task = store.claim_task("test", 30).unwrap().unwrap();
+        runtime.process_task(task.clone()).await.unwrap();
+
+        // Invariants: terminal task and turn, one delivery, audit coverage.
+        let stored_task = store.get_task(&owner, &task.id).unwrap();
+        assert_eq!(stored_task.status, "done");
+        assert!(!stored_task.uncertain);
+        let turn = store.get_turn_by_task(&owner, &task.id).unwrap().unwrap();
+        assert_eq!(turn.status, "completed");
+        assert_eq!(
+            notifier.texts.lock().unwrap().as_slice(),
+            ["all done".to_string()]
+        );
+        let events: Vec<String> = store
+            .list_audit_for_user(&owner, 100)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.event)
+            .collect();
+        assert!(events.contains(&"tool.completed".to_string()), "{events:?}");
+        // The tool row itself is bound to the tool name and the task.
+        let tool_row = store
+            .list_audit_for_user(&owner, 100)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.event == "tool.completed")
+            .unwrap();
+        assert_eq!(tool_row.tool.as_deref(), Some("fast_read"));
+        assert_eq!(tool_row.actor, owner);
     }
 }

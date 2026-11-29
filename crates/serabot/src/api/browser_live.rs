@@ -182,6 +182,25 @@ pub(super) enum BrowserInput {
     Reload,
 }
 
+impl BrowserInput {
+    /// A safe label for the audit log. Never includes text, keys or URLs:
+    /// typed text can be a password.
+    pub(super) fn audit_kind(&self) -> &'static str {
+        match self {
+            BrowserInput::Click { .. } => "click",
+            BrowserInput::Mouse { .. } => "mouse",
+            BrowserInput::Wheel { .. } => "wheel",
+            BrowserInput::Text { .. } => "text",
+            BrowserInput::Key { .. } => "key",
+            BrowserInput::Scroll { .. } => "scroll",
+            BrowserInput::Navigate { .. } => "navigate",
+            BrowserInput::Back => "back",
+            BrowserInput::Forward => "forward",
+            BrowserInput::Reload => "reload",
+        }
+    }
+}
+
 fn coord(value: f64) -> Result<()> {
     if value.is_finite() && (0.0..=MAX_COORD).contains(&value) {
         Ok(())
@@ -400,6 +419,14 @@ pub(super) async fn input_for(
         browser.note_signin_url(&user.id, profile, &landed.url);
     }
     drop(lease);
+    // 0.74.39: every live input is audited by kind only — typed text and keys
+    // are never logged (they can be secrets).
+    audit(
+        state,
+        user,
+        "browser.live_input",
+        &json!({"profile": profile, "kind": input.audit_kind()}),
+    )?;
     session_reply(
         state,
         user,
@@ -467,6 +494,18 @@ pub(super) async fn session_input_batch(
         None => None,
     };
     let seq = backend.pointer().map_or(0, |pointer| pointer.seq);
+    // 0.74.39: audited by kinds only, never the events themselves.
+    let kinds: Vec<&str> = batch
+        .events
+        .iter()
+        .map(|event| event.audit_kind())
+        .collect();
+    audit(
+        &state,
+        &user,
+        "browser.live_input_batch",
+        &json!({"profile": id, "kinds": kinds}),
+    )?;
     Ok(Json(json!({
         "applied": batch.events.len(),
         "cursor": cursor,

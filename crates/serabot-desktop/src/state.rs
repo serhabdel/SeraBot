@@ -135,6 +135,8 @@ pub struct State {
     pub messages: Vec<Message>,
     /// Chat cards of the open conversation (0.23), oldest first.
     pub cards: Vec<crate::ChatCard>,
+    /// Pinned messages of the open conversation (0.74.39), oldest pin first.
+    pub pins: Vec<crate::api::PinEntry>,
     pub history_loaded: bool,
     /// The first transcript read failed or stalled. Unlike `error` it is not
     /// cleared by unrelated replies: only a transcript (or a retry) ends it.
@@ -336,6 +338,7 @@ impl Default for State {
             draft: Selection::default(),
             messages: Vec::new(),
             cards: Vec::new(),
+            pins: Vec::new(),
             history_loaded: false,
             history_failed: false,
             history_started: None,
@@ -1002,6 +1005,14 @@ impl State {
                 self.plan = plan;
                 self.auto_approve = auto_approve;
             }
+            Reply::Pins { conversation, pins } => {
+                // Only the open conversation's pins are kept.
+                if conversation == self.scope.conversation {
+                    self.pins = pins;
+                }
+            }
+            // The session re-reads the pins after a write, and opens a branch.
+            Reply::PinWritten | Reply::Branched { .. } => {}
             Reply::AutoApprove(enabled) => self.auto_approve = enabled,
             Reply::Thinking(level) => {
                 if let Some(catalog) = self.catalog.as_mut() {

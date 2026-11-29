@@ -145,6 +145,8 @@ struct MsgView {
     /// The turn whose steps and memories this reply shows (0.61): set on the
     /// last reply of each turn only.
     turn: Option<String>,
+    /// Pinned in this conversation (0.74.39): the row offers Unpin.
+    pinned: bool,
 }
 
 /// A roster row: bot id, display name, avatar, enabled, live, role.
@@ -989,6 +991,11 @@ pub(crate) fn Icon(name: String, #[props(default = 20)] size: u32) -> Element {
         "workflows" => "M12 8v4l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
         "globe" => {
             "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"
+        }
+        // 0.74.39: pin a message in the chat, or branch from it.
+        "pin" => "M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6zM12 14v7",
+        "branch" => {
+            "M6 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 12a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 8v4a4 4 0 0 0 4 4h6M16 16l2-2-2-2"
         }
         "key" => "M14.5 9.5a4 4 0 1 1-1.2-2.8L21 14.4V18h-3.6v-2h-2v-2h-2z",
         "alert" => "M12 4l9 16H3zM12 10v4M12 17v.5",

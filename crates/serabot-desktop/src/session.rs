@@ -413,7 +413,7 @@ impl SettingsGroup {
 }
 
 /// The sections of the Settings page, in list order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsSection {
     Account,
     Appearance,
@@ -987,6 +987,12 @@ pub struct Session {
     /// Device-local look and chat preferences (Settings page).
     pub prefs: creds::UiPrefs,
     pub settings_section: SettingsSection,
+    /// 0.74.39: sections of the Settings hub with unsaved edits, feeding the
+    /// sticky Save/Discard bar. Cards opt in via [`Session::mark_settings_dirty`].
+    pub settings_dirty: std::collections::HashSet<SettingsSection>,
+    /// 0.74.39: a Save (true) or Discard (false) press on the settings bar,
+    /// consumed by the wired card of that section.
+    pub settings_bar_action: Option<(SettingsSection, bool)>,
     /// Set by the command palette: the Mail page opens a new message when it sees this.
     pub mail_compose_request: bool,
     pub palette_recent: Vec<String>,
@@ -1274,6 +1280,8 @@ impl Session {
             theme,
             prefs: creds::UiPrefs::default(),
             settings_section: SettingsSection::Account,
+            settings_dirty: std::collections::HashSet::new(),
+            settings_bar_action: None,
             mail_compose_request: false,
             palette_recent: Vec::new(),
             seen_approvals: None,
@@ -2211,6 +2219,22 @@ impl Session {
         self.settings_section = settings_section;
         self.trigger_settings_section_load(settings_section);
         self.ensure_section_data();
+    }
+
+    /// 0.74.39: a settings card marks its section dirty while it holds unsaved
+    /// edits; the sticky bar in the Settings hub reads this set.
+    pub fn mark_settings_dirty(&mut self, section: SettingsSection, dirty: bool) {
+        if dirty {
+            self.settings_dirty.insert(section);
+        } else {
+            self.settings_dirty.remove(&section);
+        }
+    }
+
+    /// 0.74.39: the sticky bar's Save/Discard press, addressed to one section.
+    pub fn settings_bar_press(&mut self, save: bool) {
+        let section = self.settings_section;
+        self.settings_bar_action = Some((section, save));
     }
 
     /// Retry loading the active section's lazy data after an inline load error.
@@ -3231,9 +3255,41 @@ impl Session {
         } else {
             self.start_request(Operation::Catalog);
         }
+        // 0.74.39: the pinned strip reads along with the transcript.
+        self.schedule(Operation::Pins, Duration::ZERO);
         // A dir: conversation is a one-to-one bot chat: load that bot's
         // detail right behind the transcript, like the catalog chain.
         self.schedule_open_bot_detail();
+    }
+
+    /// 0.74.39: pin a message of the open conversation.
+    pub fn pin_message(&mut self, message_id: &str) {
+        if !valid_id(message_id) {
+            return;
+        }
+        self.start_request(Operation::Pin {
+            message_id: message_id.to_owned(),
+        });
+    }
+
+    /// 0.74.39: unpin a message of the open conversation.
+    pub fn unpin_message(&mut self, message_id: &str) {
+        if !valid_id(message_id) {
+            return;
+        }
+        self.start_request(Operation::Unpin {
+            message_id: message_id.to_owned(),
+        });
+    }
+
+    /// 0.74.39: branch from a message into a new chat, opened when it lands.
+    pub fn branch_from_message(&mut self, message_id: &str) {
+        if !valid_id(message_id) {
+            return;
+        }
+        self.start_request(Operation::Branch {
+            message_id: message_id.to_owned(),
+        });
     }
 
     /// Schedule a detail load for the bot of the open `dir:` conversation,
@@ -5521,6 +5577,14 @@ impl Session {
                             // it hidden instead of raising a banner.
                             self.state.error = None;
                         }
+                        OperationKind::Pins => {
+                            // Pins are optional chrome; a failed read just shows none.
+                            self.state.error = None;
+                        }
+                        OperationKind::PinWrite => {
+                            self.toast = Some(format!("The pin was not changed: {message}"));
+                            self.state.error = None;
+                        }
                         OperationKind::TurnTraces => {
                             // Traces are optional: replies just show none.
                             self.state.error = None;
@@ -5800,6 +5864,20 @@ impl Session {
                                 detail,
                             })
                         }
+                        // 0.74.39: a branch opens as soon as it lands, and the
+                        // sidebar list refreshes behind it.
+                        Reply::Branched {
+                            new_conversation, ..
+                        } => {
+                            self.schedule(
+                                Operation::ListConversations {
+                                    include_archived: false,
+                                },
+                                Duration::ZERO,
+                            );
+                            self.open_conversation(new_conversation);
+                            None
+                        }
                         other => Some(other),
                     };
                     if let Some(reply) = reply
@@ -5877,6 +5955,10 @@ impl Session {
                             } else {
                                 self.schedule(Operation::Approvals, Duration::ZERO);
                             }
+                        }
+                        // 0.74.39: a pin write is followed by a fresh read.
+                        OperationKind::PinWrite => {
+                            self.schedule(Operation::Pins, Duration::ZERO);
                         }
                         OperationKind::Approvals if self.refreshing => self.schedule(
                             Operation::ListConversations {
@@ -7990,6 +8072,30 @@ mod tests {
         assert!(!SettingsSection::Admin.visible(false));
         assert!(SettingsSection::Memory.visible(false));
         assert!(SettingsSection::Memory.visible_with_memory(false, false));
+    }
+
+    #[test]
+    fn settings_dirty_registry_and_bar_press_work() {
+        // 0.74.39: the sticky Save/Discard bar reads this set; a press is
+        // addressed to the open section and consumed once.
+        let mut session = Session::new();
+        assert!(!session.settings_dirty.contains(&SettingsSection::Chat));
+        session.mark_settings_dirty(SettingsSection::Chat, true);
+        assert!(session.settings_dirty.contains(&SettingsSection::Chat));
+        session.open_settings_section(SettingsSection::Chat);
+        session.settings_bar_press(true);
+        assert_eq!(
+            session.settings_bar_action,
+            Some((SettingsSection::Chat, true))
+        );
+        session.settings_bar_action = None;
+        session.settings_bar_press(false);
+        assert_eq!(
+            session.settings_bar_action,
+            Some((SettingsSection::Chat, false))
+        );
+        session.mark_settings_dirty(SettingsSection::Chat, false);
+        assert!(!session.settings_dirty.contains(&SettingsSection::Chat));
     }
 
     #[test]

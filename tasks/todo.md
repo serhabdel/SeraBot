@@ -840,3 +840,29 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 - [x] Live frame stream, full input, pane-sized viewport, dialogs, files, copy.
 - [x] Matching bot tools; social sign-in cards; Google moved to the connector.
 - [ ] Owner: try the live view and the four site sign-ins against the server.
+
+## Release 0.74.39 — live view hardening + chat polish
+
+- [x] Browser hardening: screencast width follows the pane (resize mid-stream
+      restarts the cast), a joiner gets the last frame, bot downloads are not
+      offered as save cards, dialog storm keeps one per tab with the active one
+      on top, live inputs audited by kind only (`browser.live_input[_batch]`),
+      `[browser] live_adaptive = false` kill switch (exposed as `live_adaptive`
+      in the sessions envelope; fixed 500 ms / q60 when off).
+- [x] Desktop live view chrome: title, driver chip, live-stream badge, reload
+      while in control (`ui_live_view.rs`, `app.css`).
+- [x] Pin/branch messages: migration 0054 (`pinned_messages`,
+      `conversations.branched_from`), UID-scoped store methods, audited API
+      (`pins`, `pins/{message_id}`, `branch`), desktop pin/unpin/branch actions
+      + pinned strip.
+- [x] Composer Send/Stop morph (one button, cross-fading), CSS + guard test.
+- [x] Settings sticky Save/Discard bar (`settings_dirty` registry +
+      `settings_bar_action`); Bot work limits card (Chat) wired first.
+- [x] Core tests: finished-turn invariant (terminal + delivered once +
+      `tool.completed` audited), restore drill (backup → decrypt → reopen with
+      data intact).
+- [x] Version bump 0.74.39 (Cargo.toml), mobile 0.74.39+113,
+      `docs/release-0.74.39.md`, README, AGENTS.md.
+- [ ] Owner: live pass on Windows — live view chrome + reload, resize
+      mid-stream, pin/branch in a chat, Send/Stop morph, Settings bar on Chat;
+      set `[browser] live_adaptive = false` once to check the fixed cadence.

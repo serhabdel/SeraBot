@@ -2016,4 +2016,61 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("backup key"));
     }
+
+    /// 0.74.39 restore drill: a backup of a live database decrypts to a file
+    /// the store can open again, with the members and conversations intact —
+    /// the same steps "Back up and test now" performs, plus a full reopen.
+    #[test]
+    fn restore_drill_reopens_the_backup_with_its_data() {
+        use std::io::{Read, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("live.db"), 8, 5000).unwrap();
+        let admin = store.admin_user_id().unwrap();
+        store
+            .ensure_conversation_accepts_turns(&admin, "dir:drill")
+            .unwrap();
+        store
+            .append_message(
+                &admin,
+                "dir:drill",
+                None,
+                crate::domain::Role::User,
+                "drill row",
+            )
+            .unwrap();
+        let identity_path = dir.path().join("age-identity.txt");
+        crate::secrets::ensure_identity(&identity_path).unwrap();
+        let identity = load_identity(&identity_path).unwrap();
+        let backups = dir.path().join("backups");
+        let status = write_backup(&store, &backups, &identity_path, 3, Utc::now()).unwrap();
+        assert!(status.ok && status.restore_ok, "{status:?}");
+
+        // Decrypt to a real file (the built-in test restore uses a temp file)
+        // and reopen it as a store: the drill's full loop.
+        let backup_file = backups.join(&status.file);
+        let restored = dir.path().join("restored.db");
+        {
+            let input = std::fs::File::open(&backup_file).unwrap();
+            let decryptor = age::Decryptor::new(std::io::BufReader::new(input)).unwrap();
+            let mut reader = decryptor
+                .decrypt(std::iter::once(&identity as &dyn age::Identity))
+                .unwrap();
+            let mut output = std::fs::File::create(&restored).unwrap();
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let read = reader.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                output.write_all(&buffer[..read]).unwrap();
+            }
+            output.flush().unwrap();
+        }
+        let reopened = Store::open(&restored, 8, 5000).unwrap();
+        assert_eq!(reopened.admin_user_id().unwrap(), admin);
+        let messages = reopened.list_messages(&admin, "dir:drill", 10).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "drill row");
+    }
 }

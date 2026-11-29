@@ -1532,6 +1532,50 @@ async fn pointer_input_and_batches_are_checked_then_applied() {
     );
 }
 
+/// 0.74.39: every live input is audited by kind only — typed text (which can
+/// be a password) never reaches the audit log.
+#[tokio::test]
+async fn live_input_is_audited_by_kind_and_never_by_content() {
+    let rig = live_rig(Policy::empty()).await;
+    take_over(&rig, "work").await;
+    let (status, _) = admin_post(
+        &rig,
+        "work/input",
+        Some(json!({"type": "text", "text": "s3cret-password"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = admin_post(
+        &rig,
+        "work/input/batch",
+        Some(json!({"events": [
+            {"type": "key", "key": "Tab"},
+            {"type": "text", "text": "another-secret"}
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let entries = rig.store.list_audit_for_user(&rig.admin_id, 100).unwrap();
+    let single = entries
+        .iter()
+        .find(|e| e.event == "browser.live_input")
+        .and_then(|e| e.details.clone())
+        .expect("browser.live_input");
+    let batch = entries
+        .iter()
+        .find(|e| e.event == "browser.live_input_batch")
+        .and_then(|e| e.details.clone())
+        .expect("browser.live_input_batch");
+    assert_eq!(single["kind"], "text");
+    assert_eq!(batch["kinds"], json!(["key", "text"]));
+    for detail in [&single, &batch] {
+        let raw = serde_json::to_string(detail).unwrap();
+        assert!(!raw.contains("s3cret-password"), "{raw}");
+        assert!(!raw.contains("another-secret"), "{raw}");
+    }
+}
+
 #[tokio::test]
 async fn viewport_frames_and_session_fields_follow_the_live_page() {
     let rig = live_rig(Policy::empty()).await;

@@ -39,6 +39,11 @@ pub struct BrowserConfig {
     /// to the automated browser. On by default (0.74.36).
     #[serde(default = "default_true")]
     pub hide_automation: bool,
+    /// Adaptive live view (0.74.36): while a bot drives, the console polls
+    /// slower and asks for lighter frames. Set to `false` to always use the
+    /// human cadence and quality (0.74.39 kill switch).
+    #[serde(default = "default_true")]
+    pub live_adaptive: bool,
 }
 
 impl Default for BrowserConfig {
@@ -58,6 +63,7 @@ impl Default for BrowserConfig {
             auto_dismiss_banners: true,
             block_heavy_resources: false,
             hide_automation: true,
+            live_adaptive: true,
         }
     }
 }

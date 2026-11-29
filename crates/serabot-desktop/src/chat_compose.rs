@@ -1341,6 +1341,37 @@ mod tests {
     }
 
     #[test]
+    fn pinned_strip_and_icons_have_their_rules() {
+        // 0.74.39: the pinned strip above the transcript and the pin/branch
+        // icons exist exactly once.
+        let css = include_str!("../assets/app.css");
+        for needle in [
+            "\n.pinned-strip {",
+            "\n.pinned-chip {",
+            "\n.pinned-chip-x {",
+        ] {
+            assert!(css.contains(needle), "missing pin rule: {needle}");
+        }
+        let ui = include_str!("ui.rs");
+        assert_eq!(ui.matches("\"pin\" =>").count(), 1);
+        assert_eq!(ui.matches("\"branch\" =>").count(), 1);
+    }
+
+    #[test]
+    fn send_stop_morph_keeps_its_rule() {
+        // 0.74.39: one composer button morphs between Send and Stop; the
+        // cross-fade rule must stay in app.css next to the two button styles.
+        let css = include_str!("../assets/app.css");
+        for needle in [
+            ".composer-send.morphing {",
+            ".send-btn,\n.stop-btn {",
+            "color var(--dur-1) var(--ease),",
+        ] {
+            assert!(css.contains(needle), "missing morph rule: {needle}");
+        }
+    }
+
+    #[test]
     fn composer_layout_rules_stay_in_place() {
         // Guards the PR-I fix: a column container, a full-width borderless text
         // area (no focus outline of its own), a toolbar row, and the hint kept
