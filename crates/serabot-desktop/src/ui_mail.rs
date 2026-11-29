@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
+use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use serabot_desktop::bot_library::LibraryItem;
 use serabot_desktop::mail_view::{
@@ -3058,6 +3059,36 @@ fn MailComposeModal(
             role: "dialog",
             "aria-modal": "true",
             "aria-label": "{modal_title}",
+            ondragover: move |e: DragEvent| {
+                e.prevent_default();
+            },
+            ondrop: move |e: DragEvent| async move {
+                e.prevent_default();
+                const MAX_MAIL_DROP_BYTES: u64 = 18 * 1024 * 1024;
+                let mut files_to_upload = Vec::new();
+                for file in e.files() {
+                    let name = file.name();
+                    let size = file.size();
+                    if size == 0 || size > MAX_MAIL_DROP_BYTES {
+                        attach_notice.set(Some(format!("{name}: too large to attach.")));
+                        continue;
+                    }
+                    match file.read_bytes().await {
+                        Ok(data) if !data.is_empty() => files_to_upload.push((name, data.to_vec())),
+                        _ => attach_notice.set(Some(format!("{name}: could not read the dropped file."))),
+                    }
+                }
+                if !files_to_upload.is_empty() {
+                    upload_attachments(
+                        session,
+                        files_to_upload,
+                        attached,
+                        selected_hashes,
+                        attach_busy,
+                        attach_notice,
+                    );
+                }
+            },
             onkeydown: move |e: KeyboardEvent| {
                 let mods = e.modifiers();
                 let ctrl = mods.contains(Modifiers::CONTROL) || mods.contains(Modifiers::META);

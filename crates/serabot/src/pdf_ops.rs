@@ -30,6 +30,7 @@ use crate::domain::Language;
 use crate::error::{Result, SeraError};
 use crate::gateway::{Tool, ToolContext, ToolOutput, ToolSpec};
 use crate::maker::{ArtifactMeta, ArtifactStore};
+use crate::policy::Policy;
 use crate::store::Store;
 
 /// Hard ceiling for a single input document and for a merged input set.
@@ -867,6 +868,635 @@ impl Copier<'_> {
     }
 }
 
+/// Hard ceiling for the number of split parts produced in a single call.
+pub const MAX_SPLIT_PARTS: usize = 20;
+/// Maximum stamp text length in characters.
+pub const MAX_STAMP_TEXT_CHARS: usize = 200;
+
+/// Split `bytes` into one PDF per range in `ranges`.
+pub fn split(bytes: &[u8], ranges: &[PageRange]) -> Result<Vec<Vec<u8>>> {
+    if ranges.is_empty() {
+        return Err(invalid("split requires at least one page range"));
+    }
+    if ranges.len() > MAX_SPLIT_PARTS {
+        return Err(invalid(format!(
+            "split produces at most {MAX_SPLIT_PARTS} parts (got {})",
+            ranges.len()
+        )));
+    }
+    let mut parts = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        parts.push(extract(bytes, *range)?);
+    }
+    Ok(parts)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StampMode {
+    Watermark,
+    Header,
+    Footer,
+}
+
+#[derive(Debug, Clone)]
+pub struct StampOptions {
+    pub text: String,
+    pub mode: StampMode,
+    pub pages: Option<Vec<u32>>,
+    pub opacity: Option<f32>,
+    pub font_size: Option<f32>,
+}
+
+fn pdf_escape_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let byte_ch = if ch.is_ascii() && !ch.is_control() {
+            ch
+        } else if ch == '\t' || ch == '\n' || ch == '\r' {
+            ' '
+        } else {
+            '?'
+        };
+        match byte_ch {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn pdf_err(error: lopdf::Error) -> SeraError {
+    invalid(format!("malformed PDF: {error}"))
+}
+
+fn ensure_page_resources_dict(document: &mut Document, page_id: ObjectId) -> Result<ObjectId> {
+    let inherited_res = inherited(document, page_id)?
+        .remove(&b"Resources"[..])
+        .map(|obj| dereference(document, &obj).clone());
+
+    let page_res_obj = document
+        .get_dictionary(page_id)
+        .map_err(|_| invalid("malformed PDF: a page object is not a dictionary"))?
+        .get(b"Resources")
+        .ok()
+        .cloned();
+
+    match page_res_obj {
+        Some(Object::Reference(res_id)) => {
+            // Clone into a fresh dictionary on the page so shared /Resources objects
+            // are not mutated across unselected pages.
+            let dict = document.get_dictionary(res_id).cloned().unwrap_or_default();
+            let new_res_id = document.add_object(dict);
+            document
+                .get_object_mut(page_id)
+                .map_err(pdf_err)?
+                .as_dict_mut()
+                .map_err(pdf_err)?
+                .set("Resources", Object::Reference(new_res_id));
+            Ok(new_res_id)
+        }
+        Some(Object::Dictionary(dict)) => {
+            let new_res_id = document.add_object(dict);
+            document
+                .get_object_mut(page_id)
+                .map_err(pdf_err)?
+                .as_dict_mut()
+                .map_err(pdf_err)?
+                .set("Resources", Object::Reference(new_res_id));
+            Ok(new_res_id)
+        }
+        _ => {
+            let dict = match inherited_res {
+                Some(Object::Dictionary(d)) => d,
+                _ => Dictionary::new(),
+            };
+            let new_res_id = document.add_object(dict);
+            document
+                .get_object_mut(page_id)
+                .map_err(pdf_err)?
+                .as_dict_mut()
+                .map_err(pdf_err)?
+                .set("Resources", Object::Reference(new_res_id));
+            Ok(new_res_id)
+        }
+    }
+}
+
+fn append_page_content_stream(
+    document: &mut Document,
+    page_id: ObjectId,
+    stream_id: ObjectId,
+) -> Result<()> {
+    let existing = document
+        .get_dictionary(page_id)
+        .map_err(|_| invalid("malformed PDF: a page object is not a dictionary"))?
+        .get(b"Contents")
+        .ok()
+        .cloned();
+
+    let next_contents = match existing {
+        None | Some(Object::Null) => Object::Reference(stream_id),
+        Some(Object::Reference(id)) => {
+            Object::Array(vec![Object::Reference(id), Object::Reference(stream_id)])
+        }
+        Some(Object::Array(mut items)) => {
+            items.push(Object::Reference(stream_id));
+            Object::Array(items)
+        }
+        Some(other) => {
+            let existing_id = document.add_object(other);
+            Object::Array(vec![
+                Object::Reference(existing_id),
+                Object::Reference(stream_id),
+            ])
+        }
+    };
+    document
+        .get_object_mut(page_id)
+        .map_err(pdf_err)?
+        .as_dict_mut()
+        .map_err(pdf_err)?
+        .set("Contents", next_contents);
+    Ok(())
+}
+
+/// Add a watermark, header, or footer stamp to selected pages (or all pages).
+pub fn stamp(bytes: &[u8], options: &StampOptions) -> Result<Vec<u8>> {
+    let trimmed = options.text.trim();
+    if trimmed.is_empty() {
+        return Err(invalid("stamp text cannot be empty"));
+    }
+    if options.text.chars().count() > MAX_STAMP_TEXT_CHARS {
+        return Err(invalid(format!(
+            "stamp text exceeds {MAX_STAMP_TEXT_CHARS} characters"
+        )));
+    }
+    let opacity = options.opacity.unwrap_or(match options.mode {
+        StampMode::Watermark => 0.25,
+        StampMode::Header | StampMode::Footer => 0.85,
+    });
+    if !(0.05..=1.0).contains(&opacity) || !opacity.is_finite() {
+        return Err(invalid("opacity must be between 0.05 and 1.0"));
+    }
+    let font_size = options.font_size.unwrap_or(match options.mode {
+        StampMode::Watermark => 48.0,
+        StampMode::Header | StampMode::Footer => 10.0,
+    });
+    if !(6.0..=144.0).contains(&font_size) || !font_size.is_finite() {
+        return Err(invalid("font_size must be between 6 and 144"));
+    }
+
+    let (mut document, ids) = open(bytes)?;
+    let total_pages = ids.len();
+    let target_pages = match &options.pages {
+        Some(pages) => validate_pages(pages, total_pages, "pages")?,
+        None => (1..=total_pages as u32).collect(),
+    };
+
+    let mut font = Dictionary::new();
+    font.set("Type", "Font");
+    font.set("Subtype", "Type1");
+    font.set("BaseFont", "Helvetica");
+    let font_id = document.add_object(font);
+
+    let mut gs = Dictionary::new();
+    gs.set("Type", "ExtGState");
+    gs.set("CA", Object::Real(opacity));
+    gs.set("ca", Object::Real(opacity));
+    let gs_id = document.add_object(gs);
+
+    for page_num in target_pages {
+        let page_id = ids[(page_num - 1) as usize];
+        let (width, height) = media_box(&document, page_id)?;
+        let width = if width > 0.0 { width } else { 595.0 };
+        let height = if height > 0.0 { height } else { 842.0 };
+
+        let res_id = ensure_page_resources_dict(&mut document, page_id)?;
+        let res_dict = document
+            .get_object_mut(res_id)
+            .map_err(pdf_err)?
+            .as_dict_mut()
+            .map_err(pdf_err)?;
+
+        // Attach /Font /F_SB_STAMP
+        let existing_font = res_dict.get(b"Font").ok().cloned();
+        let mut font_dict = match existing_font {
+            Some(Object::Dictionary(d)) => d,
+            Some(Object::Reference(id)) => document.get_dictionary(id).cloned().unwrap_or_default(),
+            _ => Dictionary::new(),
+        };
+        font_dict.set("F_SB_STAMP", Object::Reference(font_id));
+        document
+            .get_object_mut(res_id)
+            .map_err(pdf_err)?
+            .as_dict_mut()
+            .map_err(pdf_err)?
+            .set("Font", Object::Dictionary(font_dict));
+
+        // Attach /ExtGState /GS_SB_STAMP
+        let existing_gs = document
+            .get_dictionary(res_id)
+            .ok()
+            .and_then(|d| d.get(b"ExtGState").ok())
+            .cloned();
+        let mut gs_dict = match existing_gs {
+            Some(Object::Dictionary(d)) => d,
+            Some(Object::Reference(id)) => document.get_dictionary(id).cloned().unwrap_or_default(),
+            _ => Dictionary::new(),
+        };
+        gs_dict.set("GS_SB_STAMP", Object::Reference(gs_id));
+        document
+            .get_object_mut(res_id)
+            .map_err(pdf_err)?
+            .as_dict_mut()
+            .map_err(pdf_err)?
+            .set("ExtGState", Object::Dictionary(gs_dict));
+
+        let rendered = options
+            .text
+            .replace("{page}", &page_num.to_string())
+            .replace("{total}", &total_pages.to_string());
+        let escaped = pdf_escape_literal(&rendered);
+
+        let stream_bytes = match options.mode {
+            StampMode::Watermark => {
+                let cx = width / 2.0;
+                let cy = height / 2.0;
+                let approx_w = (rendered.chars().count() as f32) * font_size * 0.5;
+                let dx = -approx_w / 2.0;
+                let dy = -font_size * 0.35;
+                let c = std::f32::consts::FRAC_1_SQRT_2;
+                format!(
+                    "q /GS_SB_STAMP gs 0.45 0.45 0.45 rg BT /F_SB_STAMP {font_size:.2} Tf {c:.4} {c:.4} -{c:.4} {c:.4} {cx:.2} {cy:.2} Tm {dx:.2} {dy:.2} Td ({escaped}) Tj ET Q\n"
+                )
+            }
+            StampMode::Header => {
+                let y = (height - 28.0).max(12.0);
+                format!(
+                    "q /GS_SB_STAMP gs 0.30 0.30 0.30 rg BT /F_SB_STAMP {font_size:.2} Tf 1 0 0 1 36.00 {y:.2} Tm ({escaped}) Tj ET Q\n"
+                )
+            }
+            StampMode::Footer => format!(
+                "q /GS_SB_STAMP gs 0.30 0.30 0.30 rg BT /F_SB_STAMP {font_size:.2} Tf 1 0 0 1 36.00 20.00 Tm ({escaped}) Tj ET Q\n"
+            ),
+        };
+        let stream_id =
+            document.add_object(Stream::new(Dictionary::new(), stream_bytes.into_bytes()));
+        append_page_content_stream(&mut document, page_id, stream_id)?;
+    }
+
+    finish(document, total_pages)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfFormField {
+    pub name: String,
+    pub field_type: Option<String>,
+    pub value: Option<String>,
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormValue {
+    Text(String),
+    Bool(bool),
+}
+
+fn pdf_obj_to_string(document: &Document, obj: &Object) -> Option<String> {
+    match dereference(document, obj) {
+        Object::String(bytes, _) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        Object::Boolean(b) => Some(b.to_string()),
+        Object::Integer(i) => Some(i.to_string()),
+        Object::Real(r) => Some(r.to_string()),
+        _ => None,
+    }
+}
+
+fn collect_form_fields(
+    document: &Document,
+    field_id: ObjectId,
+    prefix: &str,
+    inherited_ft: Option<&str>,
+    depth: usize,
+    visited: &mut HashSet<ObjectId>,
+    out: &mut Vec<PdfFormField>,
+) -> Result<()> {
+    if depth > MAX_OBJECT_DEPTH || !visited.insert(field_id) {
+        return Ok(());
+    }
+    let Ok(dict) = document.get_dictionary(field_id) else {
+        return Ok(());
+    };
+    let part_name = dict
+        .get(b"T")
+        .ok()
+        .and_then(|o| pdf_obj_to_string(document, o))
+        .unwrap_or_default();
+    let full_name = match (prefix.is_empty(), part_name.is_empty()) {
+        (true, _) => part_name,
+        (false, true) => prefix.to_owned(),
+        (false, false) => format!("{prefix}.{part_name}"),
+    };
+    let ft = dict
+        .get(b"FT")
+        .ok()
+        .and_then(|o| pdf_obj_to_string(document, o))
+        .or_else(|| inherited_ft.map(str::to_owned));
+
+    let kids: Vec<ObjectId> = dict
+        .get(b"Kids")
+        .ok()
+        .and_then(|o| dereference(document, o).as_array().ok())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_reference().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut has_child_fields = false;
+    for kid_id in &kids {
+        if let Ok(kid_dict) = document.get_dictionary(*kid_id)
+            && (kid_dict.has(b"T") || kid_dict.has(b"Kids") || kid_dict.has(b"FT"))
+        {
+            has_child_fields = true;
+            collect_form_fields(
+                document,
+                *kid_id,
+                &full_name,
+                ft.as_deref(),
+                depth + 1,
+                visited,
+                out,
+            )?;
+        }
+    }
+
+    if !has_child_fields && !full_name.is_empty() {
+        let value = dict
+            .get(b"V")
+            .ok()
+            .and_then(|o| pdf_obj_to_string(document, o));
+        let mut options = Vec::new();
+        if let Ok(opt_obj) = dict.get(b"Opt")
+            && let Object::Array(items) = dereference(document, opt_obj)
+        {
+            for item in items {
+                match dereference(document, item) {
+                    Object::Array(pair) if !pair.is_empty() => {
+                        if let Some(s) = pdf_obj_to_string(document, &pair[0]) {
+                            options.push(s);
+                        }
+                    }
+                    other => {
+                        if let Some(s) = pdf_obj_to_string(document, other) {
+                            options.push(s);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(PdfFormField {
+            name: full_name,
+            field_type: ft,
+            value,
+            options,
+        });
+    }
+    Ok(())
+}
+
+/// Inspect `/AcroForm /Fields` recursively.
+pub fn inspect_forms(bytes: &[u8]) -> Result<Vec<PdfFormField>> {
+    let document = parse(bytes)?;
+    let Ok(catalog) = document.catalog() else {
+        return Ok(Vec::new());
+    };
+    let Ok(acro_obj) = catalog.get(b"AcroForm") else {
+        return Ok(Vec::new());
+    };
+    let Object::Dictionary(acro) = dereference(&document, acro_obj) else {
+        return Ok(Vec::new());
+    };
+    let Ok(fields_obj) = acro.get(b"Fields") else {
+        return Ok(Vec::new());
+    };
+    let Object::Array(fields) = dereference(&document, fields_obj) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    for item in fields {
+        if let Ok(field_id) = item.as_reference() {
+            collect_form_fields(&document, field_id, "", None, 0, &mut visited, &mut out)?;
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_form_field_walk(
+    document: &mut Document,
+    field_id: ObjectId,
+    prefix: &str,
+    inherited_ft: Option<&str>,
+    depth: usize,
+    visited: &mut HashSet<ObjectId>,
+    values: &BTreeMap<String, FormValue>,
+    filled: &mut HashSet<String>,
+) -> Result<()> {
+    if depth > MAX_OBJECT_DEPTH || !visited.insert(field_id) {
+        return Ok(());
+    }
+    let (full_name, ft, kids) = {
+        let Ok(dict) = document.get_dictionary(field_id) else {
+            return Ok(());
+        };
+        let part_name = dict
+            .get(b"T")
+            .ok()
+            .and_then(|o| pdf_obj_to_string(document, o))
+            .unwrap_or_default();
+        let full_name = match (prefix.is_empty(), part_name.is_empty()) {
+            (true, _) => part_name,
+            (false, true) => prefix.to_owned(),
+            (false, false) => format!("{prefix}.{part_name}"),
+        };
+        let ft = dict
+            .get(b"FT")
+            .ok()
+            .and_then(|o| pdf_obj_to_string(document, o))
+            .or_else(|| inherited_ft.map(str::to_owned));
+        let kids: Vec<ObjectId> = dict
+            .get(b"Kids")
+            .ok()
+            .and_then(|o| dereference(document, o).as_array().ok())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_reference().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (full_name, ft, kids)
+    };
+
+    let mut has_child_fields = false;
+    for kid_id in &kids {
+        let is_child_field = document
+            .get_dictionary(*kid_id)
+            .is_ok_and(|d| d.has(b"T") || d.has(b"Kids") || d.has(b"FT"));
+        if is_child_field {
+            has_child_fields = true;
+            fill_form_field_walk(
+                document,
+                *kid_id,
+                &full_name,
+                ft.as_deref(),
+                depth + 1,
+                visited,
+                values,
+                filled,
+            )?;
+        }
+    }
+
+    if !has_child_fields
+        && !full_name.is_empty()
+        && let Some(target_val) = values.get(&full_name)
+    {
+        let ft_str = ft.as_deref().unwrap_or("");
+        match (ft_str, target_val) {
+            ("Tx", FormValue::Text(text)) => {
+                document
+                    .get_object_mut(field_id)
+                    .map_err(pdf_err)?
+                    .as_dict_mut()
+                    .map_err(pdf_err)?
+                    .set("V", Object::string_literal(text.as_bytes().to_vec()));
+                filled.insert(full_name);
+            }
+            ("Tx", FormValue::Bool(b)) => {
+                document
+                    .get_object_mut(field_id)
+                    .map_err(pdf_err)?
+                    .as_dict_mut()
+                    .map_err(pdf_err)?
+                    .set("V", Object::string_literal(b.to_string().into_bytes()));
+                filled.insert(full_name);
+            }
+            ("Btn", FormValue::Bool(b)) => {
+                let state = if *b { b"Yes".to_vec() } else { b"Off".to_vec() };
+                let dict = document
+                    .get_object_mut(field_id)
+                    .map_err(pdf_err)?
+                    .as_dict_mut()
+                    .map_err(pdf_err)?;
+                dict.set("V", Object::Name(state.clone()));
+                if dict.has(b"AS") {
+                    dict.set("AS", Object::Name(state));
+                }
+                filled.insert(full_name);
+            }
+            ("Btn", FormValue::Text(s)) => {
+                let state = s.trim().as_bytes().to_vec();
+                let dict = document
+                    .get_object_mut(field_id)
+                    .map_err(pdf_err)?
+                    .as_dict_mut()
+                    .map_err(pdf_err)?;
+                dict.set("V", Object::Name(state.clone()));
+                if dict.has(b"AS") {
+                    dict.set("AS", Object::Name(state));
+                }
+                filled.insert(full_name);
+            }
+            (other, _) => {
+                return Err(invalid(format!(
+                    "form field '{full_name}' has unsupported type '{other}' (only /Tx and /Btn can be filled)"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fill `/Tx` and `/Btn` AcroForm fields, set `/NeedAppearances true`, and return the updated PDF.
+pub fn fill_forms(bytes: &[u8], values: &BTreeMap<String, FormValue>) -> Result<(Vec<u8>, usize)> {
+    if values.is_empty() {
+        return Err(invalid("values must contain at least one field"));
+    }
+    let (mut document, ids) = open(bytes)?;
+    let acro_ref = document
+        .catalog()
+        .ok()
+        .and_then(|c| c.get(b"AcroForm").ok())
+        .and_then(|o| o.as_reference().ok());
+    let acro_fields: Vec<ObjectId> = {
+        let catalog = document
+            .catalog()
+            .map_err(|_| invalid("malformed PDF: missing catalog"))?;
+        let acro_obj = catalog
+            .get(b"AcroForm")
+            .map_err(|_| invalid("PDF has no AcroForm fields"))?;
+        let Object::Dictionary(acro) = dereference(&document, acro_obj) else {
+            return Err(invalid("PDF AcroForm is not a dictionary"));
+        };
+        let fields_obj = acro
+            .get(b"Fields")
+            .map_err(|_| invalid("PDF AcroForm has no Fields array"))?;
+        let Object::Array(fields) = dereference(&document, fields_obj) else {
+            return Err(invalid("PDF AcroForm Fields is not an array"));
+        };
+        fields
+            .iter()
+            .filter_map(|item| item.as_reference().ok())
+            .collect()
+    };
+
+    if let Some(id) = acro_ref {
+        document
+            .get_object_mut(id)
+            .map_err(pdf_err)?
+            .as_dict_mut()
+            .map_err(pdf_err)?
+            .set("NeedAppearances", Object::Boolean(true));
+    } else if let Ok(Object::Dictionary(acro)) = document
+        .catalog_mut()
+        .map_err(pdf_err)?
+        .get_mut(b"AcroForm")
+    {
+        acro.set("NeedAppearances", Object::Boolean(true));
+    }
+
+    let mut visited = HashSet::new();
+    let mut filled = HashSet::new();
+    for field_id in acro_fields {
+        fill_form_field_walk(
+            &mut document,
+            field_id,
+            "",
+            None,
+            0,
+            &mut visited,
+            values,
+            &mut filled,
+        )?;
+    }
+
+    for name in values.keys() {
+        if !filled.contains(name) {
+            return Err(invalid(format!("form field '{name}' was not found")));
+        }
+    }
+
+    let out = finish(document, ids.len())?;
+    Ok((out, filled.len()))
+}
+
 // ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
@@ -1458,6 +2088,727 @@ impl Tool for PdfMergeTool {
     }
 }
 
+pub struct PdfReadTool {
+    sources: SourceResolver,
+}
+
+impl PdfReadTool {
+    pub fn new(artifacts: Arc<ArtifactStore>, inbox: impl Into<PathBuf>) -> Result<Self> {
+        Ok(Self {
+            sources: SourceResolver::new(artifacts, inbox)?,
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for PdfReadTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "pdf_read".into(),
+            description:
+                "Extract text from a PDF page range (1-based inclusive) with optional header/footer \
+                 deduplication and character budget. Use pdf_inspect first on unknown PDFs to check \
+                 the page count."
+                    .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "artifact": {"type": "string", "description": "Artifact hash of the PDF (preferred)"},
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
+                    "start_page": {"type": "integer", "minimum": 1, "description": "First page to read (1-based, default 1)"},
+                    "end_page": {"type": "integer", "minimum": 1, "description": "Last page to read (1-based inclusive, optional)"},
+                    "deduplicate_headers": {"type": "boolean", "description": "Strip repeated headers/footers across pages (default true)"},
+                    "max_chars": {"type": "integer", "minimum": 1, "maximum": 80000, "description": "Maximum characters to return (default 40000, max 80000)"}
+                },
+                "additionalProperties": false
+            }),
+            external_effect: false,
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        reject_unknown_keys(
+            &args,
+            &[
+                "artifact",
+                "path",
+                "start_page",
+                "end_page",
+                "deduplicate_headers",
+                "max_chars",
+            ],
+        )?;
+        let start_page = match args.get("start_page") {
+            None => 1usize,
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| invalid("start_page must be a positive integer"))?;
+                if n == 0 || n > MAX_PAGES as u64 {
+                    return Err(invalid(format!("start_page must be in 1..={MAX_PAGES}")));
+                }
+                n as usize
+            }
+        };
+        let end_page = match args.get("end_page") {
+            None => None,
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| invalid("end_page must be a positive integer"))?;
+                if (n as usize) < start_page || n > MAX_PAGES as u64 {
+                    return Err(invalid(format!(
+                        "end_page must be in {start_page}..={MAX_PAGES}"
+                    )));
+                }
+                Some(n as usize)
+            }
+        };
+        let deduplicate_headers = match args.get("deduplicate_headers") {
+            None => true,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| invalid("deduplicate_headers must be a boolean"))?,
+        };
+        let max_chars = match args.get("max_chars") {
+            None => 40_000usize,
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| invalid("max_chars must be a positive integer"))?;
+                if n == 0 {
+                    return Err(invalid("max_chars must be at least 1"));
+                }
+                (n as usize).min(80_000)
+            }
+        };
+
+        let source = self.sources.resolve(&args, &context.user_id)?;
+        let bytes = source.bytes;
+        let result = tokio::task::spawn_blocking(move || {
+            crate::documents::extract_pdf_page_range(
+                &bytes,
+                start_page,
+                end_page,
+                max_chars,
+                deduplicate_headers,
+            )
+        })
+        .await
+        .map_err(|error| SeraError::Internal(format!("PDF read task failed: {error}")))??;
+
+        let mut content = format!("total_pages: {}\n", result.total_pages);
+        if !result.repeated_lines.is_empty() {
+            content.push_str(&format!(
+                "repeated_headers_stripped: {}\n",
+                result.repeated_lines.join(" | ")
+            ));
+        }
+        if !result.empty_pages.is_empty() {
+            let list: Vec<String> = result.empty_pages.iter().map(u32_or_usize_str).collect();
+            content.push_str(&format!("empty_pages: {}\n", list.join(", ")));
+        }
+        if result.truncated {
+            content.push_str("truncated: true\n");
+        }
+        for (page, text) in &result.pages {
+            content.push_str(&format!("\n--- Page {page} ---\n{text}\n"));
+        }
+
+        let data = serde_json::to_value(&result)?;
+        Ok(ToolOutput {
+            content,
+            data: Some(data),
+            ..ToolOutput::default()
+        })
+    }
+}
+
+fn u32_or_usize_str(n: &usize) -> String {
+    n.to_string()
+}
+
+fn parse_range_spec(spec: &str, total_pages: usize) -> Result<PageRange> {
+    let trimmed = spec.trim();
+    if let Some((a, b)) = trimmed.split_once('-') {
+        let start: u32 = a
+            .trim()
+            .parse()
+            .map_err(|_| invalid(format!("invalid page range: '{spec}'")))?;
+        let end: u32 = b
+            .trim()
+            .parse()
+            .map_err(|_| invalid(format!("invalid page range: '{spec}'")))?;
+        if start == 0 || end < start || end as usize > total_pages {
+            return Err(invalid(format!(
+                "range '{spec}' is outside 1..={total_pages}"
+            )));
+        }
+        Ok(PageRange::new(start, end))
+    } else {
+        let page: u32 = trimmed
+            .parse()
+            .map_err(|_| invalid(format!("invalid page range: '{spec}'")))?;
+        if page == 0 || page as usize > total_pages {
+            return Err(invalid(format!(
+                "page '{spec}' is outside 1..={total_pages}"
+            )));
+        }
+        Ok(PageRange::new(page, page))
+    }
+}
+
+pub struct PdfSplitTool {
+    sources: SourceResolver,
+    artifacts: Arc<ArtifactStore>,
+    store: Store,
+}
+
+impl PdfSplitTool {
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        Ok(Self {
+            sources: SourceResolver::new(artifacts.clone(), inbox)?,
+            artifacts,
+            store,
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for PdfSplitTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "pdf_split".into(),
+            description:
+                "Split a PDF into multiple artifacts by explicit page ranges (e.g. [\"1-3\", \"4\"]) \
+                 or into chunks of every_n_pages (max 20 parts). Documents carrying active content \
+                 are rejected."
+                    .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "artifact": {"type": "string", "description": "Artifact hash of the source PDF (preferred)"},
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
+                    "ranges": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 20,
+                        "description": "Page ranges like \"1-3\" or single pages like \"4\" (max 20)"
+                    },
+                    "every_n_pages": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Split into consecutive chunks of N pages (max 20 parts)"
+                    }
+                },
+                "additionalProperties": false
+            }),
+            external_effect: false,
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        reject_unknown_keys(&args, &["artifact", "path", "ranges", "every_n_pages"])?;
+        let has_ranges = args.get("ranges").is_some();
+        let has_every = args.get("every_n_pages").is_some();
+        if has_ranges == has_every {
+            return Err(invalid("provide exactly one of ranges or every_n_pages"));
+        }
+
+        let source = self.sources.resolve(&args, &context.user_id)?;
+        let source_hash = self.sources.record(&source)?;
+        let source_filename = source.filename.clone();
+        let bytes = source.bytes;
+        let info = inspect(&bytes)?;
+        if info.dangerous {
+            return Err(invalid(format!(
+                "refusing PDF with active content ({})",
+                info.findings.join(", ")
+            )));
+        }
+        let total = info.page_count;
+        if total == 0 {
+            return Err(invalid("PDF has no pages"));
+        }
+
+        let ranges: Vec<PageRange> = if let Some(arr) = args.get("ranges") {
+            let items = arr
+                .as_array()
+                .ok_or_else(|| invalid("ranges must be an array of strings"))?;
+            if items.is_empty() {
+                return Err(invalid("ranges must contain at least one range"));
+            }
+            if items.len() > MAX_SPLIT_PARTS {
+                return Err(invalid(format!(
+                    "ranges exceeds maximum of {MAX_SPLIT_PARTS} parts"
+                )));
+            }
+            let mut parsed = Vec::with_capacity(items.len());
+            for item in items {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| invalid("each range must be a string"))?;
+                parsed.push(parse_range_spec(s, total)?);
+            }
+            parsed
+        } else {
+            let n = args
+                .get("every_n_pages")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| invalid("every_n_pages must be a positive integer"))?;
+            if n == 0 {
+                return Err(invalid("every_n_pages must be at least 1"));
+            }
+            let step = n as usize;
+            let expected_parts = total.div_ceil(step);
+            if expected_parts > MAX_SPLIT_PARTS {
+                return Err(invalid(format!(
+                    "every_n_pages={step} on {total} pages would create {expected_parts} parts (max {MAX_SPLIT_PARTS})"
+                )));
+            }
+            let mut parsed = Vec::with_capacity(expected_parts);
+            let mut start = 1usize;
+            while start <= total {
+                let end = (start + step - 1).min(total);
+                parsed.push(PageRange::new(start as u32, end as u32));
+                start = end + 1;
+            }
+            parsed
+        };
+
+        let ranges_clone = ranges.clone();
+        let parts_bytes = tokio::task::spawn_blocking(move || split(&bytes, &ranges_clone))
+            .await
+            .map_err(|error| SeraError::Internal(format!("PDF split task failed: {error}")))??;
+
+        let mut parts_meta = Vec::with_capacity(parts_bytes.len());
+        let mut lines = Vec::with_capacity(parts_bytes.len());
+        for (idx, (part_bytes, range)) in parts_bytes.into_iter().zip(ranges.iter()).enumerate() {
+            let suffix = format!("part-{}-p{}-{}", idx + 1, range.start, range.end);
+            let filename = derive_filename(&source_filename, &suffix);
+            let stored = self.artifacts.save(
+                &part_bytes,
+                &filename,
+                artifact_meta(&filename, Some(source_hash.clone())),
+            )?;
+            if let Some(conv_id) = context.conversation_id.as_deref() {
+                self.store.record_conversation_artifact(
+                    &context.user_id,
+                    conv_id,
+                    context.turn_id.as_deref(),
+                    "pdf_split",
+                    &stored.hash,
+                    &stored.filename,
+                    Some(&stored.filename),
+                )?;
+            }
+            let pages_in_part = (range.end - range.start + 1) as usize;
+            lines.push(format!(
+                "part {} (pages {}-{}): {} artifact {}",
+                idx + 1,
+                range.start,
+                range.end,
+                stored.filename,
+                stored.hash
+            ));
+            parts_meta.push(json!({
+                "part": idx + 1,
+                "start": range.start,
+                "end": range.end,
+                "pages": pages_in_part,
+                "artifact_hash": stored.hash,
+                "filename": stored.filename,
+            }));
+        }
+
+        self.store.record_audit(
+            &context.actor,
+            "pdf.split",
+            Some("pdf_split"),
+            context.task_id.as_deref(),
+            None,
+            None,
+            None,
+            Some(&json!({
+                "source_artifact": source_hash,
+                "parts": parts_meta,
+            })),
+        )?;
+
+        let first = &parts_meta[0];
+        let first_hash = first["artifact_hash"].as_str().map(str::to_owned);
+        let first_name = first["filename"].as_str().map(str::to_owned);
+        Ok(ToolOutput {
+            content: format!(
+                "split into {} part(s)\n{}",
+                parts_meta.len(),
+                lines.join("\n")
+            ),
+            data: Some(json!({
+                "source_artifact": source_hash,
+                "parts": parts_meta,
+            })),
+            artifact_path: first_name.as_ref().map(|n| format!("artifacts/{n}")),
+            artifact_hash: first_hash,
+            filename: first_name,
+            destination: None,
+            cards: Vec::new(),
+        })
+    }
+}
+
+pub struct PdfStampTool {
+    sources: SourceResolver,
+    artifacts: Arc<ArtifactStore>,
+    store: Store,
+    policy: Arc<Policy>,
+}
+
+impl PdfStampTool {
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        policy: Arc<Policy>,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        Ok(Self {
+            sources: SourceResolver::new(artifacts.clone(), inbox)?,
+            artifacts,
+            store,
+            policy,
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for PdfStampTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "pdf_stamp".into(),
+            description:
+                "Add a text watermark, header, or footer to a PDF. Supports {page} and {total} \
+                 placeholders, optional page selection, opacity, and font_size. Rejects active \
+                 content and policy-blocked text."
+                    .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "artifact": {"type": "string", "description": "Artifact hash of the source PDF (preferred)"},
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
+                    "text": {"type": "string", "maxLength": 200, "description": "Stamp text (<= 200 chars); supports {page} and {total}"},
+                    "mode": {"type": "string", "enum": ["watermark", "header", "footer"]},
+                    "pages": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 1},
+                        "description": "Optional 1-based page numbers (defaults to all pages)"
+                    },
+                    "opacity": {"type": "number", "minimum": 0.05, "maximum": 1.0},
+                    "font_size": {"type": "number", "minimum": 6.0, "maximum": 144.0}
+                },
+                "required": ["text", "mode"],
+                "additionalProperties": false
+            }),
+            external_effect: false,
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        reject_unknown_keys(
+            &args,
+            &[
+                "artifact",
+                "path",
+                "text",
+                "mode",
+                "pages",
+                "opacity",
+                "font_size",
+            ],
+        )?;
+        let text = args
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("text is required"))?
+            .to_owned();
+        if text.trim().is_empty() {
+            return Err(invalid("text cannot be empty"));
+        }
+        if text.chars().count() > MAX_STAMP_TEXT_CHARS {
+            return Err(invalid(format!(
+                "text exceeds {MAX_STAMP_TEXT_CHARS} characters"
+            )));
+        }
+        let scan = self.policy.scan(&text);
+        if !scan.allowed {
+            return Err(SeraError::PolicyViolation);
+        }
+
+        let mode_str = args
+            .get("mode")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("mode is required"))?;
+        let mode = match mode_str {
+            "watermark" => StampMode::Watermark,
+            "header" => StampMode::Header,
+            "footer" => StampMode::Footer,
+            other => return Err(invalid(format!("unsupported stamp mode: {other}"))),
+        };
+        let pages = if args.get("pages").is_some() {
+            Some(pages_argument(&args, "pages")?)
+        } else {
+            None
+        };
+        let opacity = match args.get("opacity") {
+            None => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .ok_or_else(|| invalid("opacity must be a number"))? as f32,
+            ),
+        };
+        let font_size = match args.get("font_size") {
+            None => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .ok_or_else(|| invalid("font_size must be a number"))? as f32,
+            ),
+        };
+
+        let source = self.sources.resolve(&args, &context.user_id)?;
+        let source_hash = self.sources.record(&source)?;
+        let filename = derive_filename(&source.filename, mode_str);
+        let bytes = source.bytes;
+        let opts = StampOptions {
+            text,
+            mode,
+            pages,
+            opacity,
+            font_size,
+        };
+        let (stamped, info) = tokio::task::spawn_blocking(move || {
+            let out = stamp(&bytes, &opts)?;
+            let info = inspect(&out)?;
+            Ok::<_, SeraError>((out, info))
+        })
+        .await
+        .map_err(|error| SeraError::Internal(format!("PDF stamp task failed: {error}")))??;
+
+        let stored = self.artifacts.save(
+            &stamped,
+            &filename,
+            artifact_meta(&filename, Some(source_hash.clone())),
+        )?;
+        self.store.record_audit(
+            &context.actor,
+            "pdf.stamped",
+            Some("pdf_stamp"),
+            context.task_id.as_deref(),
+            None,
+            None,
+            Some(self.policy.version()),
+            Some(&json!({
+                "artifact_hash": stored.hash,
+                "source_artifact": source_hash,
+                "mode": mode_str,
+                "pages": info.page_count,
+            })),
+        )?;
+
+        Ok(ToolOutput {
+            content: format!(
+                "stamped PDF ({mode_str})\nfilename: {}\nartifact: {}\npages: {}\n",
+                stored.filename, stored.hash, info.page_count
+            ),
+            data: Some(json!({
+                "artifact_hash": stored.hash,
+                "source_artifact": source_hash,
+                "filename": stored.filename,
+                "mode": mode_str,
+                "pages": info.page_count,
+            })),
+            artifact_path: Some(format!("artifacts/{}", stored.filename)),
+            artifact_hash: Some(stored.hash),
+            filename: Some(stored.filename),
+            destination: None,
+            cards: Vec::new(),
+        })
+    }
+}
+
+pub struct PdfFormsTool {
+    sources: SourceResolver,
+    artifacts: Arc<ArtifactStore>,
+    store: Store,
+    policy: Arc<Policy>,
+}
+
+impl PdfFormsTool {
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        policy: Arc<Policy>,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        Ok(Self {
+            sources: SourceResolver::new(artifacts.clone(), inbox)?,
+            artifacts,
+            store,
+            policy,
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for PdfFormsTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "pdf_forms".into(),
+            description:
+                "Inspect or fill AcroForm fields in a PDF. action=\"inspect\" lists fields (name, \
+                 /FT, /V, /Opt). action=\"fill\" updates /Tx and /Btn fields and sets \
+                 /NeedAppearances true, saving a new artifact."
+                    .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "artifact": {"type": "string", "description": "Artifact hash of the PDF (preferred)"},
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
+                    "action": {"type": "string", "enum": ["inspect", "fill"]},
+                    "values": {
+                        "type": "object",
+                        "description": "Map of field name to string or boolean value (required for action=\"fill\")",
+                        "additionalProperties": {
+                            "type": ["string", "boolean"]
+                        }
+                    }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+            external_effect: false,
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        reject_unknown_keys(&args, &["artifact", "path", "action", "values"])?;
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("action is required"))?;
+        let source = self.sources.resolve(&args, &context.user_id)?;
+
+        match action {
+            "inspect" => {
+                if args.get("values").is_some() {
+                    return Err(invalid("values is only allowed with action=\"fill\""));
+                }
+                let bytes = source.bytes;
+                let fields = tokio::task::spawn_blocking(move || inspect_forms(&bytes))
+                    .await
+                    .map_err(|e| SeraError::Internal(format!("PDF forms task failed: {e}")))??;
+                let mut lines = Vec::with_capacity(fields.len());
+                for f in &fields {
+                    lines.push(format!(
+                        "{} (type={}, value={})",
+                        f.name,
+                        f.field_type.as_deref().unwrap_or("unknown"),
+                        f.value.as_deref().unwrap_or("")
+                    ));
+                }
+                let content = if fields.is_empty() {
+                    "no AcroForm fields found".to_owned()
+                } else {
+                    format!("{} form field(s):\n{}", fields.len(), lines.join("\n"))
+                };
+                Ok(ToolOutput {
+                    content,
+                    data: Some(json!({ "fields": fields })),
+                    ..ToolOutput::default()
+                })
+            }
+            "fill" => {
+                let obj = args
+                    .get("values")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| invalid("values object is required for action=\"fill\""))?;
+                if obj.is_empty() {
+                    return Err(invalid("values must contain at least one field"));
+                }
+                let mut values = BTreeMap::new();
+                for (key, val) in obj {
+                    let parsed = match val {
+                        Value::String(s) => {
+                            if !self.policy.scan(s).allowed {
+                                return Err(SeraError::PolicyViolation);
+                            }
+                            FormValue::Text(s.clone())
+                        }
+                        Value::Bool(b) => FormValue::Bool(*b),
+                        _ => {
+                            return Err(invalid(format!(
+                                "form field '{key}' value must be a string or boolean"
+                            )));
+                        }
+                    };
+                    values.insert(key.clone(), parsed);
+                }
+
+                let source_hash = self.sources.record(&source)?;
+                let filename = derive_filename(&source.filename, "filled");
+                let bytes = source.bytes;
+                let (out_bytes, filled_count) =
+                    tokio::task::spawn_blocking(move || fill_forms(&bytes, &values))
+                        .await
+                        .map_err(|e| {
+                            SeraError::Internal(format!("PDF forms task failed: {e}"))
+                        })??;
+
+                let stored = self.artifacts.save(
+                    &out_bytes,
+                    &filename,
+                    artifact_meta(&filename, Some(source_hash.clone())),
+                )?;
+                self.store.record_audit(
+                    &context.actor,
+                    "pdf.forms_filled",
+                    Some("pdf_forms"),
+                    context.task_id.as_deref(),
+                    None,
+                    None,
+                    Some(self.policy.version()),
+                    Some(&json!({
+                        "artifact_hash": stored.hash,
+                        "source_artifact": source_hash,
+                        "filled_count": filled_count,
+                    })),
+                )?;
+
+                Ok(ToolOutput {
+                    content: format!(
+                        "filled {filled_count} form field(s)\nfilename: {}\nartifact: {}\n",
+                        stored.filename, stored.hash
+                    ),
+                    data: Some(json!({
+                        "artifact_hash": stored.hash,
+                        "source_artifact": source_hash,
+                        "filename": stored.filename,
+                        "filled_count": filled_count,
+                    })),
+                    artifact_path: Some(format!("artifacts/{}", stored.filename)),
+                    artifact_hash: Some(stored.hash),
+                    filename: Some(stored.filename),
+                    destination: None,
+                    cards: Vec::new(),
+                })
+            }
+            other => Err(invalid(format!("unsupported action: {other}"))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1927,5 +3278,199 @@ mod tests {
                 "{value}: {error}"
             );
         }
+    }
+
+    fn sample_form_pdf() -> Vec<u8> {
+        let mut document = sample_document(1);
+
+        let mut name_field = Dictionary::new();
+        name_field.set("FT", "Tx");
+        name_field.set("T", Object::string_literal("full_name"));
+        name_field.set("V", Object::string_literal(""));
+        let name_id = document.add_object(name_field);
+
+        let mut agree_field = Dictionary::new();
+        agree_field.set("FT", "Btn");
+        agree_field.set("T", Object::string_literal("agree"));
+        agree_field.set("V", Object::Name(b"Off".to_vec()));
+        let agree_id = document.add_object(agree_field);
+
+        let mut acro = Dictionary::new();
+        acro.set(
+            "Fields",
+            Object::Array(vec![
+                Object::Reference(name_id),
+                Object::Reference(agree_id),
+            ]),
+        );
+        let acro_id = document.add_object(acro);
+
+        let catalog_id = document
+            .trailer
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        document
+            .get_object_mut(catalog_id)
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .set("AcroForm", Object::Reference(acro_id));
+
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn split_creates_bounded_parts_and_records_conversation_artifacts() {
+        let directory = tempfile::tempdir().unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(directory.path().join("artifacts")).unwrap());
+        let store = Store::open_in_memory(384).unwrap();
+        let source = artifacts
+            .save(&sample_pdf(5), "five.pdf", artifact_meta("five.pdf", None))
+            .unwrap();
+
+        let tool = PdfSplitTool::new(artifacts.clone(), store.clone(), directory.path()).unwrap();
+        let context = ToolContext {
+            user_id: crate::store::ADMIN_USER_ID.to_owned(),
+            actor: "owner".into(),
+            bot: "maker".into(),
+            task_id: None,
+            turn_id: None,
+            conversation_id: Some("conv-split".into()),
+            allowed_tools: ["pdf_split".to_string()].into_iter().collect(),
+            require_approval: HashSet::new(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let output = runtime
+            .block_on(tool.execute(
+                json!({"artifact": source.hash, "every_n_pages": 2}),
+                &context,
+            ))
+            .unwrap();
+
+        let data = output.data.unwrap();
+        let parts = data["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0]["pages"], 2);
+        assert_eq!(parts[1]["pages"], 2);
+        assert_eq!(parts[2]["pages"], 1);
+
+        let conv_artifacts = store
+            .list_conversation_artifacts(crate::store::ADMIN_USER_ID, "conv-split")
+            .unwrap();
+        assert_eq!(conv_artifacts.len(), 3);
+    }
+
+    #[test]
+    fn stamp_adds_watermark_header_footer_and_rejects_policy_or_scripts() {
+        let pdf = sample_pdf(2);
+        let stamped = stamp(
+            &pdf,
+            &StampOptions {
+                text: "CONFIDENTIAL {page}/{total}".into(),
+                mode: StampMode::Footer,
+                pages: None,
+                opacity: Some(0.5),
+                font_size: Some(10.0),
+            },
+        )
+        .unwrap();
+        assert_eq!(inspect(&stamped).unwrap().page_count, 2);
+        let texts = page_texts(&stamped);
+        assert!(texts[0].contains("CONFIDENTIAL 1/2"), "{:?}", texts);
+        assert!(texts[1].contains("CONFIDENTIAL 2/2"), "{:?}", texts);
+
+        let wm = stamp(
+            &pdf,
+            &StampOptions {
+                text: "DRAFT".into(),
+                mode: StampMode::Watermark,
+                pages: Some(vec![1]),
+                opacity: None,
+                font_size: None,
+            },
+        )
+        .unwrap();
+        let wm_texts = page_texts(&wm);
+        assert!(wm_texts[0].contains("DRAFT"), "{:?}", wm_texts);
+        assert!(!wm_texts[1].contains("DRAFT"), "{:?}", wm_texts);
+
+        // Tool-level policy check
+        let directory = tempfile::tempdir().unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(directory.path().join("artifacts")).unwrap());
+        let store = Store::open_in_memory(384).unwrap();
+        let policy = Arc::new(Policy::from_text("SecretProject"));
+        let source = artifacts
+            .save(&pdf, "doc.pdf", artifact_meta("doc.pdf", None))
+            .unwrap();
+        let tool = PdfStampTool::new(artifacts, store, policy, directory.path()).unwrap();
+        let context = ToolContext {
+            user_id: crate::store::ADMIN_USER_ID.to_owned(),
+            actor: "owner".into(),
+            bot: "maker".into(),
+            task_id: None,
+            turn_id: None,
+            conversation_id: None,
+            allowed_tools: ["pdf_stamp".to_string()].into_iter().collect(),
+            require_approval: HashSet::new(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = runtime
+            .block_on(tool.execute(
+                json!({"artifact": source.hash, "text": "For SecretProject", "mode": "header"}),
+                &context,
+            ))
+            .unwrap_err();
+        assert!(matches!(err, SeraError::PolicyViolation), "{err:?}");
+    }
+
+    #[test]
+    fn forms_inspect_and_fill_round_trip() {
+        let pdf = sample_form_pdf();
+        let fields = inspect_forms(&pdf).unwrap();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].name, "full_name");
+        assert_eq!(fields[0].field_type.as_deref(), Some("Tx"));
+        assert_eq!(fields[1].name, "agree");
+        assert_eq!(fields[1].field_type.as_deref(), Some("Btn"));
+
+        let mut values = BTreeMap::new();
+        values.insert(
+            "full_name".to_owned(),
+            FormValue::Text("Ada Lovelace".into()),
+        );
+        values.insert("agree".to_owned(), FormValue::Bool(true));
+        let (filled, count) = fill_forms(&pdf, &values).unwrap();
+        assert_eq!(count, 2);
+
+        let after = inspect_forms(&filled).unwrap();
+        assert_eq!(after[0].value.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(after[1].value.as_deref(), Some("Yes"));
+
+        let doc = Document::load_mem(&filled).unwrap();
+        let acro = doc
+            .catalog()
+            .unwrap()
+            .get(b"AcroForm")
+            .and_then(|o| match o {
+                Object::Reference(id) => doc.get_dictionary(*id),
+                Object::Dictionary(d) => Ok(d),
+                _ => Err(lopdf::Error::Type),
+            })
+            .unwrap();
+        assert_eq!(
+            acro.get(b"NeedAppearances").unwrap(),
+            &Object::Boolean(true)
+        );
     }
 }

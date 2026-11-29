@@ -79,6 +79,8 @@ pub struct UiPrefs {
     pub favorite_models: Vec<String>,
     /// Models chosen lately, newest first (0.74.14).
     pub recent_models: Vec<String>,
+    /// Last-used Library layout: `list` or `grid` (0.74.40).
+    pub library_view_mode: String,
 }
 
 impl Default for UiPrefs {
@@ -91,15 +93,19 @@ impl Default for UiPrefs {
             handwritten_notes: true,
             favorite_models: Vec::new(),
             recent_models: Vec::new(),
+            library_view_mode: "list".into(),
         }
     }
 }
 
 impl UiPrefs {
-    /// Fold an unknown stored text size back to the default.
+    /// Fold an unknown stored text size or library view mode back to the default.
     pub fn sanitized(mut self) -> Self {
         if !matches!(self.text_size.as_str(), "small" | "normal" | "large") {
             self.text_size = "normal".into();
+        }
+        if !matches!(self.library_view_mode.as_str(), "list" | "grid") {
+            self.library_view_mode = "list".into();
         }
         crate::picker_search::sanitize_values(
             &mut self.favorite_models,
@@ -585,6 +591,7 @@ mod tests {
             handwritten_notes: true,
             favorite_models: vec!["anthropic|claude-sonnet".into()],
             recent_models: vec!["openai|gpt".into()],
+            library_view_mode: "grid".into(),
         };
         save_settings_to(
             &dir,
@@ -603,7 +610,7 @@ mod tests {
         assert_eq!(loaded.prefs, Some(prefs));
         fs::write(
             dir.join(SETTINGS_FILE),
-            r#"{"server":"","prefs":{"text_size":"huge"}}"#,
+            r#"{"server":"","prefs":{"text_size":"huge","library_view_mode":"masonry"}}"#,
         )
         .unwrap();
         assert_eq!(load_settings_from(&dir).prefs, Some(UiPrefs::default()));

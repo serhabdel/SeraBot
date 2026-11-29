@@ -81,6 +81,7 @@ pub mod openrouter;
 pub mod ops;
 pub mod orchestration;
 pub mod pdf_ops;
+pub mod pdf_reportlab;
 pub mod personal;
 pub mod personal_tasks;
 pub mod plans;

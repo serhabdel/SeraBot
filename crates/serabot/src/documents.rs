@@ -201,20 +201,29 @@ pub async fn ingest_file(
         (Err(error), _) => return Err(error),
     };
 
-    if let (Some(full), Some(bytes)) = (ocr_config, ocr_bytes.as_deref())
-        && extracted_chars(&pages) < full.ocr.min_text_chars
-    {
-        match crate::ocr::recognize_bytes_for_user(full, store, user_id, bytes, kind.mime()).await {
-            Ok(recognized) => {
-                pages = ocr_pages_to_page_texts(recognized)?;
-            }
-            Err(error) => {
-                // The built-in extractor produced little or nothing and OCR
-                // failed: report why rather than indexing an empty document.
-                if pages.is_empty() {
-                    return Err(error);
+    if let (Some(full), Some(bytes)) = (ocr_config, ocr_bytes.as_deref()) {
+        let empty_page_count = pages
+            .iter()
+            .filter(|page| page.text.trim().chars().count() < 20)
+            .count();
+        let needs_ocr = extracted_chars(&pages) < full.ocr.min_text_chars
+            || (empty_page_count > 0
+                && (empty_page_count * 10 >= pages.len().max(1) * 3 || pages.len() <= 5));
+        if needs_ocr {
+            match crate::ocr::recognize_bytes_for_user(full, store, user_id, bytes, kind.mime())
+                .await
+            {
+                Ok(recognized) => {
+                    pages = merge_ocr_pages(pages, recognized)?;
                 }
-                tracing::warn!(%error, "OCR fallback failed; indexing the extracted text");
+                Err(error) => {
+                    // The built-in extractor produced little or nothing and OCR
+                    // failed: report why rather than indexing an empty document.
+                    if pages.is_empty() {
+                        return Err(error);
+                    }
+                    tracing::warn!(%error, "OCR fallback failed; indexing the extracted text");
+                }
             }
         }
     }
@@ -492,13 +501,144 @@ fn extract_pdf_pages(bytes: Vec<u8>) -> Result<Vec<PageText>> {
     Ok(extract_pdf_pages_bounded(&bytes, usize::MAX, |_| false)?.0)
 }
 
-/// [`extract_pdf_pages`] with a page cap and an early stop; see
-/// [`extract_pdf_page_texts_bounded`]. The flag says whether pages were unread.
-fn extract_pdf_pages_bounded(
-    bytes: &[u8],
-    max_pages: usize,
-    mut enough: impl FnMut(&str) -> bool,
-) -> Result<(Vec<PageText>, bool)> {
+/// Result of [`extract_pdf_page_range`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PdfPageRangeResult {
+    pub total_pages: usize,
+    pub pages: Vec<(usize, String)>,
+    pub empty_pages: Vec<usize>,
+    pub repeated_lines: Vec<String>,
+    pub truncated: bool,
+}
+
+/// Decode a PDF string literal from UTF-16BE (`\xFE\xFF`), UTF-8, or WinAnsi.
+fn decode_pdf_string_bytes(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_be_bytes(pair))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_owned();
+    }
+    const WINANSI_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}',
+        '\u{017D}', '\u{FFFD}', '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
+    ];
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x00..=0x7F => b as char,
+            0x80..=0x9F => WINANSI_80_9F[(b - 0x80) as usize],
+            0xA0..=0xFF => char::from(b),
+        })
+        .collect()
+}
+
+/// Fallback PDF text extractor that walks `Tj`, `TJ`, `'`, and `"` content-stream
+/// operators directly when `lopdf::Document::extract_text` fails or returns empty.
+pub fn extract_pdf_page_literals(document: &lopdf::Document, page_id: lopdf::ObjectId) -> String {
+    let Ok(raw_content) = document.get_page_content(page_id) else {
+        return String::new();
+    };
+    let Ok(content) = lopdf::content::Content::decode(&raw_content) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for op in &content.operations {
+        match op.operator.as_str() {
+            "Tj" => {
+                if let Some(lopdf::Object::String(bytes, _)) = op.operands.first() {
+                    out.push_str(&decode_pdf_string_bytes(bytes));
+                }
+            }
+            "'" => {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                if let Some(lopdf::Object::String(bytes, _)) = op.operands.first() {
+                    out.push_str(&decode_pdf_string_bytes(bytes));
+                }
+            }
+            "\"" => {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                if let Some(lopdf::Object::String(bytes, _)) = op.operands.get(2) {
+                    out.push_str(&decode_pdf_string_bytes(bytes));
+                }
+            }
+            "TJ" => {
+                if let Some(lopdf::Object::Array(items)) = op.operands.first() {
+                    for item in items {
+                        match item {
+                            lopdf::Object::String(bytes, _) => {
+                                out.push_str(&decode_pdf_string_bytes(bytes));
+                            }
+                            lopdf::Object::Integer(n) if *n <= -120 => {
+                                if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                                    out.push(' ');
+                                }
+                            }
+                            lopdf::Object::Real(r)
+                                if *r <= -120.0
+                                    && !out.is_empty()
+                                    && !out.ends_with(char::is_whitespace) =>
+                            {
+                                out.push(' ');
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "T*" | "ET" => {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            "Td" | "TD" => {
+                let ty = match op.operands.get(1) {
+                    Some(lopdf::Object::Real(v)) => *v as f64,
+                    Some(lopdf::Object::Integer(v)) => *v as f64,
+                    _ => 0.0,
+                };
+                if ty.abs() > 1.0 && !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            _ => {}
+        }
+    }
+    clean_extracted_text(&out)
+}
+
+fn extract_single_pdf_page(
+    document: &lopdf::Document,
+    page_number: u32,
+    page_id: lopdf::ObjectId,
+) -> String {
+    let primary = catch_unwind(AssertUnwindSafe(|| document.extract_text(&[page_number])));
+    if let Ok(Ok(raw_text)) = primary {
+        let cleaned = clean_extracted_text(&raw_text);
+        if !cleaned.trim().is_empty() {
+            return cleaned;
+        }
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        extract_pdf_page_literals(document, page_id)
+    }))
+    .unwrap_or_default()
+}
+
+fn load_unencrypted_pdf(bytes: &[u8]) -> Result<(lopdf::Document, Vec<(u32, lopdf::ObjectId)>)> {
     let document = catch_unwind(AssertUnwindSafe(|| lopdf::Document::load_mem(bytes)))
         .map_err(|_| {
             SeraError::Validation(
@@ -516,35 +656,39 @@ fn extract_pdf_pages_bounded(
         ));
     }
 
-    let page_numbers: Vec<u32> = catch_unwind(AssertUnwindSafe(|| document.get_pages()))
-        .map_err(|_| SeraError::Validation("malformed PDF: page tree traversal aborted".into()))?
-        .keys()
-        .copied()
-        .collect();
-    if page_numbers.is_empty() {
+    let page_entries: Vec<(u32, lopdf::ObjectId)> =
+        catch_unwind(AssertUnwindSafe(|| document.get_pages()))
+            .map_err(|_| {
+                SeraError::Validation("malformed PDF: page tree traversal aborted".into())
+            })?
+            .into_iter()
+            .collect();
+    if page_entries.is_empty() {
         return Err(SeraError::Validation(
             "malformed PDF: no pages were found".into(),
         ));
     }
+    Ok((document, page_entries))
+}
 
-    let total = page_numbers.len();
+/// [`extract_pdf_pages`] with a page cap and an early stop; see
+/// [`extract_pdf_page_texts_bounded`]. The flag says whether pages were unread.
+fn extract_pdf_pages_bounded(
+    bytes: &[u8],
+    max_pages: usize,
+    mut enough: impl FnMut(&str) -> bool,
+) -> Result<(Vec<PageText>, bool)> {
+    let (document, page_entries) = load_unencrypted_pdf(bytes)?;
+
+    let total = page_entries.len();
     if max_pages > MAX_PDF_PAGES && total > MAX_PDF_PAGES {
         return Err(SeraError::Validation(format!(
             "PDF has {total} pages, exceeding the {MAX_PDF_PAGES}-page limit"
         )));
     }
     let mut pages = Vec::with_capacity(total.min(max_pages));
-    for page_number in page_numbers.into_iter().take(max_pages) {
-        let raw_text = catch_unwind(AssertUnwindSafe(|| document.extract_text(&[page_number])))
-            .map_err(|_| {
-                SeraError::Validation(format!(
-                    "malformed PDF: extracting page {page_number} aborted"
-                ))
-            })?
-            .map_err(|error| {
-                SeraError::Validation(format!("PDF page {page_number} could not be read: {error}"))
-            })?;
-        let text = clean_extracted_text(&raw_text);
+    for (page_number, page_id) in page_entries.into_iter().take(max_pages) {
+        let text = extract_single_pdf_page(&document, page_number, page_id);
         let stop = enough(&text);
         pages.push(PageText {
             page: page_number as usize,
@@ -563,6 +707,178 @@ fn extract_pdf_pages_bounded(
         ));
     }
     Ok((pages, more))
+}
+
+/// Extract a 1-based inclusive page range from a PDF with per-page fallback,
+/// empty-page tracking, optional repeated header/footer deduplication, and
+/// character-budget truncation.
+pub fn extract_pdf_page_range(
+    bytes: &[u8],
+    start_page: usize,
+    end_page: Option<usize>,
+    max_chars: usize,
+    deduplicate_headers: bool,
+) -> Result<PdfPageRangeResult> {
+    let (document, page_entries) = load_unencrypted_pdf(bytes)?;
+    let total_pages = page_entries.len();
+    let start = start_page.max(1);
+    let end = end_page.unwrap_or(total_pages).min(total_pages);
+
+    let mut pages: Vec<(usize, String)> = Vec::new();
+    let mut empty_pages: Vec<usize> = Vec::new();
+
+    if start <= end {
+        for (page_number, page_id) in page_entries {
+            let page_num = page_number as usize;
+            if page_num < start || page_num > end {
+                continue;
+            }
+            let text = extract_single_pdf_page(&document, page_number, page_id);
+            let non_ws = text.chars().filter(|c| !c.is_whitespace()).count();
+            if non_ws < 20 {
+                empty_pages.push(page_num);
+            }
+            pages.push((page_num, text));
+        }
+    }
+
+    let mut repeated_lines = Vec::new();
+    let non_empty_pages: Vec<&(usize, String)> = pages
+        .iter()
+        .filter(|(page_num, _)| !empty_pages.contains(page_num))
+        .collect();
+    if deduplicate_headers && non_empty_pages.len() >= 3 {
+        let non_empty_count = non_empty_pages.len();
+        let mut line_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut line_order: Vec<String> = Vec::new();
+        for (_, text) in &non_empty_pages {
+            let mut seen_on_page = std::collections::HashSet::new();
+            for raw_line in text.lines() {
+                let trimmed = raw_line.trim();
+                if trimmed.chars().count() <= 2 || !trimmed.chars().any(|c| c.is_alphabetic()) {
+                    continue;
+                }
+                if seen_on_page.insert(trimmed.to_owned()) {
+                    if !line_counts.contains_key(trimmed) {
+                        line_order.push(trimmed.to_owned());
+                    }
+                    *line_counts.entry(trimmed.to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut strip_set = std::collections::HashSet::new();
+        for line in line_order {
+            let count = line_counts[&line];
+            if count * 10 >= non_empty_count * 8 && line.chars().count() * count >= 180 {
+                strip_set.insert(line.clone());
+                repeated_lines.push(line);
+            }
+        }
+        if !strip_set.is_empty() {
+            for (_, text) in &mut pages {
+                let filtered: Vec<&str> = text
+                    .lines()
+                    .filter(|line| !strip_set.contains(line.trim()))
+                    .collect();
+                *text = filtered.join("\n");
+            }
+        }
+    }
+
+    let mut truncated = false;
+    let mut remaining = max_chars;
+    let mut capped_pages = Vec::with_capacity(pages.len());
+    for (page_num, text) in pages {
+        if remaining == 0 {
+            if !text.is_empty() {
+                truncated = true;
+            }
+            continue;
+        }
+        let char_count = text.chars().count();
+        if char_count <= remaining {
+            remaining -= char_count;
+            capped_pages.push((page_num, text));
+        } else {
+            let slice: String = text.chars().take(remaining).collect();
+            remaining = 0;
+            truncated = true;
+            capped_pages.push((page_num, slice));
+        }
+    }
+
+    Ok(PdfPageRangeResult {
+        total_pages,
+        pages: capped_pages,
+        empty_pages,
+        repeated_lines,
+        truncated,
+    })
+}
+
+fn collect_page_images(
+    document: &lopdf::Document,
+    page_id: lopdf::ObjectId,
+    max_images: usize,
+    max_image_bytes: usize,
+    seen: &mut std::collections::HashSet<lopdf::ObjectId>,
+    out: &mut Vec<(String, Vec<u8>)>,
+) {
+    let Ok(page_dict) = document.get_dictionary(page_id) else {
+        return;
+    };
+    let resources = match page_dict.get(b"Resources") {
+        Ok(lopdf::Object::Dictionary(dict)) => Some(dict),
+        Ok(lopdf::Object::Reference(id)) => document.get_dictionary(*id).ok(),
+        _ => None,
+    };
+    let Some(resources) = resources else {
+        return;
+    };
+    let xobjects = match resources.get(b"XObject") {
+        Ok(lopdf::Object::Dictionary(dict)) => Some(dict),
+        Ok(lopdf::Object::Reference(id)) => document.get_dictionary(*id).ok(),
+        _ => None,
+    };
+    let Some(xobjects) = xobjects else {
+        return;
+    };
+    for (_, value) in xobjects.iter() {
+        if out.len() >= max_images {
+            break;
+        }
+        let Ok(obj_id) = value.as_reference() else {
+            continue;
+        };
+        if !seen.insert(obj_id) {
+            continue;
+        }
+        let Ok(lopdf::Object::Stream(stream)) = document.get_object(obj_id) else {
+            continue;
+        };
+        let is_image = stream
+            .dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            == Some(b"Image".as_slice());
+        if !is_image {
+            continue;
+        }
+        let raw = &stream.content;
+        if raw.is_empty() || raw.len() > max_image_bytes {
+            continue;
+        }
+        let mime = if raw.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else if raw.starts_with(&[0x89, b'P', b'N', b'G']) {
+            "image/png"
+        } else {
+            continue;
+        };
+        out.push((mime.to_owned(), raw.clone()));
+    }
 }
 
 /// Extract bounded embedded JPEG/PNG page images from a PDF in pure Rust so
@@ -588,59 +904,58 @@ pub fn extract_pdf_images(
             if out.len() >= max_images {
                 break;
             }
-            let Ok(page_dict) = document.get_dictionary(page_id) else {
+            collect_page_images(
+                &document,
+                page_id,
+                max_images,
+                max_image_bytes,
+                &mut seen,
+                &mut out,
+            );
+        }
+        out
+    }))
+    .unwrap_or_default()
+}
+
+/// Extract bounded embedded JPEG/PNG images only for PDF pages whose extracted
+/// text has fewer than 20 characters, returning `(1_based_page, mime, bytes)`.
+pub fn extract_pdf_images_for_empty_pages(
+    bytes: &[u8],
+    max_images: usize,
+    max_image_bytes: usize,
+) -> Vec<(usize, String, Vec<u8>)> {
+    if max_images == 0 || max_image_bytes == 0 {
+        return Vec::new();
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(document) = lopdf::Document::load_mem(bytes) else {
+            return Vec::new();
+        };
+        if document.is_encrypted() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (page_number, page_id) in document.get_pages().into_iter().take(20) {
+            if out.len() >= max_images {
+                break;
+            }
+            let text = extract_single_pdf_page(&document, page_number, page_id);
+            if text.trim().chars().count() >= 20 {
                 continue;
-            };
-            let resources = match page_dict.get(b"Resources") {
-                Ok(lopdf::Object::Dictionary(dict)) => Some(dict),
-                Ok(lopdf::Object::Reference(id)) => document.get_dictionary(*id).ok(),
-                _ => None,
-            };
-            let Some(resources) = resources else {
-                continue;
-            };
-            let xobjects = match resources.get(b"XObject") {
-                Ok(lopdf::Object::Dictionary(dict)) => Some(dict),
-                Ok(lopdf::Object::Reference(id)) => document.get_dictionary(*id).ok(),
-                _ => None,
-            };
-            let Some(xobjects) = xobjects else {
-                continue;
-            };
-            for (_, value) in xobjects.iter() {
-                if out.len() >= max_images {
-                    break;
-                }
-                let Ok(obj_id) = value.as_reference() else {
-                    continue;
-                };
-                if !seen.insert(obj_id) {
-                    continue;
-                }
-                let Ok(lopdf::Object::Stream(stream)) = document.get_object(obj_id) else {
-                    continue;
-                };
-                let is_image = stream
-                    .dict
-                    .get(b"Subtype")
-                    .ok()
-                    .and_then(|o| o.as_name().ok())
-                    == Some(b"Image".as_slice());
-                if !is_image {
-                    continue;
-                }
-                let raw = &stream.content;
-                if raw.is_empty() || raw.len() > max_image_bytes {
-                    continue;
-                }
-                let mime = if raw.starts_with(&[0xFF, 0xD8, 0xFF]) {
-                    "image/jpeg"
-                } else if raw.starts_with(&[0x89, b'P', b'N', b'G']) {
-                    "image/png"
-                } else {
-                    continue;
-                };
-                out.push((mime.to_owned(), raw.clone()));
+            }
+            let mut page_images = Vec::new();
+            collect_page_images(
+                &document,
+                page_id,
+                max_images - out.len(),
+                max_image_bytes,
+                &mut seen,
+                &mut page_images,
+            );
+            for (mime, img_bytes) in page_images {
+                out.push((page_number as usize, mime, img_bytes));
             }
         }
         out
@@ -670,6 +985,35 @@ fn ocr_pages_to_page_texts(recognized: Vec<crate::ocr::OcrPage>) -> Result<Vec<P
         ));
     }
     Ok(ocr_pages)
+}
+
+fn merge_ocr_pages(
+    existing: Vec<PageText>,
+    recognized: Vec<crate::ocr::OcrPage>,
+) -> Result<Vec<PageText>> {
+    if existing.is_empty() {
+        return ocr_pages_to_page_texts(recognized);
+    }
+    let mut ocr_by_page: std::collections::HashMap<usize, String> = recognized
+        .into_iter()
+        .map(|page| (page.index + 1, clean_extracted_text(&page.markdown)))
+        .collect();
+    let mut merged = Vec::with_capacity(existing.len());
+    for mut page in existing {
+        if page.text.trim().chars().count() < 20
+            && let Some(ocr_text) = ocr_by_page.remove(&page.page)
+            && !ocr_text.trim().is_empty()
+        {
+            page.text = ocr_text;
+        }
+        merged.push(page);
+    }
+    if merged.iter().all(|page| page.text.trim().is_empty()) {
+        return Err(SeraError::Validation(
+            "OCR ran but found no text in the document".into(),
+        ));
+    }
+    Ok(merged)
 }
 
 fn cap_pages_text(pages: &mut Vec<PageText>, max_chars: usize) {
@@ -1569,5 +1913,190 @@ mod tests {
         assert_eq!(extracted.len(), 1);
         assert_eq!(extracted[0].0, "image/jpeg");
         assert_eq!(extracted[0].1, fake_jpeg);
+    }
+
+    fn build_raw_pdf_with_pages(page_specs: Vec<(Vec<u8>, Option<Vec<u8>>)>) -> Vec<u8> {
+        use lopdf::{Dictionary, Document, Object, Stream};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut kids = Vec::new();
+        let fake_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+
+        for (content_bytes, maybe_img) in page_specs {
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), content_bytes));
+            let mut page = Dictionary::new();
+            page.set("Type", Object::Name(b"Page".to_vec()));
+            page.set("Parent", pages_id);
+            page.set("Contents", content_id);
+
+            if let Some(img_bytes) = maybe_img {
+                let mut img_dict = Dictionary::new();
+                img_dict.set("Type", Object::Name(b"XObject".to_vec()));
+                img_dict.set("Subtype", Object::Name(b"Image".to_vec()));
+                img_dict.set("Width", 1);
+                img_dict.set("Height", 1);
+                img_dict.set("Filter", Object::Name(b"DCTDecode".to_vec()));
+                let img_id = doc.add_object(Stream::new(img_dict, img_bytes));
+                let mut xobjects = Dictionary::new();
+                xobjects.set("Im0", img_id);
+                let mut resources = Dictionary::new();
+                resources.set("XObject", xobjects);
+                let resources_id = doc.add_object(resources);
+                page.set("Resources", resources_id);
+            } else {
+                let _ = &fake_jpeg;
+            }
+            let page_id = doc.add_object(page);
+            kids.push(page_id.into());
+        }
+
+        let mut pages = Dictionary::new();
+        pages.set("Type", Object::Name(b"Pages".to_vec()));
+        pages.set("Kids", kids.clone());
+        pages.set("Count", kids.len() as i64);
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+        let mut catalog = Dictionary::new();
+        catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+        catalog.set("Pages", pages_id);
+        let catalog_id = doc.add_object(catalog);
+        doc.trailer.set("Root", catalog_id);
+
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn extract_pdf_page_literals_handles_operators_utf16be_and_winansi() {
+        let mut content = Vec::new();
+        content.extend_from_slice(b"BT /F1 12 Tf ");
+        // Tj with UTF-16BE BOM (\xFE\xFF) for "Hi"
+        content.extend_from_slice(b"(\xFE\xFF\x00H\x00i) Tj ");
+        // TJ with kerning space and WinAnsi euro (0x80)
+        content.extend_from_slice(b"[(there) -150 (\x8010)] TJ ");
+        // ' operator
+        content.extend_from_slice(b"(next\\007line) ' ");
+        // " operator
+        content.extend_from_slice(b"0 0 (quoted) \" ET");
+
+        let pdf = build_raw_pdf_with_pages(vec![(content, None)]);
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let page_id = *doc.get_pages().values().next().unwrap();
+        let extracted = extract_pdf_page_literals(&doc, page_id);
+        assert!(extracted.contains("Hi"), "{extracted}");
+        assert!(extracted.contains("there \u{20AC}10"), "{extracted}");
+        assert!(extracted.contains("nextline"), "{extracted}");
+        assert!(extracted.contains("quoted"), "{extracted}");
+        assert!(!extracted.contains('\x07'));
+    }
+
+    #[test]
+    fn extract_pdf_pages_bounded_falls_back_per_page_and_allows_empty_pages() {
+        // Page 1 has no /Font resource so lopdf::extract_text fails/returns empty,
+        // but content stream has literal text; Page 2 is completely empty.
+        let p1 = b"BT (Fallback page one has enough text to read) Tj ET".to_vec();
+        let p2 = Vec::new();
+        let pdf = build_raw_pdf_with_pages(vec![(p1, None), (p2, None)]);
+
+        let (pages, more) =
+            extract_pdf_pages_bounded(&pdf, 10, |_| false).expect("partial text ok");
+        assert!(!more);
+        assert_eq!(pages.len(), 2);
+        assert!(pages[0].text.contains("Fallback page one"));
+        assert!(pages[1].text.is_empty());
+    }
+
+    #[test]
+    fn extract_pdf_page_range_and_deduplicate_headers() {
+        let header = "ACME Corporation Confidential Internal Engineering Report";
+        let p1 = format!("{header}\n1234\nAlpha body content with plenty of unique details.");
+        let p2 = format!("{header}\n5678\nBeta body content with different details here.");
+        let p3 = format!("{header}\n9012\nGamma body content with final summary details.");
+        let p4 = format!("{header}\n3456\nDelta body content on the fourth page of the doc.");
+        let p5 = ""; // empty page
+
+        let pdf = build_raw_pdf_with_pages(vec![
+            (format!("BT ({p1}) Tj ET").into_bytes(), None),
+            (format!("BT ({p2}) Tj ET").into_bytes(), None),
+            (format!("BT ({p3}) Tj ET").into_bytes(), None),
+            (format!("BT ({p4}) Tj ET").into_bytes(), None),
+            (p5.as_bytes().to_vec(), None),
+        ]);
+
+        let result = extract_pdf_page_range(&pdf, 1, Some(5), 10_000, true).expect("range");
+        assert_eq!(result.total_pages, 5);
+        assert_eq!(result.pages.len(), 5);
+        assert_eq!(result.empty_pages, vec![5]);
+        assert_eq!(result.repeated_lines, vec![header.to_string()]);
+        assert!(!result.truncated);
+        assert!(!result.pages[0].1.contains(header));
+        assert!(result.pages[0].1.contains("Alpha body content"));
+        assert!(result.pages[0].1.contains("1234"));
+
+        // Test max_chars truncation and subrange
+        let sub = extract_pdf_page_range(&pdf, 2, Some(3), 25, false).expect("subrange");
+        assert_eq!(sub.pages.len(), 1);
+        assert_eq!(sub.pages[0].0, 2);
+        assert!(sub.truncated);
+    }
+
+    #[test]
+    fn merge_ocr_pages_preserves_digital_and_fills_scanned() {
+        let existing = vec![
+            PageText {
+                page: 1,
+                text: "Cover page with plenty of digital text already extracted.".into(),
+            },
+            PageText {
+                page: 2,
+                text: "   ".into(),
+            },
+            PageText {
+                page: 3,
+                text: "tiny".into(),
+            },
+        ];
+        let ocr = vec![
+            crate::ocr::OcrPage {
+                index: 0,
+                markdown: "OCR cover text that should not overwrite digital".into(),
+            },
+            crate::ocr::OcrPage {
+                index: 1,
+                markdown: "OCR scanned page two content".into(),
+            },
+            crate::ocr::OcrPage {
+                index: 2,
+                markdown: "OCR scanned page three content".into(),
+            },
+        ];
+        let merged = merge_ocr_pages(existing, ocr).expect("merged");
+        assert_eq!(merged.len(), 3);
+        assert_eq!(
+            merged[0].text,
+            "Cover page with plenty of digital text already extracted."
+        );
+        assert_eq!(merged[1].text, "OCR scanned page two content");
+        assert_eq!(merged[2].text, "OCR scanned page three content");
+    }
+
+    #[test]
+    fn extract_pdf_images_for_empty_pages_skips_digital_pages() {
+        let fake_jpeg_1 = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+        let fake_jpeg_2 = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x11, b'J', b'F', b'I', b'F'];
+        let digital = b"BT (This page has plenty of digital text so skip its image) Tj ET".to_vec();
+        let scanned = Vec::new();
+        let pdf = build_raw_pdf_with_pages(vec![
+            (digital, Some(fake_jpeg_1)),
+            (scanned, Some(fake_jpeg_2.clone())),
+        ]);
+
+        let images = extract_pdf_images_for_empty_pages(&pdf, 4, 1024 * 1024);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].0, 2);
+        assert_eq!(images[0].1, "image/jpeg");
+        assert_eq!(images[0].2, fake_jpeg_2);
     }
 }

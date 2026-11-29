@@ -916,6 +916,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/audit", get(audit))
         .route("/v1/artifacts/{hash}", get(artifact))
         .route("/v1/artifacts/{hash}/preview", get(artifact_preview))
+        .route(
+            "/v1/artifacts/{hash}/preview-pdf",
+            get(artifact_preview_pdf),
+        )
         .route("/v1/artifacts/{hash}/approve", post(approve_artifact))
         .route("/v1/jobs", get(list_jobs))
         .route("/v1/routines", get(list_routines))

@@ -754,6 +754,8 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         &mut registry,
         artifacts.clone(),
         store.clone(),
+        policy.clone(),
+        (*config).clone(),
         config.path(&config.documents.watch_dir),
     )?;
     #[cfg(feature = "pptx")]

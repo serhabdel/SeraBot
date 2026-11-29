@@ -11,7 +11,9 @@
 use crate::ui::Icon;
 use base64::Engine;
 use dioxus::prelude::*;
-use serabot_desktop::preview::{DocBlockVisual, PreviewKind, PreviewVisual, SlideShapeKind};
+use serabot_desktop::preview::{
+    DocBlockVisual, PreviewKind, PreviewVisual, SheetVisual, SlideShapeKind, SlideVisual,
+};
 use serabot_desktop::session::{Session, humanize_label};
 use serde::Deserialize;
 
@@ -72,6 +74,7 @@ if (!window.__serabotPasteBridge) {
   document.addEventListener('drop', async (event) => {
     dragDepth = 0;
     setDropActive(false);
+    if (!event.isTrusted) return;
     const files = Array.from((event.dataTransfer && event.dataTransfer.files) || []);
     if (files.length === 0) return;
     const input = document.getElementById('composer-input');
@@ -685,12 +688,452 @@ fn MediaCardRow(
     }
 }
 
-/// Right Sidebar Visual Preview Dock: renders images, multi-page PDFs (vector SVG
-/// or formatted page sheets), PowerPoint slides, Excel multi-sheet grids, Word
-/// rich blocks, and Markdown in a dedicated studio canvas.
+/// Renders real PDF bytes inside WebView2's Chromium PDF viewer via a scoped
+/// `blob:` URL, revoking old object URLs on hash changes and unmount.
+#[component]
+pub fn NativePdfViewer(hash: String, pdf_bytes: Vec<u8>, title: String) -> Element {
+    let mut blob_url = use_signal(|| Option::<(String, String)>::None);
+    let hash_for_effect = hash.clone();
+    let b64_bytes = std::sync::Arc::new(pdf_bytes);
+    use_effect(move || {
+        let target_hash = hash_for_effect.clone();
+        if blob_url
+            .peek()
+            .as_ref()
+            .is_some_and(|(h, _)| h == &target_hash)
+        {
+            return;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(b64_bytes.as_slice());
+        spawn(async move {
+            let mut eval = dioxus::document::eval(
+                r#"
+                const b64 = await dioxus.recv();
+                const raw = atob(b64);
+                const arr = new Uint8Array(raw.length);
+                for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+                const url = URL.createObjectURL(new Blob([arr], { type: 'application/pdf' }));
+                dioxus.send(url);
+                "#,
+            );
+            if eval.send(b64).is_err() {
+                return;
+            }
+            if let Ok(url) = eval.recv::<String>().await
+                && let Some((_, old_url)) = blob_url.write().replace((target_hash, url))
+            {
+                let _ = dioxus::document::eval(&format!(
+                    "try {{ URL.revokeObjectURL({}); }} catch (_) {{}}",
+                    serde_json::to_string(&old_url).unwrap_or_default()
+                ));
+            }
+        });
+    });
+
+    use_drop(move || {
+        if let Some((_, old_url)) = blob_url.peek().as_ref() {
+            let _ = dioxus::document::eval(&format!(
+                "try {{ URL.revokeObjectURL({}); }} catch (_) {{}}",
+                serde_json::to_string(old_url).unwrap_or_default()
+            ));
+        }
+    });
+
+    match blob_url() {
+        Some((_, url)) => rsx! {
+            iframe {
+                class: "native-pdf-frame",
+                src: "{url}#view=FitH",
+                title: "{title}",
+            }
+        },
+        None => rsx! {
+            div { class: "preview-dock-empty", role: "status",
+                span { class: "spinner", "aria-hidden": "true" }
+                span { "Opening PDF viewer\u{2026}" }
+            }
+        },
+    }
+}
+
+/// Shared formatted Word document view (headings, paragraphs, lists, tables, images).
+#[component]
+pub fn RichDocxView(blocks: Vec<DocBlockVisual>, truncated: bool) -> Element {
+    rsx! {
+        div { class: "preview-doc-sheet",
+            for (bi, block) in blocks.iter().enumerate() {
+                match block {
+                    DocBlockVisual::Heading { level, text } => match level {
+                        1 => rsx! { h1 { key: "b-{bi}", class: "preview-doc-h1", "{text}" } },
+                        2 => rsx! { h2 { key: "b-{bi}", class: "preview-doc-h2", "{text}" } },
+                        _ => rsx! { h3 { key: "b-{bi}", class: "preview-doc-h3", "{text}" } },
+                    },
+                    DocBlockVisual::Paragraph { text } => rsx! {
+                        p { key: "b-{bi}", class: "preview-doc-p", "{text}" }
+                    },
+                    DocBlockVisual::ListItem { text, ordered } => rsx! {
+                        div { key: "b-{bi}", class: "preview-doc-li",
+                            span { class: "preview-doc-bullet",
+                                if *ordered { "\u{2022}" } else { "\u{2022}" }
+                            }
+                            span { "{text}" }
+                        }
+                    },
+                    DocBlockVisual::Table { rows } => rsx! {
+                        table { key: "b-{bi}", class: "preview-doc-table",
+                            for (ri, row) in rows.iter().enumerate() {
+                                tr { key: "dr-{ri}",
+                                    for (ci, cell) in row.iter().enumerate() {
+                                        if ri == 0 {
+                                            th { key: "dc-{ci}", "{cell}" }
+                                        } else {
+                                            td { key: "dc-{ci}", "{cell}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    DocBlockVisual::Image { data_url, alt } => rsx! {
+                        img {
+                            key: "b-{bi}",
+                            class: "preview-doc-img",
+                            src: "{data_url}",
+                            alt: alt.as_deref().unwrap_or(""),
+                        }
+                    },
+                }
+            }
+            if truncated {
+                p { class: "preview-truncated-note",
+                    "Preview truncated. Click Open for the full document."
+                }
+            }
+        }
+    }
+}
+
+/// Shared interactive Excel workbook grid with sticky A/B/C headers and sheet tabs.
+#[component]
+pub fn RichXlsxView(
+    sheets: Vec<SheetVisual>,
+    active_page: usize,
+    on_select_sheet: EventHandler<usize>,
+) -> Element {
+    let cur = active_page.min(sheets.len().saturating_sub(1));
+    let active_sheet = sheets.get(cur);
+    let col_count = active_sheet
+        .map(|s| s.rows.iter().map(Vec::len).max().unwrap_or(0))
+        .unwrap_or(0);
+    rsx! {
+        if !sheets.is_empty() {
+            div { class: "preview-dock-toolbar",
+                div { class: "preview-pill-strip", role: "tablist", "aria-label": "Sheets",
+                    for (idx, sh) in sheets.iter().enumerate() {
+                        button {
+                            key: "sheet-tab-{idx}",
+                            class: if idx == cur { "preview-pill active" } else { "preview-pill" },
+                            r#type: "button",
+                            onclick: move |_| on_select_sheet.call(idx),
+                            "{sh.name}"
+                        }
+                    }
+                }
+                if let Some(sh) = active_sheet.filter(|s| !s.range.is_empty()) {
+                    span { class: "preview-toolbar-info", "{sh.range}" }
+                }
+            }
+        }
+        div { class: "preview-dock-stage preview-xlsx-stage",
+            if let Some(sh) = active_sheet {
+                div { class: "xlsx-grid-wrap",
+                    table { class: "xlsx-grid",
+                        thead {
+                            tr {
+                                th { class: "xlsx-corner", "" }
+                                for ci in 0..col_count {
+                                    th { key: "col-{ci}", class: "xlsx-col-head",
+                                        "{excel_col_label(ci)}"
+                                    }
+                                }
+                            }
+                        }
+                        tbody {
+                            for (ri, row) in sh.rows.iter().enumerate() {
+                                tr {
+                                    key: "row-{ri}",
+                                    class: if ri == 0 { "xlsx-header-row" } else { "" },
+                                    th { class: "xlsx-row-head", "{ri + 1}" }
+                                    for ci in 0..col_count {
+                                        {
+                                            let val = row.get(ci).map(String::as_str).unwrap_or("");
+                                            let num_cls = if ri > 0 && is_numeric_cell(val) {
+                                                "xlsx-cell xlsx-num"
+                                            } else {
+                                                "xlsx-cell"
+                                            };
+                                            rsx! {
+                                                td { key: "c-{ci}", class: "{num_cls}", "{val}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if sh.truncated {
+                    p { class: "preview-truncated-note",
+                        "Showing first rows/columns. Click Open for the full workbook."
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Shared visual PowerPoint slide stage with slide navigation and zoom.
+#[component]
+pub fn RichPptxView(
+    slide_count: usize,
+    slides: Vec<SlideVisual>,
+    active_page: usize,
+    zoom: u32,
+    on_select_slide: EventHandler<usize>,
+    on_zoom: EventHandler<u32>,
+) -> Element {
+    let total = slides.len().max(1);
+    let cur = active_page.min(total - 1);
+    let total_slides = slide_count.max(total);
+    let active_slide = slides.get(cur);
+    rsx! {
+        div { class: "preview-dock-toolbar",
+            div { class: "preview-nav-controls",
+                button {
+                    class: "btn small ghost",
+                    r#type: "button",
+                    disabled: cur == 0,
+                    onclick: move |_| on_select_slide.call(cur.saturating_sub(1)),
+                    Icon { name: "chevron-left", size: 14 }
+                }
+                span { class: "preview-page-counter",
+                    "Slide {cur + 1} / {total_slides}"
+                }
+                button {
+                    class: "btn small ghost",
+                    r#type: "button",
+                    disabled: cur + 1 >= total,
+                    onclick: move |_| on_select_slide.call((cur + 1).min(total - 1)),
+                    Icon { name: "chevron-right", size: 14 }
+                }
+            }
+            div { class: "preview-zoom-controls",
+                button {
+                    class: "btn small ghost",
+                    r#type: "button",
+                    onclick: move |_| on_zoom.call(zoom.saturating_sub(15).max(40)),
+                    "\u{2212}"
+                }
+                button {
+                    class: "btn small ghost",
+                    r#type: "button",
+                    onclick: move |_| on_zoom.call(100),
+                    "{zoom}%"
+                }
+                button {
+                    class: "btn small ghost",
+                    r#type: "button",
+                    onclick: move |_| on_zoom.call((zoom + 15).min(200)),
+                    "+"
+                }
+            }
+        }
+        if total > 1 {
+            div { class: "preview-pill-strip", role: "tablist", "aria-label": "Slides",
+                for (idx, s) in slides.iter().enumerate() {
+                    button {
+                        key: "slide-tab-{idx}",
+                        class: if idx == cur { "preview-pill active" } else { "preview-pill" },
+                        r#type: "button",
+                        onclick: move |_| on_select_slide.call(idx),
+                        "Slide {s.slide}"
+                    }
+                }
+            }
+        }
+        div { class: "preview-dock-stage",
+            if let Some(s) = active_slide {
+                {
+                    let bg = s.background_hex.as_deref().unwrap_or("#ffffff");
+                    let ratio = format!("{:.3} / {:.3}", s.width_pt, s.height_pt);
+                    rsx! {
+                        div {
+                            class: "preview-slide-stage",
+                            style: "aspect-ratio: {ratio}; width: {zoom}%; background: {bg};",
+                            if !s.shapes.is_empty() {
+                                for (si, sh) in s.shapes.iter().enumerate() {
+                                    {
+                                        let left = (sh.x_pt / s.width_pt) * 100.0;
+                                        let top = (sh.y_pt / s.height_pt) * 100.0;
+                                        let width = (sh.w_pt / s.width_pt) * 100.0;
+                                        let height = (sh.h_pt / s.height_pt) * 100.0;
+                                        let pos = format!(
+                                            "left: {left:.2}%; top: {top:.2}%; width: {width:.2}%; height: {height:.2}%;"
+                                        );
+                                        match sh.kind {
+                                            SlideShapeKind::Rect => {
+                                                let fill = sh.fill_hex.as_deref().unwrap_or("transparent");
+                                                let stroke = sh.stroke_hex.as_deref().unwrap_or("transparent");
+                                                rsx! {
+                                                    div {
+                                                        key: "sh-{si}",
+                                                        class: "preview-slide-shape preview-slide-rect",
+                                                        style: "{pos} background: {fill}; border-color: {stroke};",
+                                                    }
+                                                }
+                                            }
+                                            SlideShapeKind::Text => {
+                                                let color = sh.color_hex.as_deref().unwrap_or("#111827");
+                                                let weight = if sh.bold { "700" } else { "400" };
+                                                let align = sh.align.as_deref().unwrap_or("left");
+                                                let fsize = sh.font_size.unwrap_or(14.0);
+                                                let bg_fill = sh.fill_hex.as_deref().unwrap_or("transparent");
+                                                let txt = sh.text.as_deref().unwrap_or("");
+                                                rsx! {
+                                                    div {
+                                                        key: "sh-{si}",
+                                                        class: "preview-slide-shape preview-slide-text",
+                                                        style: "{pos} color: {color}; font-weight: {weight}; text-align: {align}; font-size: clamp(9px, {fsize * 0.72:.1}px, 28px); background: {bg_fill};",
+                                                        "{txt}"
+                                                    }
+                                                }
+                                            }
+                                            SlideShapeKind::Table => rsx! {
+                                                div {
+                                                    key: "sh-{si}",
+                                                    class: "preview-slide-shape preview-slide-table-wrap",
+                                                    style: "{pos}",
+                                                    table { class: "preview-slide-table",
+                                                        for (ri, row) in sh.rows.iter().enumerate() {
+                                                            tr { key: "tr-{ri}",
+                                                                for (ci, cell) in row.iter().enumerate() {
+                                                                    if ri == 0 {
+                                                                        th { key: "th-{ci}", "{cell}" }
+                                                                    } else {
+                                                                        td { key: "td-{ci}", "{cell}" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            SlideShapeKind::Image => rsx! {
+                                                if let Some(url) = &sh.image_data_url {
+                                                    img {
+                                                        key: "sh-{si}",
+                                                        class: "preview-slide-shape preview-slide-img",
+                                                        style: "{pos}",
+                                                        src: "{url}",
+                                                        alt: "",
+                                                    }
+                                                }
+                                            },
+                                        }
+                                    }
+                                }
+                            } else {
+                                div { class: "preview-pdf-text-page",
+                                    if let Some(stitle) = &s.title {
+                                        h3 { class: "preview-doc-h2", "{stitle}" }
+                                    }
+                                    for (pi, para) in s.text.split("\n\n").filter(|p| !p.trim().is_empty()).enumerate() {
+                                        p { key: "sp-{pi}", class: "preview-doc-p", "{para.trim()}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum DockPdfState {
+    Idle,
+    Loading(String),
+    Ready(String, Option<Vec<u8>>),
+}
+
+/// Right Sidebar Visual Preview Dock: renders images, multi-page PDFs (native
+/// Chromium PDF viewer with vector SVG fallback), PowerPoint slides, Excel
+/// multi-sheet grids, Word rich blocks, and Markdown in a dedicated studio canvas.
 #[component]
 pub fn PreviewDock(session: Signal<Session>) -> Element {
     let mut all_pdf_pages = use_signal(|| false);
+    let mut pdf_state = use_signal(|| DockPdfState::Idle);
+
+    use_effect(move || {
+        let (hash_opt, text_mode, is_pdf_visual, creds) = {
+            let s = session.read();
+            let h = s.state.preview_dock_hash.clone();
+            let is_pdf = h
+                .as_ref()
+                .and_then(|hash| s.state.doc_previews.get(hash))
+                .and_then(|opt| opt.as_ref())
+                .is_some_and(|p| matches!(p.visual, PreviewVisual::Pdf { .. }));
+            (
+                h,
+                s.state.preview_dock_text_mode,
+                is_pdf,
+                s.credentials.clone(),
+            )
+        };
+        let Some(hash) = hash_opt else {
+            return;
+        };
+        if text_mode || !is_pdf_visual {
+            return;
+        }
+        let already_handled = match &*pdf_state.peek() {
+            DockPdfState::Loading(h) | DockPdfState::Ready(h, _) => h == &hash,
+            DockPdfState::Idle => false,
+        };
+        if already_handled {
+            return;
+        }
+        let Some(creds) = creds else {
+            pdf_state.set(DockPdfState::Ready(hash, None));
+            return;
+        };
+        pdf_state.set(DockPdfState::Loading(hash.clone()));
+        spawn(async move {
+            let req_hash = hash.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let spawned = std::thread::Builder::new()
+                .name("serabot-dock-pdf".into())
+                .spawn(move || {
+                    let res = serabot_desktop::ApiClient::new(
+                        creds.endpoint.clone(),
+                        creds.token.clone(),
+                    )
+                    .and_then(|c| c.artifact_preview_pdf(&req_hash))
+                    .ok()
+                    .flatten();
+                    let _ = tx.send(res);
+                });
+            let bytes = if spawned.is_ok() {
+                rx.await.ok().flatten()
+            } else {
+                None
+            };
+            if session.peek().state.preview_dock_hash.as_deref() == Some(hash.as_str()) {
+                pdf_state.set(DockPdfState::Ready(hash, bytes));
+            }
+        });
+    });
 
     let (hash_opt, wide, active_page, zoom, text_mode, downloading, cached, pending, lib_entry) = {
         let s = session.read();
@@ -941,351 +1384,152 @@ pub fn PreviewDock(session: Signal<Session>) -> Element {
                             }
                         }
                         PreviewVisual::Pdf { page_count, pages } => {
-                            let total = pages.len().max(1);
-                            let cur = active_page.min(total - 1);
-                            let total_pages = (*page_count).max(total as u64);
-                            let show_all = all_pdf_pages();
-                            let visible_pages: Vec<_> = if show_all {
-                                pages.iter().collect()
-                            } else {
-                                pages.get(cur).into_iter().collect()
-                            };
-                            rsx! {
-                                div { class: "preview-dock-toolbar",
-                                    div { class: "preview-nav-controls",
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            disabled: show_all || cur == 0,
-                                            onclick: move |_| session.write().set_preview_dock_page(cur.saturating_sub(1)),
-                                            Icon { name: "chevron-left", size: 14 }
-                                        }
-                                        span { class: "preview-page-counter",
-                                            "Page {cur + 1} / {total_pages}"
-                                        }
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            disabled: show_all || cur + 1 >= total,
-                                            onclick: move |_| session.write().set_preview_dock_page((cur + 1).min(total - 1)),
-                                            Icon { name: "chevron-right", size: 14 }
-                                        }
-                                        if total > 1 {
-                                            button {
-                                                class: if show_all { "btn small primary" } else { "btn small ghost" },
-                                                r#type: "button",
-                                                onclick: move |_| all_pdf_pages.toggle(),
-                                                "All pages"
-                                            }
+                            let current_pdf = pdf_state();
+                            match current_pdf {
+                                DockPdfState::Ready(ref h, Some(ref bytes)) if h == &hash => rsx! {
+                                    div { class: "preview-dock-stage", style: "padding: 8px; align-items: stretch;",
+                                        NativePdfViewer {
+                                            hash: hash.clone(),
+                                            pdf_bytes: bytes.clone(),
+                                            title: title.clone(),
                                         }
                                     }
-                                    div { class: "preview-zoom-controls",
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            onclick: move |_| session.write().set_preview_dock_zoom(zoom.saturating_sub(15)),
-                                            "\u{2212}"
-                                        }
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            onclick: move |_| session.write().set_preview_dock_zoom(100),
-                                            "{zoom}%"
-                                        }
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            onclick: move |_| session.write().set_preview_dock_zoom(zoom.saturating_add(15)),
-                                            "+"
-                                        }
+                                },
+                                DockPdfState::Loading(ref h) if h == &hash => rsx! {
+                                    div { class: "preview-dock-empty", role: "status",
+                                        span { class: "spinner", "aria-hidden": "true" }
+                                        span { "Opening PDF viewer\u{2026}" }
                                     }
-                                }
-                                if total > 1 && !show_all {
-                                    div { class: "preview-pill-strip", role: "tablist", "aria-label": "Pages",
-                                        for (idx, p) in pages.iter().enumerate() {
-                                            button {
-                                                key: "pdf-p-{idx}",
-                                                class: if idx == cur { "preview-pill active" } else { "preview-pill" },
-                                                r#type: "button",
-                                                onclick: move |_| session.write().set_preview_dock_page(idx),
-                                                "{p.page}"
-                                            }
-                                        }
+                                },
+                                DockPdfState::Idle => rsx! {
+                                    div { class: "preview-dock-empty", role: "status",
+                                        span { class: "spinner", "aria-hidden": "true" }
+                                        span { "Opening PDF viewer\u{2026}" }
                                     }
-                                }
-                                div { class: "preview-dock-stage",
-                                    for p in visible_pages {
-                                        {
-                                            let has_vectors = !p.rects.is_empty() || !p.text_blocks.is_empty();
-                                            let bg = p.background_hex.as_deref().unwrap_or("#ffffff");
-                                            let ratio = format!("{:.3} / {:.3}", p.width_pt, p.height_pt);
-                                            rsx! {
-                                                div {
-                                                    key: "pdf-page-{p.page}",
-                                                    class: "preview-pdf-page",
-                                                    style: "aspect-ratio: {ratio}; width: {zoom}%; background: {bg};",
-                                                    if has_vectors {
-                                                        svg {
-                                                            class: "preview-pdf-svg",
-                                                            view_box: "0 0 {p.width_pt} {p.height_pt}",
-                                                            rect {
-                                                                x: "0",
-                                                                y: "0",
-                                                                width: "{p.width_pt}",
-                                                                height: "{p.height_pt}",
-                                                                fill: "{bg}",
-                                                            }
-                                                            for (ri, r) in p.rects.iter().enumerate() {
-                                                                rect {
-                                                                    key: "r-{ri}",
-                                                                    x: "{r.x_pt}",
-                                                                    y: "{r.y_pt}",
-                                                                    width: "{r.w_pt}",
-                                                                    height: "{r.h_pt}",
-                                                                    fill: r.fill_hex.as_deref().unwrap_or("none"),
-                                                                    stroke: r.stroke_hex.as_deref().unwrap_or("none"),
-                                                                }
-                                                            }
-                                                            for (ti, tb) in p.text_blocks.iter().enumerate() {
-                                                                text {
-                                                                    key: "tb-{ti}",
-                                                                    x: "{tb.x_pt}",
-                                                                    y: "{tb.y_pt}",
-                                                                    font_size: "{tb.font_size}",
-                                                                    fill: tb.color_hex.as_deref().unwrap_or("#111827"),
-                                                                    font_weight: if tb.bold { "700" } else { "400" },
-                                                                    "{tb.text}"
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        div { class: "preview-pdf-text-page",
-                                                            div { class: "preview-pdf-page-badge", "Page {p.page}" }
-                                                            for (pi, para) in p.text.split("\n\n").filter(|s| !s.trim().is_empty()).enumerate() {
-                                                                p { key: "para-{pi}", class: "preview-doc-p", "{para.trim()}" }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        PreviewVisual::Pptx { slide_count, slides } => {
-                            let total = slides.len().max(1);
-                            let cur = active_page.min(total - 1);
-                            let total_slides = (*slide_count).max(total);
-                            let active_slide = slides.get(cur);
-                            rsx! {
-                                div { class: "preview-dock-toolbar",
-                                    div { class: "preview-nav-controls",
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            disabled: cur == 0,
-                                            onclick: move |_| session.write().set_preview_dock_page(cur.saturating_sub(1)),
-                                            Icon { name: "chevron-left", size: 14 }
-                                        }
-                                        span { class: "preview-page-counter",
-                                            "Slide {cur + 1} / {total_slides}"
-                                        }
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            disabled: cur + 1 >= total,
-                                            onclick: move |_| session.write().set_preview_dock_page((cur + 1).min(total - 1)),
-                                            Icon { name: "chevron-right", size: 14 }
-                                        }
-                                    }
-                                    div { class: "preview-zoom-controls",
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            onclick: move |_| session.write().set_preview_dock_zoom(zoom.saturating_sub(15)),
-                                            "\u{2212}"
-                                        }
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            onclick: move |_| session.write().set_preview_dock_zoom(100),
-                                            "{zoom}%"
-                                        }
-                                        button {
-                                            class: "btn small ghost",
-                                            r#type: "button",
-                                            onclick: move |_| session.write().set_preview_dock_zoom(zoom.saturating_add(15)),
-                                            "+"
-                                        }
-                                    }
-                                }
-                                if total > 1 {
-                                    div { class: "preview-pill-strip", role: "tablist", "aria-label": "Slides",
-                                        for (idx, s) in slides.iter().enumerate() {
-                                            button {
-                                                key: "slide-tab-{idx}",
-                                                class: if idx == cur { "preview-pill active" } else { "preview-pill" },
-                                                r#type: "button",
-                                                onclick: move |_| session.write().set_preview_dock_page(idx),
-                                                "Slide {s.slide}"
-                                            }
-                                        }
-                                    }
-                                }
-                                div { class: "preview-dock-stage",
-                                    if let Some(s) = active_slide {
-                                        {
-                                            let bg = s.background_hex.as_deref().unwrap_or("#ffffff");
-                                            let ratio = format!("{:.3} / {:.3}", s.width_pt, s.height_pt);
-                                            rsx! {
-                                                div {
-                                                    class: "preview-slide-stage",
-                                                    style: "aspect-ratio: {ratio}; width: {zoom}%; background: {bg};",
-                                                    if !s.shapes.is_empty() {
-                                                        for (si, sh) in s.shapes.iter().enumerate() {
-                                                            {
-                                                                let left = (sh.x_pt / s.width_pt) * 100.0;
-                                                                let top = (sh.y_pt / s.height_pt) * 100.0;
-                                                                let width = (sh.w_pt / s.width_pt) * 100.0;
-                                                                let height = (sh.h_pt / s.height_pt) * 100.0;
-                                                                let pos = format!(
-                                                                    "left: {left:.2}%; top: {top:.2}%; width: {width:.2}%; height: {height:.2}%;"
-                                                                );
-                                                                match sh.kind {
-                                                                    SlideShapeKind::Rect => {
-                                                                        let fill = sh.fill_hex.as_deref().unwrap_or("transparent");
-                                                                        let stroke = sh.stroke_hex.as_deref().unwrap_or("transparent");
-                                                                        rsx! {
-                                                                            div {
-                                                                                key: "sh-{si}",
-                                                                                class: "preview-slide-shape preview-slide-rect",
-                                                                                style: "{pos} background: {fill}; border-color: {stroke};",
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                    SlideShapeKind::Text => {
-                                                                        let color = sh.color_hex.as_deref().unwrap_or("#111827");
-                                                                        let weight = if sh.bold { "700" } else { "400" };
-                                                                        let align = sh.align.as_deref().unwrap_or("left");
-                                                                        let fsize = sh.font_size.unwrap_or(14.0);
-                                                                        let bg_fill = sh.fill_hex.as_deref().unwrap_or("transparent");
-                                                                        let txt = sh.text.as_deref().unwrap_or("");
-                                                                        rsx! {
-                                                                            div {
-                                                                                key: "sh-{si}",
-                                                                                class: "preview-slide-shape preview-slide-text",
-                                                                                style: "{pos} color: {color}; font-weight: {weight}; text-align: {align}; font-size: clamp(9px, {fsize * 0.72:.1}px, 28px); background: {bg_fill};",
-                                                                                "{txt}"
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                    SlideShapeKind::Table => rsx! {
-                                                                        div {
-                                                                            key: "sh-{si}",
-                                                                            class: "preview-slide-shape preview-slide-table-wrap",
-                                                                            style: "{pos}",
-                                                                            table { class: "preview-slide-table",
-                                                                                for (ri, row) in sh.rows.iter().enumerate() {
-                                                                                    tr { key: "tr-{ri}",
-                                                                                        for (ci, cell) in row.iter().enumerate() {
-                                                                                            if ri == 0 {
-                                                                                                th { key: "th-{ci}", "{cell}" }
-                                                                                            } else {
-                                                                                                td { key: "td-{ci}", "{cell}" }
-                                                                                            }
-                                                                                        }
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    },
-                                                                    SlideShapeKind::Image => rsx! {
-                                                                        if let Some(url) = &sh.image_data_url {
-                                                                            img {
-                                                                                key: "sh-{si}",
-                                                                                class: "preview-slide-shape preview-slide-img",
-                                                                                style: "{pos}",
-                                                                                src: "{url}",
-                                                                                alt: "",
-                                                                            }
-                                                                        }
-                                                                    },
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        div { class: "preview-pdf-text-page",
-                                                            if let Some(stitle) = &s.title {
-                                                                h3 { class: "preview-doc-h2", "{stitle}" }
-                                                            }
-                                                            for (pi, para) in s.text.split("\n\n").filter(|p| !p.trim().is_empty()).enumerate() {
-                                                                p { key: "sp-{pi}", class: "preview-doc-p", "{para.trim()}" }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        PreviewVisual::Xlsx { sheets } => {
-                            let cur = active_page.min(sheets.len().saturating_sub(1));
-                            let active_sheet = sheets.get(cur);
-                            let col_count = active_sheet
-                                .map(|s| s.rows.iter().map(Vec::len).max().unwrap_or(0))
-                                .unwrap_or(0);
-                            rsx! {
-                                if !sheets.is_empty() {
-                                    div { class: "preview-dock-toolbar",
-                                        div { class: "preview-pill-strip", role: "tablist", "aria-label": "Sheets",
-                                            for (idx, sh) in sheets.iter().enumerate() {
+                                },
+                                _ => {
+                                    let total = pages.len().max(1);
+                                    let cur = active_page.min(total - 1);
+                                    let total_pages = (*page_count).max(total as u64);
+                                    let show_all = all_pdf_pages();
+                                    let visible_pages: Vec<_> = if show_all {
+                                        pages.iter().collect()
+                                    } else {
+                                        pages.get(cur).into_iter().collect()
+                                    };
+                                    rsx! {
+                                        div { class: "preview-dock-toolbar",
+                                            div { class: "preview-nav-controls",
                                                 button {
-                                                    key: "sheet-tab-{idx}",
-                                                    class: if idx == cur { "preview-pill active" } else { "preview-pill" },
+                                                    class: "btn small ghost",
                                                     r#type: "button",
-                                                    onclick: move |_| session.write().set_preview_dock_page(idx),
-                                                    "{sh.name}"
+                                                    disabled: show_all || cur == 0,
+                                                    onclick: move |_| session.write().set_preview_dock_page(cur.saturating_sub(1)),
+                                                    Icon { name: "chevron-left", size: 14 }
+                                                }
+                                                span { class: "preview-page-counter",
+                                                    "Page {cur + 1} / {total_pages}"
+                                                }
+                                                button {
+                                                    class: "btn small ghost",
+                                                    r#type: "button",
+                                                    disabled: show_all || cur + 1 >= total,
+                                                    onclick: move |_| session.write().set_preview_dock_page((cur + 1).min(total - 1)),
+                                                    Icon { name: "chevron-right", size: 14 }
+                                                }
+                                                if total > 1 {
+                                                    button {
+                                                        class: if show_all { "btn small primary" } else { "btn small ghost" },
+                                                        r#type: "button",
+                                                        onclick: move |_| all_pdf_pages.toggle(),
+                                                        "All pages"
+                                                    }
+                                                }
+                                            }
+                                            div { class: "preview-zoom-controls",
+                                                button {
+                                                    class: "btn small ghost",
+                                                    r#type: "button",
+                                                    onclick: move |_| session.write().set_preview_dock_zoom(zoom.saturating_sub(15)),
+                                                    "\u{2212}"
+                                                }
+                                                button {
+                                                    class: "btn small ghost",
+                                                    r#type: "button",
+                                                    onclick: move |_| session.write().set_preview_dock_zoom(100),
+                                                    "{zoom}%"
+                                                }
+                                                button {
+                                                    class: "btn small ghost",
+                                                    r#type: "button",
+                                                    onclick: move |_| session.write().set_preview_dock_zoom(zoom.saturating_add(15)),
+                                                    "+"
                                                 }
                                             }
                                         }
-                                        if let Some(sh) = active_sheet.filter(|s| !s.range.is_empty()) {
-                                            span { class: "preview-toolbar-info", "{sh.range}" }
-                                        }
-                                    }
-                                }
-                                div { class: "preview-dock-stage preview-xlsx-stage",
-                                    if let Some(sh) = active_sheet {
-                                        div { class: "xlsx-grid-wrap",
-                                            table { class: "xlsx-grid",
-                                                thead {
-                                                    tr {
-                                                        th { class: "xlsx-corner", "" }
-                                                        for ci in 0..col_count {
-                                                            th { key: "col-{ci}", class: "xlsx-col-head",
-                                                                "{excel_col_label(ci)}"
-                                                            }
-                                                        }
+                                        if total > 1 && !show_all {
+                                            div { class: "preview-pill-strip", role: "tablist", "aria-label": "Pages",
+                                                for (idx, p) in pages.iter().enumerate() {
+                                                    button {
+                                                        key: "pdf-p-{idx}",
+                                                        class: if idx == cur { "preview-pill active" } else { "preview-pill" },
+                                                        r#type: "button",
+                                                        onclick: move |_| session.write().set_preview_dock_page(idx),
+                                                        "{p.page}"
                                                     }
                                                 }
-                                                tbody {
-                                                    for (ri, row) in sh.rows.iter().enumerate() {
-                                                        tr {
-                                                            key: "row-{ri}",
-                                                            class: if ri == 0 { "xlsx-header-row" } else { "" },
-                                                            th { class: "xlsx-row-head", "{ri + 1}" }
-                                                            for ci in 0..col_count {
-                                                                {
-                                                                    let val = row.get(ci).map(String::as_str).unwrap_or("");
-                                                                    let num_cls = if ri > 0 && is_numeric_cell(val) {
-                                                                        "xlsx-cell xlsx-num"
-                                                                    } else {
-                                                                        "xlsx-cell"
-                                                                    };
-                                                                    rsx! {
-                                                                        td { key: "c-{ci}", class: "{num_cls}", "{val}" }
+                                            }
+                                        }
+                                        div { class: "preview-dock-stage",
+                                            for p in visible_pages {
+                                                {
+                                                    let has_vectors = !p.rects.is_empty() || !p.text_blocks.is_empty();
+                                                    let bg = p.background_hex.as_deref().unwrap_or("#ffffff");
+                                                    let ratio = format!("{:.3} / {:.3}", p.width_pt, p.height_pt);
+                                                    rsx! {
+                                                        div {
+                                                            key: "pdf-page-{p.page}",
+                                                            class: "preview-pdf-page",
+                                                            style: "aspect-ratio: {ratio}; width: {zoom}%; background: {bg};",
+                                                            if has_vectors {
+                                                                svg {
+                                                                    class: "preview-pdf-svg",
+                                                                    view_box: "0 0 {p.width_pt} {p.height_pt}",
+                                                                    rect {
+                                                                        x: "0",
+                                                                        y: "0",
+                                                                        width: "{p.width_pt}",
+                                                                        height: "{p.height_pt}",
+                                                                        fill: "{bg}",
+                                                                    }
+                                                                    for (ri, r) in p.rects.iter().enumerate() {
+                                                                        rect {
+                                                                            key: "r-{ri}",
+                                                                            x: "{r.x_pt}",
+                                                                            y: "{r.y_pt}",
+                                                                            width: "{r.w_pt}",
+                                                                            height: "{r.h_pt}",
+                                                                            fill: r.fill_hex.as_deref().unwrap_or("none"),
+                                                                            stroke: r.stroke_hex.as_deref().unwrap_or("none"),
+                                                                        }
+                                                                    }
+                                                                    for (ti, tb) in p.text_blocks.iter().enumerate() {
+                                                                        text {
+                                                                            key: "tb-{ti}",
+                                                                            x: "{tb.x_pt}",
+                                                                            y: "{tb.y_pt}",
+                                                                            font_size: "{tb.font_size}",
+                                                                            fill: tb.color_hex.as_deref().unwrap_or("#111827"),
+                                                                            font_weight: if tb.bold { "700" } else { "400" },
+                                                                            "{tb.text}"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                div { class: "preview-pdf-text-page",
+                                                                    div { class: "preview-pdf-page-badge", "Page {p.page}" }
+                                                                    for (pi, para) in p.text.split("\n\n").filter(|s| !s.trim().is_empty()).enumerate() {
+                                                                        p { key: "para-{pi}", class: "preview-doc-p", "{para.trim()}" }
                                                                     }
                                                                 }
                                                             }
@@ -1294,66 +1538,32 @@ pub fn PreviewDock(session: Signal<Session>) -> Element {
                                                 }
                                             }
                                         }
-                                        if sh.truncated {
-                                            p { class: "preview-truncated-note",
-                                                "Showing first rows/columns. Click Open for the full workbook."
-                                            }
-                                        }
                                     }
                                 }
                             }
                         }
+                        PreviewVisual::Pptx { slide_count, slides } => rsx! {
+                            RichPptxView {
+                                slide_count: *slide_count,
+                                slides: slides.clone(),
+                                active_page,
+                                zoom: zoom.into(),
+                                on_select_slide: move |idx| session.write().set_preview_dock_page(idx),
+                                on_zoom: move |z| session.write().set_preview_dock_zoom(z as u16),
+                            }
+                        },
+                        PreviewVisual::Xlsx { sheets } => rsx! {
+                            RichXlsxView {
+                                sheets: sheets.clone(),
+                                active_page,
+                                on_select_sheet: move |idx| session.write().set_preview_dock_page(idx),
+                            }
+                        },
                         PreviewVisual::Docx { blocks } => rsx! {
                             div { class: "preview-dock-stage",
-                                div { class: "preview-doc-sheet",
-                                    for (bi, block) in blocks.iter().enumerate() {
-                                        match block {
-                                            DocBlockVisual::Heading { level, text } => match level {
-                                                1 => rsx! { h1 { key: "b-{bi}", class: "preview-doc-h1", "{text}" } },
-                                                2 => rsx! { h2 { key: "b-{bi}", class: "preview-doc-h2", "{text}" } },
-                                                _ => rsx! { h3 { key: "b-{bi}", class: "preview-doc-h3", "{text}" } },
-                                            },
-                                            DocBlockVisual::Paragraph { text } => rsx! {
-                                                p { key: "b-{bi}", class: "preview-doc-p", "{text}" }
-                                            },
-                                            DocBlockVisual::ListItem { text, ordered } => rsx! {
-                                                div { key: "b-{bi}", class: "preview-doc-li",
-                                                    span { class: "preview-doc-bullet",
-                                                        if *ordered { "\u{2022}" } else { "\u{2022}" }
-                                                    }
-                                                    span { "{text}" }
-                                                }
-                                            },
-                                            DocBlockVisual::Table { rows } => rsx! {
-                                                table { key: "b-{bi}", class: "preview-doc-table",
-                                                    for (ri, row) in rows.iter().enumerate() {
-                                                        tr { key: "dr-{ri}",
-                                                            for (ci, cell) in row.iter().enumerate() {
-                                                                if ri == 0 {
-                                                                    th { key: "dc-{ci}", "{cell}" }
-                                                                } else {
-                                                                    td { key: "dc-{ci}", "{cell}" }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                            DocBlockVisual::Image { data_url, alt } => rsx! {
-                                                img {
-                                                    key: "b-{bi}",
-                                                    class: "preview-doc-img",
-                                                    src: "{data_url}",
-                                                    alt: alt.as_deref().unwrap_or(""),
-                                                }
-                                            },
-                                        }
-                                    }
-                                    if preview.truncated {
-                                        p { class: "preview-truncated-note",
-                                            "Preview truncated. Click Open for the full document."
-                                        }
-                                    }
+                                RichDocxView {
+                                    blocks: blocks.clone(),
+                                    truncated: preview.truncated,
                                 }
                             }
                         },
@@ -1481,6 +1691,9 @@ mod tests {
         assert!(PASTE_BRIDGE_JS.contains("if (!input || input.disabled) return;"));
         // Oversized files are still refused before their bytes are read.
         assert!(PASTE_BRIDGE_JS.contains("file.size > 25 * 1024 * 1024"));
+        // Synthetic Windows drop events from dioxus-desktop carry a dummy file.txt (7 B)
+        // and must be ignored by the JS bridge so Dioxus's native HasFileData path runs.
+        assert!(PASTE_BRIDGE_JS.contains("if (!event.isTrusted) return;"));
     }
 
     #[test]

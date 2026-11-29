@@ -866,3 +866,27 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 - [ ] Owner: live pass on Windows — live view chrome + reload, resize
       mid-stream, pin/branch in a chat, Send/Stop morph, Settings bar on Chat;
       set `[browser] live_adaptive = false` once to check the fixed cadence.
+
+## Release 0.74.40 — drag-and-drop fix, visual Library previews, PDF reading & ReportLab
+
+- [x] Fix Windows WebView2 drag-and-drop `file.txt (7 B)` bug in chat (`ui/chat.rs`,
+      `ui_files.rs`) and mail composer (`ui_mail.rs`, `ui_mail_compose.rs`) using
+      `HasFileData::files()` and `!event.isTrusted` guard.
+- [x] Persist Library Grid/List preference in `UiPrefs.library_view_mode` (`creds.rs`,
+      `ui_library.rs`).
+- [x] Add `GET /v1/artifacts/{hash}/preview-pdf` (`api/preview.rs`, `config.rs` `PdfConfig`)
+      with optional LibreOffice headless + built-in `wordcraft-pdf`/`deckcraft-pdf` fallback
+      and disk cache.
+- [x] Upgrade `LibraryItemDialog` and `PreviewDock` (`ui_files.rs`, `ui_library.rs`,
+      `system.css`) with `NativePdfViewer` (`blob:` URL in `<iframe>`), `RichDocxView`,
+      `RichPptxView`, `RichXlsxView`, Markdown, and CSV table previews.
+- [x] Harden server PDF reading (`documents.rs`, `attachments.rs`): per-page literal
+      fallback, `extract_pdf_page_range` + repeated-line deduplication, mixed-PDF OCR
+      merging, and `extract_pdf_images_for_empty_pages`.
+- [x] Add `pdf_read`, `pdf_split`, `pdf_stamp`, `pdf_forms` (`pdf_ops.rs`), hybrid
+      `pdf_build` with opt-in managed ReportLab venv (`pdf_reportlab.rs`,
+      `services/pdf_builder/`), and `skills/packs/office/pdf/SKILL.md` (`shipped.rs`).
+- [x] Version bump 0.74.40 (Cargo.toml), mobile 0.74.40+114, `docs/release-0.74.40.md`,
+      README, AGENTS.md.
+- [ ] Owner: test drag-and-drop on Windows, Library Grid/List persistence, Library
+      DOCX/PDF/PPTX/XLSX previews, and optionally enable `[pdf] reportlab_enabled = true`.
