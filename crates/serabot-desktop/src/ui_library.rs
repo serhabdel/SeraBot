@@ -1292,10 +1292,8 @@ async fn load_dialog_content(session: Signal<Session>, item: lib::LibraryItem) -
     if is_pdf(&item) || ext == "docx" {
         let h1 = item.id.clone();
         let h2 = item.id.clone();
-        let (pdf_res, prev_res) = tokio::join!(
-            run_library_job(session, move |c| c.artifact_preview_pdf(&h1)),
-            run_library_job(session, move |c| c.artifact_preview(&h2)),
-        );
+        let pdf_res = run_library_job(session, move |c| c.artifact_preview_pdf(&h1)).await;
+        let prev_res = run_library_job(session, move |c| c.artifact_preview(&h2)).await;
         let pdf_bytes = pdf_res.ok().flatten();
         let artifact_preview = prev_res.ok().flatten();
         if pdf_bytes.is_none() && artifact_preview.is_none() {
@@ -1313,10 +1311,8 @@ async fn load_dialog_content(session: Signal<Session>, item: lib::LibraryItem) -
     if matches!(ext.as_str(), "pptx" | "xlsx" | "xlsm") {
         let h1 = item.id.clone();
         let h2 = item.id.clone();
-        let (pdf_res, prev_res) = tokio::join!(
-            run_library_job(session, move |c| c.artifact_preview_pdf(&h1)),
-            run_library_job(session, move |c| c.artifact_preview(&h2)),
-        );
+        let pdf_res = run_library_job(session, move |c| c.artifact_preview_pdf(&h1)).await;
+        let prev_res = run_library_job(session, move |c| c.artifact_preview(&h2)).await;
         let pdf_bytes = pdf_res.ok().flatten();
         let artifact_preview = prev_res.ok().flatten();
         let has_native_visual = matches!(
