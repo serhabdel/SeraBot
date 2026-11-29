@@ -44,6 +44,18 @@ or the blocklist.
    `onedrive_upload` when those tools are allowlisted. Uploads require
    approval.
 
+## Reading an owner deck
+
+Call `pptx_read` directly with `{ "path": "<inbox path>" }` or
+`{ "artifact": "<hash>" }` (optional `start_slide`, `end_slide` up to 20 slides
+per call, `max_chars`, `include_notes`):
+
+1. Extracts full shape text, table cells, XML fallback text (charts/SmartArt),
+   and speaker notes without requiring `pptx_import` first.
+2. If a slide is picture/image-based (e.g. a Canva export with no text layer),
+   `pptx_read` notes the embedded images; call `document_index` on the inbox
+   path to run OCR across slides and index them for `rag_search`.
+
 ## Editing an owner deck
 
 A deck the owner supplied is not regenerated. Round-trip it:

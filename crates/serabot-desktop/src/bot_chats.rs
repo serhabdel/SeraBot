@@ -125,9 +125,20 @@ pub fn is_raw_chat_id(text: &str) -> bool {
     trimmed.len() >= 8 && trimmed.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Strip any server-rendered `[The user attached...` suffix before deriving a title.
+fn strip_attachment_block(text: &str) -> &str {
+    const MARKER: &str = "[the user attached";
+    let lower = text.to_ascii_lowercase();
+    match lower.find(MARKER) {
+        Some(byte_idx) => text[..byte_idx].trim_end(),
+        None => text,
+    }
+}
+
 /// Derive a clean short title from the first user message of a thread.
 pub fn derive_title_from_message(message: &str) -> Option<String> {
-    let first_line = message
+    let cleaned = strip_attachment_block(message);
+    let first_line = cleaned
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())?;
@@ -1027,5 +1038,18 @@ mod tests {
         assert_eq!(chat_count_label(4).as_deref(), Some("5 chats"));
         assert!(default_chats_open(true));
         assert!(!default_chats_open(false));
+    }
+
+    #[test]
+    fn derive_title_strips_attachment_block() {
+        assert_eq!(
+            derive_title_from_message("Review deck [The user attached the following files.]")
+                .as_deref(),
+            Some("Review deck")
+        );
+        assert_eq!(
+            derive_title_from_message("[The user attached the following files.]"),
+            None
+        );
     }
 }

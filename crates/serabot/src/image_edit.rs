@@ -962,7 +962,7 @@ impl Tool for PdfToImagesTool {
             "pdf_to_images",
             "Take the page pictures out of a scanned or photographed PDF (one image per page, \
              up to 30), as new image artifacts you can crop, adjust or send. A PDF made of \
-             text has no page pictures; read it with pdf_inspect instead.",
+             text has no page pictures; read it with pdf_read instead.",
             json!({
                 "format": {"type": "string", "enum": ["png", "jpg"], "description": "Default jpg"},
             }),
@@ -989,7 +989,7 @@ impl Tool for PdfToImagesTool {
         .await?;
         if pages.is_empty() {
             return Err(invalid(
-                "this PDF has no page pictures (it is probably text); read it with pdf_inspect",
+                "this PDF has no page pictures (it is probably text); read it with pdf_read",
             ));
         }
         let mut lines = Vec::new();

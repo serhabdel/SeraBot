@@ -1129,6 +1129,8 @@ pub struct Session {
     pub attachment_thumbs: std::collections::HashMap<String, String>,
     /// Preview of the upload in flight, kept until its reply lands.
     upload_thumb: Option<String>,
+    /// Monotonic counter for optimistic user bubble ids (`opt-1`, `opt-2`, ...).
+    next_opt_id: u64,
     /// The sent message is a regeneration of an earlier one.
     pub regenerating: bool,
     /// A stop was asked for while a request was in flight.
@@ -1362,6 +1364,7 @@ impl Session {
             attach_notice: None,
             attachment_thumbs: std::collections::HashMap::new(),
             upload_thumb: None,
+            next_opt_id: 0,
             regenerating: false,
             stop_queued: false,
             stop_rx: None,
@@ -3698,20 +3701,22 @@ impl Session {
         self.attach_notice = None;
         self.regenerating = false;
         let files = std::mem::take(&mut self.composer_files);
-        self.state.messages.push(Message {
-            id: format!("opt-{}", Instant::now().elapsed().as_nanos()),
-            role: Role::User,
-            content: text.clone(),
-            created_at: "Just now".into(),
-            name: None,
-            bot: None,
-            attachments: files.clone(),
-            limit_reached: false,
-            turn_id: None,
-        });
+        let opt_id = self.next_optimistic_id();
         if files.is_empty() {
             // A leading `@bot` sends the message to that bot (a delegate).
             let routed = self.route_for(&text);
+            let shown = routed.text.trim().to_owned();
+            self.state.messages.push(Message {
+                id: opt_id,
+                role: Role::User,
+                content: shown,
+                created_at: "Just now".into(),
+                name: None,
+                bot: None,
+                attachments: Vec::new(),
+                limit_reached: false,
+                turn_id: None,
+            });
             match routed.target {
                 Some(bot) => self.start_request(Operation::SubmitTo {
                     text: zeroize::Zeroizing::new(routed.text),
@@ -3720,6 +3725,22 @@ impl Session {
                 None => self.start_request(Operation::Submit(zeroize::Zeroizing::new(text))),
             }
         } else {
+            let shown = if text.trim().is_empty() {
+                "Please review the attached file(s).".to_owned()
+            } else {
+                text.trim().to_owned()
+            };
+            self.state.messages.push(Message {
+                id: opt_id,
+                role: Role::User,
+                content: shown,
+                created_at: "Just now".into(),
+                name: None,
+                bot: None,
+                attachments: files.clone(),
+                limit_reached: false,
+                turn_id: None,
+            });
             self.start_request(Operation::SubmitWith {
                 text: zeroize::Zeroizing::new(text),
                 attachments: files.into_iter().map(|file| file.id).collect(),
@@ -3780,8 +3801,9 @@ impl Session {
         }
         self.state.error = None;
         self.state.activity.clear();
+        let opt_id = self.next_optimistic_id();
         self.state.messages.push(Message {
-            id: format!("opt-{}", Instant::now().elapsed().as_nanos()),
+            id: opt_id,
             role: Role::User,
             content: crate::media_view::CONTINUE_TEXT.into(),
             created_at: "Just now".into(),
@@ -4244,6 +4266,55 @@ impl Session {
             self.attachment_thumbs.clear();
         }
         self.attachment_thumbs.insert(id, url);
+    }
+
+    /// Monotonically allocates a unique local optimistic message id (`opt-N`).
+    pub(crate) fn next_optimistic_id(&mut self) -> String {
+        self.next_opt_id = self.next_opt_id.saturating_add(1);
+        format!("opt-{}", self.next_opt_id)
+    }
+
+    /// Drops any trailing orphaned optimistic `opt-*` bubble once a transcript
+    /// reload shows the task is terminal and the last real message is an
+    /// assistant reply (with known outcome and no Submit in flight or queued).
+    pub(crate) fn reconcile_trailing_optimistic(&mut self) {
+        let submit_queued = self.pending == Some(OperationKind::Submit)
+            || self.backlog.iter().any(|op| {
+                matches!(
+                    op,
+                    Operation::Submit(_)
+                        | Operation::SubmitTo { .. }
+                        | Operation::SubmitWith { .. }
+                )
+            });
+        if submit_queued || self.state.unknown_outcome {
+            return;
+        }
+        let terminal = self
+            .state
+            .task
+            .as_ref()
+            .is_some_and(|task| task.status.terminal());
+        if !terminal {
+            return;
+        }
+        let last_real_is_assistant = self
+            .state
+            .messages
+            .iter()
+            .rev()
+            .find(|message| !message.id.starts_with("opt-"))
+            .is_some_and(|message| message.role == Role::Assistant);
+        if last_real_is_assistant {
+            while self
+                .state
+                .messages
+                .last()
+                .is_some_and(|message| message.role == Role::User && message.id.starts_with("opt-"))
+            {
+                self.state.messages.pop();
+            }
+        }
     }
 
     /// Whether an optimistic user bubble ("opt-...") is waiting for Submit to land.
@@ -5884,6 +5955,9 @@ impl Session {
                         && !self.state.receive(&completion.scope, reply)
                     {
                         continue;
+                    }
+                    if completion.kind == OperationKind::History {
+                        self.reconcile_trailing_optimistic();
                     }
                     if page_reload_failed {
                         self.state.marketplace_detail = None;
@@ -9669,5 +9743,74 @@ mod backlog_tests {
             session.touch_palette_recent(key);
         }
         assert_eq!(session.palette_recent, vec!["b", "e", "d", "c"]);
+    }
+
+    #[test]
+    fn next_optimistic_id_is_monotonic_and_reconcile_clears_trailing_orphans() {
+        let mut session =
+            Session::assemble(String::new(), Theme::Dark, Vec::new(), String::new(), None);
+        assert_eq!(session.next_optimistic_id(), "opt-1");
+        assert_eq!(session.next_optimistic_id(), "opt-2");
+
+        session.state.task = Some(crate::Task {
+            id: "t-done".into(),
+            kind: "turn".into(),
+            bot: "maker".into(),
+            status: TaskStatus::Done,
+        });
+        session.state.messages = vec![
+            Message {
+                id: "m1".into(),
+                role: Role::User,
+                content: "hi".into(),
+                created_at: "t1".into(),
+                name: None,
+                bot: None,
+                attachments: Vec::new(),
+                limit_reached: false,
+                turn_id: Some("turn-1".into()),
+            },
+            Message {
+                id: "m2".into(),
+                role: Role::Assistant,
+                content: "Done".into(),
+                created_at: "t2".into(),
+                name: Some("maker".into()),
+                bot: Some("maker".into()),
+                attachments: Vec::new(),
+                limit_reached: false,
+                turn_id: Some("turn-1".into()),
+            },
+            Message {
+                id: "opt-1".into(),
+                role: Role::User,
+                content: "hi".into(),
+                created_at: "Just now".into(),
+                name: None,
+                bot: None,
+                attachments: Vec::new(),
+                limit_reached: false,
+                turn_id: None,
+            },
+        ];
+        session.reconcile_trailing_optimistic();
+        assert!(!session.has_optimistic_pending());
+        assert_eq!(session.state.messages.len(), 2);
+
+        // Do not strip while Submit is in flight.
+        session.state.messages.push(Message {
+            id: "opt-3".into(),
+            role: Role::User,
+            content: "next".into(),
+            created_at: "Just now".into(),
+            name: None,
+            bot: None,
+            attachments: Vec::new(),
+            limit_reached: false,
+            turn_id: None,
+        });
+        session.pending = Some(OperationKind::Submit);
+        session.reconcile_trailing_optimistic();
+        assert!(session.has_optimistic_pending());
     }
 }

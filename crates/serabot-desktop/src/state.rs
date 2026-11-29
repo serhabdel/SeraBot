@@ -19,6 +19,8 @@ pub fn merge_transcript(current: &[Message], incoming: Vec<Message>) -> Vec<Mess
     if current.is_empty() {
         return incoming;
     }
+    let known_ids: HashSet<&str> = current.iter().map(|row| row.id.as_str()).collect();
+    let incoming_snapshot = incoming.clone();
     let mut used_opts = HashSet::new();
     let mut merged = Vec::with_capacity(incoming.len().max(current.len()));
 
@@ -27,11 +29,17 @@ pub fn merge_transcript(current: &[Message], incoming: Vec<Message>) -> Vec<Mess
             merged.push(merge_transcript_row(cur, &inc));
             continue;
         }
-        if let Some((idx, _cur)) = current.iter().enumerate().find(|(i, row)| {
+        if let Some((idx, cur)) = current.iter().enumerate().find(|(i, row)| {
             row.id.starts_with("opt-") && !used_opts.contains(i) && pairs_optimistic(row, &inc)
         }) {
             used_opts.insert(idx);
-            merged.push(inc);
+            let mut paired = inc;
+            // Preserve local attachment chips if the server transcript arrived
+            // before the attachment rows were linked to the turn.
+            if paired.attachments.is_empty() && !cur.attachments.is_empty() {
+                paired.attachments = cur.attachments.clone();
+            }
+            merged.push(paired);
             continue;
         }
         merged.push(inc);
@@ -42,11 +50,29 @@ pub fn merge_transcript(current: &[Message], incoming: Vec<Message>) -> Vec<Mess
             && !used_opts.contains(&idx)
             && !merged.iter().any(|row| row.id == cur.id)
         {
+            if is_stale_orphaned_opt(cur, &incoming_snapshot, &known_ids) {
+                continue;
+            }
             merged.push(cur.clone());
         }
     }
 
     merged
+}
+
+/// Whether an unpaired `opt-*` row is stale because the server already holds a
+/// matching user message followed by a newer assistant reply (for instance after
+/// a race where a prior poll matched the user message by id without pairing `opt-*`).
+fn is_stale_orphaned_opt(opt: &Message, incoming: &[Message], known_ids: &HashSet<&str>) -> bool {
+    let Some(user_pos) = incoming
+        .iter()
+        .rposition(|row| row.role == Role::User && pairs_optimistic(opt, row))
+    else {
+        return false;
+    };
+    incoming[user_pos + 1..]
+        .iter()
+        .any(|row| row.role != Role::User && !known_ids.contains(row.id.as_str()))
 }
 
 /// Rows the reader paged in before the first row of a fresh newest page:
@@ -76,10 +102,21 @@ fn transcript_row_equal(a: &Message, b: &Message) -> bool {
 }
 
 fn pairs_optimistic(local: &Message, server: &Message) -> bool {
-    local.role == server.role
-        && local.role == Role::User
-        && local.content == server.content
-        && local.attachments.len() == server.attachments.len()
+    if local.role != server.role || local.role != Role::User {
+        return false;
+    }
+    let local_trimmed = local.content.trim();
+    let server_trimmed = server.content.trim();
+    let content_matches = local_trimmed == server_trimmed
+        || (local_trimmed.is_empty()
+            && !local.attachments.is_empty()
+            && server_trimmed == "Please review the attached file(s).");
+    if !content_matches {
+        return false;
+    }
+    // Pair even if an older server / race initially omitted attachment chips on
+    // the user row (`server.attachments` is temporarily empty).
+    local.attachments.len() == server.attachments.len() || server.attachments.is_empty()
 }
 
 /// Combine one server row with what is already on screen. Assistant rows keep
@@ -1476,6 +1513,125 @@ mod tests {
         let merged = merge_transcript(std::slice::from_ref(&opt), Vec::new());
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].id, "opt-1");
+    }
+
+    #[test]
+    fn merge_transcript_pairs_optimistic_even_before_server_attaches_chips_or_with_whitespace() {
+        let chip = crate::AttachmentInfo {
+            id: "att-1".into(),
+            filename: "deck.pptx".into(),
+            mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                .into(),
+            size_bytes: 5700,
+            is_image: false,
+        };
+        let opt = Message {
+            id: "opt-1".into(),
+            role: Role::User,
+            content: "  hi, please read this =)  ".into(),
+            created_at: "Just now".into(),
+            name: None,
+            bot: None,
+            attachments: vec![chip.clone()],
+            limit_reached: false,
+            turn_id: None,
+        };
+        // Server row arrives before attachment link finalized (attachments: []) and trimmed.
+        let server_user = Message {
+            id: "srv-u1".into(),
+            role: Role::User,
+            content: "hi, please read this =)".into(),
+            created_at: "2026-11-29T19:10:00Z".into(),
+            name: None,
+            bot: None,
+            attachments: Vec::new(),
+            limit_reached: false,
+            turn_id: Some("turn-1".into()),
+        };
+        let merged = merge_transcript(&[opt], vec![server_user]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, "srv-u1");
+        assert_eq!(merged[0].attachments.len(), 1);
+        assert_eq!(merged[0].attachments[0].id, "att-1");
+    }
+
+    #[test]
+    fn merge_transcript_pairs_empty_text_attachment_placeholder_and_drops_stale_opt() {
+        let chip = crate::AttachmentInfo {
+            id: "att-2".into(),
+            filename: "scan.pdf".into(),
+            mime: "application/pdf".into(),
+            size_bytes: 1200,
+            is_image: false,
+        };
+        let opt_empty = Message {
+            id: "opt-1".into(),
+            role: Role::User,
+            content: String::new(),
+            created_at: "Just now".into(),
+            name: None,
+            bot: None,
+            attachments: vec![chip],
+            limit_reached: false,
+            turn_id: None,
+        };
+        let srv_placeholder = Message {
+            id: "srv-u2".into(),
+            role: Role::User,
+            content: "Please review the attached file(s).".into(),
+            created_at: "2026-11-29T19:11:00Z".into(),
+            name: None,
+            bot: None,
+            attachments: Vec::new(),
+            limit_reached: false,
+            turn_id: Some("turn-2".into()),
+        };
+        let merged = merge_transcript(&[opt_empty], vec![srv_placeholder.clone()]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, "srv-u2");
+
+        // Even if an opt-* bubble somehow remained orphaned while a server user
+        // message already matched it AND a new assistant reply arrived after it,
+        // the stale opt-* row is dropped instead of sticking at the bottom.
+        let orphan_opt = Message {
+            id: "opt-99".into(),
+            role: Role::User,
+            content: "hello".into(),
+            created_at: "Just now".into(),
+            name: None,
+            bot: None,
+            attachments: Vec::new(),
+            limit_reached: false,
+            turn_id: None,
+        };
+        let srv_user = Message {
+            id: "srv-u3".into(),
+            role: Role::User,
+            content: "hello".into(),
+            created_at: "2026-11-29T19:12:00Z".into(),
+            name: None,
+            bot: None,
+            attachments: Vec::new(),
+            limit_reached: false,
+            turn_id: Some("turn-3".into()),
+        };
+        let srv_assistant = Message {
+            id: "srv-a3".into(),
+            role: Role::Assistant,
+            content: "Done.".into(),
+            created_at: "2026-11-29T19:12:05Z".into(),
+            name: Some("maker".into()),
+            bot: Some("maker".into()),
+            attachments: Vec::new(),
+            limit_reached: false,
+            turn_id: Some("turn-3".into()),
+        };
+        let merged = merge_transcript(
+            &[srv_user.clone(), orphan_opt],
+            vec![srv_user, srv_assistant],
+        );
+        assert_eq!(merged.len(), 2);
+        assert!(merged.iter().all(|m| !m.id.starts_with("opt-")));
     }
 
     #[test]

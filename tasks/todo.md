@@ -890,3 +890,21 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
       README, AGENTS.md.
 - [ ] Owner: test drag-and-drop on Windows, Library Grid/List persistence, Library
       DOCX/PDF/PPTX/XLSX previews, and optionally enable `[pdf] reportlab_enabled = true`.
+
+## Release 0.74.41 — PPTX reading & indexing, stuck Sending/scroll lock fix, title leak & ElevenLabs guard
+
+- [x] Link chat attachments to turns before memory recall (`runtime/turn_loop.rs`), use
+      monotonic `opt-N` ids (`session.rs`, `session/orchestration.rs`), relax optimistic
+      transcript pairing + clean stale `opt-*` tails (`state.rs`, `session.rs`), and
+      pin scroll only once per new `opt-*` (`chat_scroll.rs`, `ui/chat.rs`).
+- [x] Strip `[The user attached` server blocks from auto-derived conversation titles
+      (`util.rs`, `runtime/turn_loop.rs`, `bot_chats.rs`).
+- [x] Add `pptx_read` tool (`pptx_ops.rs`), table + OOXML fallback text extraction,
+      embedded slide image extraction, `DocumentKind::Pptx` + PPTX OCR fallback in
+      `documents.rs`, inline PPTX vision fallback in `attachments.rs`, update `pptx`
+      skill & desktop capabilities, and point `pdf_to_images` hint to `pdf_read`.
+- [x] Tighten `elevenlabs_mcp_*` tool descriptions against document misuse
+      (`elevenlabs_mcp.rs`) and add `pdf` skill + `pptx_read`/`pdf_*` tools to
+      `bots/maker.toml` and `prompts/maker.txt`.
+- [x] Version bump 0.74.41 (Cargo.toml), mobile 0.74.41+115, `docs/release-0.74.41.md`,
+      README, AGENTS.md.

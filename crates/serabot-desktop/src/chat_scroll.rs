@@ -54,6 +54,14 @@ pub fn conversation_switched(current: &str, seen: &str) -> bool {
     current != seen
 }
 
+/// Whether a `tail_opt_id` (`opt-*` user bubble) should trigger a forced scroll
+/// pin right now. Only the FIRST observation of a new `opt-*` id forces a jump;
+/// subsequent polling/SSE ticks while waiting must not force-pin again or the
+/// reader is locked at the bottom and cannot scroll up.
+pub fn is_new_own_send(tail_opt_id: Option<&str>, last_pinned_opt: Option<&str>) -> bool {
+    matches!(tail_opt_id, Some(id) if last_pinned_opt != Some(id))
+}
+
 /// Whether the chat view should call the scroll pin bridge after a transcript or
 /// activity change, and whether to force stick-to-bottom.
 ///
@@ -613,5 +621,17 @@ mod tests {
         assert!(CHAT_SCROLL_BRIDGE_JS.contains("dist <= BOTTOM"));
         assert!(CHAT_SCROLL_BRIDGE_JS.contains("addEventListener('toggle'"));
         assert!(CHAT_SCROLL_BRIDGE_JS.contains("scrollIntoView"));
+    }
+
+    #[test]
+    fn new_own_send_forces_pin_only_once_per_opt_id() {
+        assert!(!is_new_own_send(None, None));
+        // First tick seeing opt-1 forces a jump once.
+        assert!(is_new_own_send(Some("opt-1"), None));
+        // Subsequent polling ticks while opt-1 stays pending do NOT force-pin again.
+        assert!(!is_new_own_send(Some("opt-1"), Some("opt-1")));
+        // Once opt-1 clears and a later opt-2 appears, opt-2 forces once.
+        assert!(!is_new_own_send(None, Some("opt-1")));
+        assert!(is_new_own_send(Some("opt-2"), None));
     }
 }

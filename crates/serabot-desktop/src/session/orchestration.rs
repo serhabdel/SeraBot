@@ -262,10 +262,16 @@ impl Session {
         self.state.held_draft = None;
         self.state.activity.clear();
         self.regenerating = false;
+        let opt_id = self.next_optimistic_id();
+        let opt_content = if !attachments.is_empty() && shown.trim().is_empty() {
+            "Please review the attached file(s).".to_owned()
+        } else {
+            shown.trim().to_owned()
+        };
         self.state.messages.push(Message {
-            id: format!("opt-{}", Instant::now().elapsed().as_nanos()),
+            id: opt_id,
             role: Role::User,
-            content: shown.clone(),
+            content: opt_content,
             created_at: "Just now".into(),
             name: None,
             bot: None,

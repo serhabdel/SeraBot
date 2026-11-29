@@ -64,6 +64,8 @@ enum DocumentKind {
     Markdown,
     #[cfg(feature = "docx")]
     Docx,
+    #[cfg(feature = "pptx")]
+    Pptx,
     Xlsx,
 }
 
@@ -79,6 +81,8 @@ impl DocumentKind {
             "md" | "markdown" => Some(Self::Markdown),
             #[cfg(feature = "docx")]
             "docx" => Some(Self::Docx),
+            #[cfg(feature = "pptx")]
+            "pptx" => Some(Self::Pptx),
             "xlsx" => Some(Self::Xlsx),
             _ => None,
         }
@@ -92,6 +96,10 @@ impl DocumentKind {
             Self::Markdown => "text/markdown",
             #[cfg(feature = "docx")]
             Self::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            #[cfg(feature = "pptx")]
+            Self::Pptx => {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            }
             Self::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         }
     }
@@ -158,7 +166,7 @@ pub async fn ingest_file(
     let kind = DocumentKind::from_path(path).ok_or_else(|| {
         SeraError::Validation(format!(
             "unsupported document type for {}; supported types are .pdf, .png, .jpg, .jpeg, .webp, .txt, .md, .markdown, \
-             .docx and .xlsx",
+             .docx, .pptx and .xlsx",
             path.display()
         ))
     })?;
@@ -186,8 +194,14 @@ pub async fn ingest_file(
     // OCR is only worth a network call for formats that can lack a text layer,
     // and runs when either the operator enabled [ocr] or the acting member has
     // a connected OCR-capable provider account (such as Mistral).
+    let supports_ocr = match kind {
+        DocumentKind::Pdf | DocumentKind::Image(_) => true,
+        #[cfg(feature = "pptx")]
+        DocumentKind::Pptx => true,
+        _ => false,
+    };
     let ocr_config = ocr.filter(|full| {
-        matches!(kind, DocumentKind::Pdf | DocumentKind::Image(_))
+        supports_ocr
             && (full.ocr.enabled || crate::ocr::user_has_ocr_credential(full, store, user_id))
     });
     let ocr_bytes = ocr_config.map(|_| bytes.clone());
@@ -195,8 +209,8 @@ pub async fn ingest_file(
     let extracted = extract_pages(kind, bytes).await;
     let mut pages = match (extracted, ocr_config) {
         (Ok(pages), _) => pages,
-        // A scanned PDF has no text layer; that is exactly the case OCR exists
-        // for, so fall through with no pages instead of failing.
+        // A scanned PDF or image-based PPTX has no text layer; that is exactly
+        // the case OCR exists for, so fall through with no pages instead of failing.
         (Err(error), Some(_)) if is_empty_text_error(&error) => Vec::new(),
         (Err(error), _) => return Err(error),
     };
@@ -210,9 +224,18 @@ pub async fn ingest_file(
             || (empty_page_count > 0
                 && (empty_page_count * 10 >= pages.len().max(1) * 3 || pages.len() <= 5));
         if needs_ocr {
-            match crate::ocr::recognize_bytes_for_user(full, store, user_id, bytes, kind.mime())
-                .await
+            #[cfg(feature = "pptx")]
+            let ocr_result: Result<Vec<crate::ocr::OcrPage>> = if matches!(kind, DocumentKind::Pptx)
             {
+                recognize_pptx_slides(full, store, user_id, bytes, &pages).await
+            } else {
+                crate::ocr::recognize_bytes_for_user(full, store, user_id, bytes, kind.mime()).await
+            };
+            #[cfg(not(feature = "pptx"))]
+            let ocr_result: Result<Vec<crate::ocr::OcrPage>> =
+                crate::ocr::recognize_bytes_for_user(full, store, user_id, bytes, kind.mime())
+                    .await;
+            match ocr_result {
                 Ok(recognized) => {
                     pages = merge_ocr_pages(pages, recognized)?;
                 }
@@ -452,6 +475,21 @@ async fn extract_pages(kind: DocumentKind, bytes: Vec<u8>) -> Result<Vec<PageTex
                 return Err(empty_text_error());
             }
             Ok(vec![PageText { page: 1, text }])
+        }
+        #[cfg(feature = "pptx")]
+        DocumentKind::Pptx => {
+            let slides =
+                tokio::task::spawn_blocking(move || crate::pptx_ops::extract_slide_pages(&bytes))
+                    .await
+                    .map_err(|error| SeraError::Internal(format!("PPTX task failed: {error}")))??;
+            let pages: Vec<PageText> = slides
+                .into_iter()
+                .map(|(slide, text)| PageText { page: slide, text })
+                .collect();
+            if pages.iter().all(|page| page.text.trim().is_empty()) {
+                return Err(empty_text_error());
+            }
+            Ok(pages)
         }
         DocumentKind::Xlsx => {
             let text = tokio::task::spawn_blocking(move || {
@@ -985,6 +1023,84 @@ fn ocr_pages_to_page_texts(recognized: Vec<crate::ocr::OcrPage>) -> Result<Vec<P
         ));
     }
     Ok(ocr_pages)
+}
+
+#[cfg(feature = "pptx")]
+async fn recognize_pptx_slides(
+    full: &crate::config::Config,
+    store: &Store,
+    user_id: &str,
+    bytes: &[u8],
+    existing: &[PageText],
+) -> Result<Vec<crate::ocr::OcrPage>> {
+    let owned = bytes.to_vec();
+    let max_img_bytes = usize::try_from(full.ocr.max_bytes)
+        .unwrap_or(usize::MAX)
+        .min(10 * 1024 * 1024);
+    let images = tokio::task::spawn_blocking(move || {
+        crate::pptx_ops::extract_slide_images(&owned, 20, max_img_bytes)
+    })
+    .await
+    .map_err(|error| SeraError::Internal(format!("PPTX image extraction failed: {error}")))?;
+
+    if !images.is_empty() {
+        let mut by_slide: std::collections::BTreeMap<usize, Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut last_error: Option<SeraError> = None;
+        for (slide_num, mime, img_bytes) in images {
+            let needs_slide = existing.is_empty()
+                || existing
+                    .iter()
+                    .find(|p| p.page == slide_num)
+                    .is_none_or(|p| p.text.trim().chars().count() < 20);
+            if !needs_slide {
+                continue;
+            }
+            match crate::ocr::recognize_bytes_for_user(full, store, user_id, &img_bytes, &mime)
+                .await
+            {
+                Ok(recognized) => {
+                    let combined = recognized
+                        .into_iter()
+                        .map(|p| p.markdown)
+                        .filter(|t| !t.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !combined.trim().is_empty() {
+                        by_slide.entry(slide_num).or_default().push(combined);
+                    }
+                }
+                Err(err) => {
+                    last_error = Some(err);
+                }
+            }
+        }
+        let pages: Vec<crate::ocr::OcrPage> = by_slide
+            .into_iter()
+            .map(|(slide_num, parts)| crate::ocr::OcrPage {
+                index: slide_num.saturating_sub(1),
+                markdown: parts.join("\n"),
+            })
+            .collect();
+        if !pages.is_empty() {
+            return Ok(pages);
+        }
+        if let Some(err) = last_error {
+            return Err(err);
+        }
+    }
+
+    // Fallback when no raster slide images could be extracted: render to PDF if possible.
+    let owned = bytes.to_vec();
+    let pdf = tokio::task::spawn_blocking(move || {
+        let pres = deckcraft_pptx::import(&owned)
+            .map_err(|e| SeraError::Validation(format!("cannot read PPTX: {e}")))?;
+        deckcraft_pdf::export(&pres, &deckcraft_pdf::PdfOptions::default())
+            .map_err(|e| SeraError::Internal(format!("cannot render pptx to PDF: {e}")))
+    })
+    .await
+    .map_err(|e| SeraError::Internal(format!("PPTX PDF render failed: {e}")))??;
+    crate::ocr::recognize_bytes_for_user(full, store, user_id, &pdf, "application/pdf").await
 }
 
 fn merge_ocr_pages(
@@ -2098,5 +2214,61 @@ mod tests {
         assert_eq!(images[0].0, 2);
         assert_eq!(images[0].1, "image/jpeg");
         assert_eq!(images[0].2, fake_jpeg_2);
+    }
+
+    #[cfg(feature = "pptx")]
+    #[tokio::test]
+    async fn pptx_ingestion_indexes_slides_and_tables() {
+        use deckcraft_model::table::{Cell, Row};
+        use deckcraft_model::text::TextBody;
+        use deckcraft_model::{LayoutType, Shape, ShapeId, ShapeKind, Table, Xfrm, defaults};
+
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path().join("serabot.db"), 384, 5_000).unwrap();
+        let owner = crate::store::ADMIN_USER_ID;
+        let embedder = DeterministicTestEmbedder::new(384);
+        let config = test_config();
+
+        let mut pres = defaults::new_presentation(None);
+        let first_id = pres.slides[0].id;
+        if let Some(title) = pres.slide_mut(first_id).unwrap().shapes.first_mut() {
+            title.text = Some(TextBody::from_text("Milan Commercial Expansion Strategy"));
+        }
+        let blank = defaults::layout_of_kind(&pres, LayoutType::Blank).unwrap();
+        let mut slide2 = defaults::new_slide(&mut pres, blank).unwrap();
+        let mut tbl_shape = Shape {
+            id: ShapeId(pres.alloc_id().unwrap()),
+            name: "Metrics".into(),
+            xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 120.0)),
+            ..Default::default()
+        };
+        tbl_shape.kind = ShapeKind::Table(Table {
+            cols: vec![120.0, 120.0],
+            rows: vec![Row {
+                height: 30.0,
+                cells: vec![Cell::new("Target Launch"), Cell::new("December 2026")],
+            }],
+            ..Default::default()
+        });
+        slide2.shapes.push(tbl_shape);
+        pres.slides.push(Arc::new(slide2));
+
+        let deck_path = dir.path().join("italy-cfc.pptx");
+        std::fs::write(&deck_path, deckcraft_pptx::export(&pres).unwrap()).unwrap();
+        assert_eq!(
+            indexable_files(dir.path()).unwrap(),
+            vec![deck_path.clone()]
+        );
+
+        let ingested = ingest_file(&store, owner, &embedder, &deck_path, &config, None)
+            .await
+            .expect("ingest pptx");
+        assert_eq!(ingested.pages, 2);
+        assert!(ingested.chunks >= 2);
+
+        let retriever = SqliteRetriever::new(store.clone(), Arc::new(embedder), 8);
+        let hits = retriever.retrieve(owner, "December 2026", 4).await.unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits.iter().any(|h| h.text.contains("December 2026")));
     }
 }

@@ -172,6 +172,16 @@ impl Runtime {
         // A handoff or team turn reposts an objective the room already holds as
         // the owner's message; only an owner turn appends it again. A resume
         // follow-up is server-written, so it is not shown as the owner's message.
+        // Link pending chat attachments to the turn BEFORE memory recall and
+        // embedding loads so an early transcript poll sees the chips right away.
+        let mut turn_attachments = Vec::new();
+        if !payload.attachments.is_empty() {
+            turn_attachments = self.store.pending_chat_attachments(
+                &user,
+                &payload.conversation_id,
+                &payload.attachments,
+            )?;
+        }
         if payload.handoff.is_none()
             && payload.team.is_none()
             && payload.source != auto_resume::FOLLOWUP_SOURCE
@@ -183,6 +193,10 @@ impl Runtime {
                 Role::User,
                 &payload.text,
             )?;
+        }
+        if !payload.attachments.is_empty() {
+            self.store
+                .attach_chat_attachments_to_turn(&user, &turn.id, &payload.attachments)?;
         }
         let mut state = TurnState {
             messages: Vec::new(),
@@ -270,15 +284,9 @@ impl Runtime {
         state.messages.extend(history);
         let mut model_text = payload.text.clone();
         let mut model_images = Vec::new();
-        if !payload.attachments.is_empty() {
-            let attachments = self.store.pending_chat_attachments(
-                &user,
-                &payload.conversation_id,
-                &payload.attachments,
-            )?;
-            self.store
-                .attach_chat_attachments_to_turn(&user, &turn.id, &payload.attachments)?;
-            let block = crate::attachments::render_for_model(&self.config, &user, &attachments);
+        if !turn_attachments.is_empty() {
+            let block =
+                crate::attachments::render_for_model(&self.config, &user, &turn_attachments);
             // The block carries file content: the same blocklist as every model request.
             if !block.is_empty() && self.scan_owner_output(&user, &block).is_ok() {
                 model_text.push_str(&block);
@@ -286,7 +294,7 @@ impl Runtime {
             model_images.extend(crate::attachments::load_images_for_model(
                 &self.config,
                 &user,
-                &attachments,
+                &turn_attachments,
             ));
         }
         if let Some(handoff) = &payload.handoff {
@@ -1205,7 +1213,9 @@ impl Runtime {
                 )?;
                 let followup = auto_resume::is_followup(&task.payload);
                 if state.handoff.is_none() && state.team.is_none() && !followup {
-                    let owner_prompt = extract::owner_text(&state.messages).unwrap_or("");
+                    let owner_prompt = extract::owner_text(&state.messages)
+                        .map(crate::util::strip_attachment_block)
+                        .unwrap_or("");
                     self.maybe_auto_name_conversation(
                         &user,
                         conversation_id,

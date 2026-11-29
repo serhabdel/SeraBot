@@ -72,6 +72,15 @@ const MAX_LISTED_SLIDES: usize = 200;
 /// Shape text previews are capped; `chars` reports the full count.
 const MAX_PREVIEW_CHARS: usize = 200;
 
+/// Slide range cap for one `pptx_read` call.
+const MAX_READ_SLIDES: usize = 20;
+/// Default and ceiling character budgets for `pptx_read`.
+const DEFAULT_READ_CHARS: usize = 16_000;
+const MAX_READ_CHARS: usize = 32_000;
+/// Minimum raster image size (bytes) preferred when sampling slide images,
+/// so small UI icons/bullets do not crowd out slide screenshots or photos.
+const MIN_SUBSTANTIAL_IMAGE_BYTES: usize = 2_048;
+
 fn invalid(message: impl Into<String>) -> SeraError {
     SeraError::Validation(message.into())
 }
@@ -490,33 +499,447 @@ fn summarize(bytes: &[u8]) -> Result<PptxInfo> {
     Ok(inspect(&presentation))
 }
 
-/// Plain text of every slide, slide by slide, including speaker notes, bounded
-/// by `max_chars`. Each slide starts with a `--- slide N ---` marker. Used by
-/// `local_extract`; the package is read only.
-pub fn slide_plain_text(bytes: &[u8], max_chars: usize) -> Result<String> {
-    let presentation = open(bytes)?;
+/// Extract text from shapes AND table cells on a single parsed slide.
+fn slide_body_text(slide: &Slide) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    walk(&slide.shapes, &mut |shape, _| {
+        if let Some(body) = &shape.text {
+            let text = body.text();
+            if !text.trim().is_empty() {
+                parts.push(text.trim().to_owned());
+            }
+        }
+        if let ShapeKind::Table(table) = &shape.kind {
+            for row in &table.rows {
+                let cells: Vec<String> = row
+                    .cells
+                    .iter()
+                    .map(|cell| cell.text.text().trim().to_owned())
+                    .filter(|cell| !cell.is_empty())
+                    .collect();
+                if !cells.is_empty() {
+                    parts.push(cells.join(" | "));
+                }
+            }
+        }
+    });
+    parts.join("\n")
+}
+
+/// Strip control characters other than newline/tab from extracted slide text.
+fn sanitize_slide_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
+/// Decode standard XML entities (named and numeric) inside extracted text runs.
+fn unescape_xml_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|&i| i <= 12) {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Bounded XML text extractor for fallback slide parts (`<a:t>` and `<c:v>`),
+/// catching SmartArt, charts, `mc:AlternateContent`, or unparsed groups.
+fn extract_xml_text_runs(xml: &str) -> String {
     let mut out = String::new();
-    // Characters written so far, counted once per slide rather than per check.
+    let mut rest = xml;
+    while let Some(lt) = rest.find('<') {
+        let after_lt = &rest[lt + 1..];
+        let Some(gt) = after_lt.find('>') else {
+            break;
+        };
+        let tag = after_lt[..gt].trim();
+        let after_tag = &after_lt[gt + 1..];
+        let tag_name = tag.split_whitespace().next().unwrap_or("");
+        if tag_name == "/a:p" {
+            if !out.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            rest = after_tag;
+            continue;
+        }
+        let close_tag = if !tag.ends_with('/') && (tag_name == "a:t" || tag_name == "c:v") {
+            Some(if tag_name == "a:t" {
+                "</a:t>"
+            } else {
+                "</c:v>"
+            })
+        } else {
+            None
+        };
+        if let Some(end_marker) = close_tag
+            && let Some(end_idx) = after_tag.find(end_marker)
+        {
+            let run = unescape_xml_entities(&after_tag[..end_idx]);
+            if !run.is_empty() {
+                if !out.is_empty()
+                    && !out.ends_with(['\n', ' ', '\t'])
+                    && !run.starts_with([' ', '\t', '.', ',', ';', ':'])
+                {
+                    out.push(' ');
+                }
+                out.push_str(&run);
+            }
+            rest = &after_tag[end_idx + end_marker.len()..];
+            continue;
+        }
+        rest = after_tag;
+    }
+    sanitize_slide_text(out.trim())
+}
+
+fn read_zip_text_bounded<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    exact_name: &str,
+) -> Option<String> {
+    let mut entry = archive.by_name(exact_name).ok()?;
+    if entry.size() > MAX_XML_PART_BYTES {
+        return None;
+    }
+    let mut buf = Vec::with_capacity((entry.size() as usize).min(64 * 1024));
+    let mut limited = (&mut entry).take(MAX_XML_PART_BYTES + 1);
+    limited.read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_XML_PART_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+fn extract_slide_xml_fallback(bytes: &[u8], slide_number: usize) -> String {
+    let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
+        return String::new();
+    };
+    let part = format!("ppt/slides/slide{slide_number}.xml");
+    read_zip_text_bounded(&mut archive, &part)
+        .map(|xml| extract_xml_text_runs(&xml))
+        .unwrap_or_default()
+}
+
+fn slide_number_from_part(name: &str) -> Option<usize> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower
+        .strip_prefix("ppt/slides/slide")?
+        .strip_suffix(".xml")?;
+    stem.parse::<usize>().ok().filter(|n| *n > 0)
+}
+
+/// Fallback per-slide `(1_based_slide, body, notes)` extractor used when
+/// `preflight` succeeds on a valid package whose layout/validation tripped `deckcraft_pptx`.
+fn extract_raw_xml_slides(bytes: &[u8]) -> Result<Vec<(usize, String, String)>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| invalid(format!("malformed PPTX package: {error}")))?;
+    let mut slide_parts: Vec<(usize, String)> = Vec::new();
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index_raw(index)
+            .map_err(|error| invalid(format!("malformed PPTX part {index}: {error}")))?;
+        let name = entry.name().to_owned();
+        if is_slide_part(&name.to_ascii_lowercase())
+            && let Some(num) = slide_number_from_part(&name)
+        {
+            slide_parts.push((num, name));
+        }
+    }
+    slide_parts.sort_by_key(|(num, _)| *num);
+    let mut out = Vec::with_capacity(slide_parts.len());
+    for (idx, (num, part)) in slide_parts.into_iter().enumerate() {
+        let body = read_zip_text_bounded(&mut archive, &part)
+            .map(|xml| extract_xml_text_runs(&xml))
+            .unwrap_or_default();
+        let notes_part = format!("ppt/notesSlides/notesSlide{num}.xml");
+        let notes = read_zip_text_bounded(&mut archive, &notes_part)
+            .map(|xml| extract_xml_text_runs(&xml))
+            .unwrap_or_default();
+        out.push((idx + 1, body, notes));
+    }
+    Ok(out)
+}
+
+struct ExtractedSlide {
+    slide: usize,
+    title: String,
+    text: String,
+    notes: String,
+    pictures: usize,
+}
+
+fn extract_all_slides(bytes: &[u8]) -> Result<(usize, Vec<ExtractedSlide>)> {
+    preflight(bytes)?;
+    match open(bytes) {
+        Ok(presentation) => {
+            let media_parts = presentation
+                .media
+                .iter()
+                .filter(|media| media.link.is_none() && !media.data.is_empty())
+                .count();
+            let mut slides = Vec::with_capacity(presentation.slides.len());
+            for (index, slide) in presentation.slides.iter().enumerate() {
+                let slide_num = index + 1;
+                let ordered = ordered_shapes(slide);
+                let facts = slide_facts(&ordered);
+                let mut body = sanitize_slide_text(&slide_body_text(slide));
+                if body.trim().is_empty() {
+                    let fallback = extract_slide_xml_fallback(bytes, slide_num);
+                    if !fallback.trim().is_empty() {
+                        body = fallback;
+                    }
+                }
+                let notes = sanitize_slide_text(slide.notes.text().trim());
+                let mut title = slide_title(slide);
+                if title.is_empty() {
+                    title = body
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .map(|line| truncate_chars(line, MAX_TITLE_CHARS))
+                        .unwrap_or_default();
+                }
+                slides.push(ExtractedSlide {
+                    slide: slide_num,
+                    title,
+                    text: body,
+                    notes,
+                    pictures: facts.pictures,
+                });
+            }
+            Ok((media_parts, slides))
+        }
+        Err(_) => {
+            let raw = extract_raw_xml_slides(bytes)?;
+            let mut slides = Vec::with_capacity(raw.len());
+            for (slide_num, body, notes) in raw {
+                let title = body
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(|line| truncate_chars(line, MAX_TITLE_CHARS))
+                    .unwrap_or_default();
+                slides.push(ExtractedSlide {
+                    slide: slide_num,
+                    title,
+                    text: body,
+                    notes,
+                    pictures: 0,
+                });
+            }
+            Ok((0, slides))
+        }
+    }
+}
+
+/// Extract per-slide text (shapes, tables, XML fallback, speaker notes) for
+/// indexing and full-deck reading. Returns `(1_based_slide, combined_text)`.
+pub fn extract_slide_pages(bytes: &[u8]) -> Result<Vec<(usize, String)>> {
+    let (_, slides) = extract_all_slides(bytes)?;
+    Ok(slides
+        .into_iter()
+        .map(|s| {
+            let mut combined = s.text;
+            if !s.notes.trim().is_empty() {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(&format!("speaker notes:\n{}", s.notes.trim()));
+            }
+            (s.slide, combined)
+        })
+        .collect())
+}
+
+fn sniff_raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+fn rels_targets_from_xml(xml: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut rest = xml;
+    while let Some(pos) = rest.find("Target=\"") {
+        let after = &rest[pos + "Target=\"".len()..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        let target = &after[..end];
+        if let Some(media_idx) = target.to_ascii_lowercase().find("media/") {
+            targets.push(format!("ppt/{}", target[media_idx..].to_ascii_lowercase()));
+        }
+        rest = &after[end + 1..];
+    }
+    targets
+}
+
+/// Extract bounded embedded raster images (`png`, `jpeg`, `webp`, `gif`) from
+/// a `.pptx` package in slide order, returning `(1_based_slide_or_index, mime, bytes)`.
+/// Prefers substantial images (`>= 2 KiB`) so tiny decorative icons do not
+/// crowd out full slide artwork, falling back to smaller images if needed.
+pub fn extract_slide_images(
+    bytes: &[u8],
+    max_images: usize,
+    max_image_bytes: usize,
+) -> Vec<(usize, String, Vec<u8>)> {
+    if max_images == 0 || max_image_bytes == 0 || preflight(bytes).is_err() {
+        return Vec::new();
+    }
+    let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
+        return Vec::new();
+    };
+    let mut by_lower: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut rels_parts: Vec<(usize, String)> = Vec::new();
+    let mut fallback_media: Vec<String> = Vec::new();
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index_raw(index) else {
+            continue;
+        };
+        let lower = entry.name().to_ascii_lowercase();
+        by_lower.insert(lower.clone(), index);
+        if let Some(rest) = lower.strip_prefix("ppt/slides/_rels/slide")
+            && let Some(num_str) = rest.strip_suffix(".xml.rels")
+            && let Ok(slide_num) = num_str.parse::<usize>()
+        {
+            rels_parts.push((slide_num, lower));
+        } else if lower.starts_with("ppt/media/") {
+            fallback_media.push(lower);
+        }
+    }
+    rels_parts.sort_by_key(|(num, _)| *num);
+    fallback_media.sort();
+
+    let mut ordered_candidates: Vec<(usize, String)> = Vec::new();
+    let mut seen_parts = HashSet::new();
+    for (slide_num, rels_lower) in rels_parts {
+        let Some(&idx) = by_lower.get(&rels_lower) else {
+            continue;
+        };
+        let xml = {
+            let Ok(mut entry) = archive.by_index(idx) else {
+                continue;
+            };
+            if entry.size() > MAX_XML_PART_BYTES {
+                continue;
+            }
+            let mut s = String::new();
+            if entry.read_to_string(&mut s).is_err() {
+                continue;
+            }
+            s
+        };
+        for media_lower in rels_targets_from_xml(&xml) {
+            if seen_parts.insert(media_lower.clone()) {
+                ordered_candidates.push((slide_num, media_lower));
+            }
+        }
+    }
+    for media_lower in fallback_media {
+        if seen_parts.insert(media_lower.clone()) {
+            ordered_candidates.push((ordered_candidates.len() + 1, media_lower));
+        }
+    }
+
+    let mut substantial = Vec::new();
+    let mut small = Vec::new();
+    for (slide_num, media_lower) in ordered_candidates {
+        if substantial.len() >= max_images {
+            break;
+        }
+        let Some(&idx) = by_lower.get(&media_lower) else {
+            continue;
+        };
+        let Ok(mut entry) = archive.by_index(idx) else {
+            continue;
+        };
+        if entry.size() == 0 || entry.size() > max_image_bytes as u64 {
+            continue;
+        }
+        let mut data = Vec::with_capacity(entry.size() as usize);
+        if (&mut entry)
+            .take(max_image_bytes as u64 + 1)
+            .read_to_end(&mut data)
+            .is_err()
+        {
+            continue;
+        }
+        if data.is_empty() || data.len() > max_image_bytes {
+            continue;
+        }
+        let Some(mime) = sniff_raster_image_mime(&data) else {
+            continue;
+        };
+        if data.len() >= MIN_SUBSTANTIAL_IMAGE_BYTES {
+            substantial.push((slide_num, mime.to_owned(), data));
+        } else if substantial.is_empty() && small.len() < max_images {
+            small.push((slide_num, mime.to_owned(), data));
+        }
+    }
+    if substantial.is_empty() {
+        small
+    } else {
+        substantial
+    }
+}
+
+/// Plain text of every slide, slide by slide, including tables and speaker notes,
+/// bounded by `max_chars`. Each slide starts with a `--- slide N ---` marker.
+/// Used by `local_extract` and chat attachments; the package is read only.
+pub fn slide_plain_text(bytes: &[u8], max_chars: usize) -> Result<String> {
+    let pages = extract_slide_pages(bytes)?;
+    let mut out = String::new();
     let mut written = 0usize;
-    for (index, slide) in presentation.slides.iter().enumerate() {
+    for (slide_num, body) in pages {
         if written >= max_chars {
             out.push_str("[more slides not shown: text limit reached]\n");
             break;
         }
-        let mut body = String::new();
-        walk(&slide.shapes, &mut |shape, _| {
-            if let Some(text) = &shape.text {
-                let value = text.text();
-                if !value.trim().is_empty() {
-                    body.push_str(value.trim());
-                    body.push('\n');
-                }
-            }
-        });
-        let mut section = format!("--- slide {} ---\n{body}", index + 1);
-        let notes = slide.notes.text();
-        if !notes.trim().is_empty() {
-            section.push_str(&format!("speaker notes:\n{}\n", notes.trim()));
+        let mut section = format!("--- slide {slide_num} ---\n");
+        if !body.trim().is_empty() {
+            section.push_str(body.trim());
+            section.push('\n');
         }
         written += section.chars().count();
         out.push_str(&section);
@@ -563,30 +986,14 @@ pub fn slide_preview(
     let presentation = open(bytes)?;
     let slide_count = presentation.slides.len();
     let mut slides = Vec::with_capacity(slide_count.min(max_slides));
-    for (index, slide) in presentation.slides.iter().take(max_slides).enumerate() {
-        let mut parts: Vec<String> = Vec::new();
-        walk(&slide.shapes, &mut |shape, _| {
-            if let Some(body) = &shape.text {
-                let text = body.text();
-                if !text.trim().is_empty() {
-                    parts.push(text.trim().to_owned());
-                }
+    for slide in presentation.slides.iter().take(max_slides) {
+        let mut text = slide_body_text(slide);
+        if text.trim().is_empty() {
+            let fallback = extract_slide_xml_fallback(bytes, slides.len() + 1);
+            if !fallback.trim().is_empty() {
+                text = fallback;
             }
-            if let ShapeKind::Table(table) = &shape.kind {
-                for row in &table.rows {
-                    let cells: Vec<String> = row
-                        .cells
-                        .iter()
-                        .map(|cell| cell.text.text().trim().to_owned())
-                        .filter(|cell| !cell.is_empty())
-                        .collect();
-                    if !cells.is_empty() {
-                        parts.push(cells.join(" | "));
-                    }
-                }
-            }
-        });
-        let mut text = parts.join("\n");
+        }
         let notes = slide.notes.text();
         if !notes.trim().is_empty() {
             if !text.is_empty() {
@@ -594,14 +1001,11 @@ pub fn slide_preview(
             }
             text.push_str(&format!("speaker notes:\n{}", notes.trim()));
         }
-        let text: String = text
-            .chars()
-            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-            .collect();
+        let text = sanitize_slide_text(&text);
         let truncated = text.chars().count() > max_chars_per_slide;
         let text = truncate_chars(&text, max_chars_per_slide);
         slides.push(PptxSlideText {
-            slide: index + 1,
+            slide: slides.len() + 1,
             title: slide_title(slide),
             text,
             truncated,
@@ -1463,6 +1867,309 @@ impl Tool for PptxInspectTool {
             data: Some(serde_json::to_value(&info)?),
             artifact_hash: Some(stored.hash),
             filename: Some(stored.filename),
+            ..ToolOutput::default()
+        })
+    }
+}
+
+/// One slide returned by [`read_slides`] / `pptx_read`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PptxReadSlide {
+    pub slide: usize,
+    pub title: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    pub pictures: usize,
+    pub text_chars: usize,
+}
+
+/// Bounded full-text read result across a slice of slides.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PptxReadResult {
+    pub slide_count: usize,
+    pub start_slide: usize,
+    pub end_slide: usize,
+    pub has_more: bool,
+    pub truncated: bool,
+    pub media_parts: usize,
+    pub slides: Vec<PptxReadSlide>,
+}
+
+/// Read slides `start_slide..=end_slide` (bounded to `MAX_READ_SLIDES` and
+/// `max_chars`) from an inbox or stored `.pptx` package.
+pub fn read_slides(
+    bytes: &[u8],
+    start_slide: usize,
+    end_slide: Option<usize>,
+    max_chars: usize,
+    include_notes: bool,
+) -> Result<PptxReadResult> {
+    let (media_parts, all) = extract_all_slides(bytes)?;
+    let slide_count = all.len();
+    if start_slide == 0 || start_slide > slide_count {
+        return Err(invalid(format!(
+            "start_slide {start_slide} is outside 1..={slide_count}"
+        )));
+    }
+    let requested_end = end_slide
+        .unwrap_or_else(|| start_slide.saturating_add(MAX_READ_SLIDES - 1))
+        .min(slide_count);
+    if requested_end < start_slide {
+        return Err(invalid(format!(
+            "end_slide ({requested_end}) cannot be before start_slide ({start_slide})"
+        )));
+    }
+    let capped_end = requested_end.min(start_slide + MAX_READ_SLIDES - 1);
+    let mut has_more = capped_end < slide_count;
+    let mut truncated = requested_end > capped_end;
+    let mut used_chars = 0usize;
+    let mut slides = Vec::new();
+    let mut actual_end = start_slide - 1;
+
+    for s in all
+        .into_iter()
+        .filter(|s| s.slide >= start_slide && s.slide <= capped_end)
+    {
+        let notes = if include_notes {
+            s.notes.clone()
+        } else {
+            String::new()
+        };
+        let slide_len = s.text.chars().count() + notes.chars().count();
+        if !slides.is_empty() && used_chars.saturating_add(slide_len) > max_chars {
+            truncated = true;
+            has_more = true;
+            break;
+        }
+        let budget_left = max_chars.saturating_sub(used_chars);
+        let text = if s.text.chars().count() > budget_left {
+            truncated = true;
+            has_more = true;
+            truncate_chars(&s.text, budget_left)
+        } else {
+            s.text
+        };
+        let after_text = used_chars.saturating_add(text.chars().count());
+        let notes = if !notes.is_empty() && after_text + notes.chars().count() > max_chars {
+            truncated = true;
+            has_more = true;
+            truncate_chars(&notes, max_chars.saturating_sub(after_text))
+        } else {
+            notes
+        };
+        used_chars = after_text.saturating_add(notes.chars().count());
+        let text_chars = text.chars().count() + notes.chars().count();
+        actual_end = s.slide;
+        slides.push(PptxReadSlide {
+            slide: s.slide,
+            title: s.title,
+            text,
+            notes,
+            pictures: s.pictures,
+            text_chars,
+        });
+        if used_chars >= max_chars {
+            if actual_end < slide_count {
+                has_more = true;
+            }
+            break;
+        }
+    }
+
+    Ok(PptxReadResult {
+        slide_count,
+        start_slide,
+        end_slide: actual_end,
+        has_more,
+        truncated,
+        media_parts,
+        slides,
+    })
+}
+
+/// Read-only full slide text extractor (`pptx_read`) accepting either an inbox
+/// path or an imported artifact hash, with slide range pagination.
+pub struct PptxReadTool {
+    artifacts: Arc<ArtifactStore>,
+    inbox: PathBuf,
+}
+
+impl PptxReadTool {
+    pub fn new(artifacts: Arc<ArtifactStore>, inbox: impl Into<PathBuf>) -> Result<Self> {
+        let inbox = inbox.into();
+        std::fs::create_dir_all(&inbox)?;
+        let inbox = inbox.canonicalize()?;
+        Ok(Self { artifacts, inbox })
+    }
+
+    fn resolve_bytes(&self, args: &Value, user_id: &str) -> Result<(Vec<u8>, String)> {
+        let path = argument(args, "path");
+        let artifact = argument(args, "artifact");
+        match (path, artifact) {
+            (Some(path), None) => {
+                let resolved = crate::user_inbox::resolve(&self.inbox, user_id, path)?;
+                let is_pptx = resolved
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pptx"));
+                if !is_pptx {
+                    return Err(invalid("unsupported document type; use .pptx"));
+                }
+                let meta = std::fs::metadata(&resolved)?;
+                if meta.len() > MAX_PPTX_BYTES as u64 {
+                    return Err(invalid(format!(
+                        "PPTX is {} bytes; the limit is {MAX_PPTX_BYTES} bytes (32 MiB)",
+                        meta.len()
+                    )));
+                }
+                let bytes = std::fs::read(&resolved)?;
+                check_size(&bytes)?;
+                let filename = resolved
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or("deck.pptx")
+                    .to_owned();
+                Ok((bytes, filename))
+            }
+            (None, Some(hash)) => {
+                let stored = self.artifacts.load(hash)?;
+                if !is_pptx_artifact(&stored) {
+                    return Err(invalid("artifact is not a .pptx package"));
+                }
+                check_size(&stored.bytes)?;
+                Ok((stored.bytes, stored.filename))
+            }
+            (Some(_), Some(_)) => Err(invalid("provide either path or artifact, not both")),
+            (None, None) => Err(invalid("path or artifact is required")),
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for PptxReadTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "pptx_read".into(),
+            description:
+                "Extract full slide text, table cells, and speaker notes from a .pptx by inbox \
+                 path or artifact hash, paged by slide range (up to 20 slides per call). Prefer \
+                 this over pptx_inspect when reading presentation content."
+                    .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
+                    "artifact": {"type": "string", "description": "Artifact hash of an imported .pptx"},
+                    "start_slide": {"type": "integer", "minimum": 1, "description": "First 1-based slide to read (default 1)"},
+                    "end_slide": {"type": "integer", "minimum": 1, "description": "Last 1-based slide to read (inclusive; capped at 20 per call)"},
+                    "max_chars": {"type": "integer", "minimum": 100, "maximum": MAX_READ_CHARS, "description": "Character budget (default 16000, max 32000)"},
+                    "include_notes": {"type": "boolean", "description": "Include speaker notes (default true)"}
+                },
+                "additionalProperties": false
+            }),
+            external_effect: false,
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        reject_unknown_keys(
+            &args,
+            &[
+                "path",
+                "artifact",
+                "start_slide",
+                "end_slide",
+                "max_chars",
+                "include_notes",
+            ],
+        )?;
+        let start_slide = match args.get("start_slide") {
+            None => 1usize,
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| invalid("start_slide must be a positive integer"))?;
+                if n == 0 || n > MAX_SLIDES as u64 {
+                    return Err(invalid(format!("start_slide must be in 1..={MAX_SLIDES}")));
+                }
+                n as usize
+            }
+        };
+        let end_slide = match args.get("end_slide") {
+            None => None,
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| invalid("end_slide must be a positive integer"))?;
+                if (n as usize) < start_slide || n > MAX_SLIDES as u64 {
+                    return Err(invalid(format!(
+                        "end_slide must be in {start_slide}..={MAX_SLIDES}"
+                    )));
+                }
+                Some(n as usize)
+            }
+        };
+        let max_chars = match args.get("max_chars") {
+            None => DEFAULT_READ_CHARS,
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| invalid("max_chars must be an integer"))?;
+                if n < 100 {
+                    return Err(invalid("max_chars must be at least 100"));
+                }
+                (n as usize).min(MAX_READ_CHARS)
+            }
+        };
+        let include_notes = match args.get("include_notes") {
+            None => true,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| invalid("include_notes must be a boolean"))?,
+        };
+
+        let (bytes, filename) = self.resolve_bytes(&args, &context.user_id)?;
+        let result = tokio::task::spawn_blocking(move || {
+            read_slides(&bytes, start_slide, end_slide, max_chars, include_notes)
+        })
+        .await
+        .map_err(|error| SeraError::Internal(format!("PPTX read task failed: {error}")))??;
+
+        let mut content = format!(
+            "filename: {}\nslide_count: {}\nslides_returned: {}..={}\nmedia_parts: {}\nhas_more: {}\n",
+            filename,
+            result.slide_count,
+            result.start_slide,
+            result.end_slide,
+            result.media_parts,
+            result.has_more
+        );
+        if result.truncated {
+            content.push_str("truncated: true\n");
+        }
+        for s in &result.slides {
+            content.push_str(&format!("\n--- slide {} ---\n", s.slide));
+            if !s.text.trim().is_empty() {
+                content.push_str(s.text.trim());
+                content.push('\n');
+            }
+            if !s.notes.trim().is_empty() {
+                content.push_str(&format!("speaker notes:\n{}\n", s.notes.trim()));
+            }
+            if s.text_chars < 40 && (s.pictures > 0 || result.media_parts > 0) {
+                content.push_str(&format!(
+                    "[Slide {} has little/no text layer ({} text chars, {} picture shapes); \
+                     call document_index on this inbox path for OCR if it contains rendered text.]\n",
+                    s.slide, s.text_chars, s.pictures
+                ));
+            }
+        }
+        let data = serde_json::to_value(&result)?;
+        Ok(ToolOutput {
+            content,
+            data: Some(data),
+            filename: Some(filename),
             ..ToolOutput::default()
         })
     }
@@ -2348,9 +3055,105 @@ mod tests {
             harness.inbox.clone(),
         )
         .unwrap();
-        for name in ["pptx_import", "pptx_inspect", "pptx_edit"] {
+        for name in [
+            "pptx_import",
+            "pptx_inspect",
+            "pptx_read",
+            "pptx_edit",
+            "pptx_pdf",
+        ] {
             assert!(registry.is_registered(name), "{name} is not registered");
         }
+    }
+
+    #[test]
+    fn extract_slide_pages_includes_table_text_and_xml_fallback() {
+        use deckcraft_model::Table;
+        use deckcraft_model::table::{Cell, Row};
+        let mut pres = fixture();
+        let blank = defaults::layout_of_kind(&pres, LayoutType::Blank).unwrap();
+        let mut table_slide = defaults::new_slide(&mut pres, blank).unwrap();
+        let table = Table {
+            cols: vec![120.0, 120.0],
+            rows: vec![Row {
+                height: 30.0,
+                cells: vec![Cell::new("Region"), Cell::new("Italy 2026")],
+            }],
+            ..Default::default()
+        };
+        let mut tbl_shape = Shape {
+            id: ShapeId(pres.alloc_id().unwrap()),
+            name: "SummaryTable".into(),
+            xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 120.0)),
+            ..Default::default()
+        };
+        tbl_shape.kind = ShapeKind::Table(table);
+        table_slide.shapes.push(tbl_shape);
+        pres.slides.push(Arc::new(table_slide));
+
+        let bytes = deckcraft_pptx::export(&pres).unwrap();
+        let pages = extract_slide_pages(&bytes).unwrap();
+        assert_eq!(pages.len(), 4);
+        assert!(pages[3].1.contains("Region | Italy 2026"), "{}", pages[3].1);
+        let plain = slide_plain_text(&bytes, 100_000).unwrap();
+        assert!(plain.contains("Region | Italy 2026"), "{plain}");
+        // Direct XML helper unescapes entities safely.
+        let xml = r#"<a:p><a:r><a:t>Paris &amp; Milan</a:t></a:r></a:p>"#;
+        assert_eq!(extract_xml_text_runs(xml), "Paris & Milan");
+    }
+
+    #[test]
+    fn extract_slide_images_orders_substantial_and_falls_back_to_small() {
+        let images = extract_slide_images(&exported(), 4, 1_024 * 1_024);
+        // The fixture carries a tiny 1x1 PNG (< 2 KiB), so fallback returns it with slide index & mime.
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].1, "image/png");
+    }
+
+    #[tokio::test]
+    async fn pptx_read_tool_reads_by_inbox_path_and_artifact_with_range_and_bounds() {
+        let harness = harness();
+        let owner = harness.inbox.join(crate::store::ADMIN_USER_ID);
+        std::fs::create_dir_all(&owner).unwrap();
+        std::fs::write(owner.join("deck.pptx"), exported()).unwrap();
+        let hash = imported(&harness, "imported.pptx", &exported()).await;
+
+        let tool = PptxReadTool::new(harness.artifacts.clone(), &harness.inbox).unwrap();
+        // Read slide 2..=3 from inbox path directly without requiring pptx_import first.
+        let rel = format!("{}/deck.pptx", crate::store::ADMIN_USER_ID);
+        let out = tool
+            .execute(
+                json!({"path": rel, "start_slide": 2, "end_slide": 3}),
+                &context(),
+            )
+            .await
+            .unwrap();
+        let data = out.data.unwrap();
+        assert_eq!(data["slide_count"], 3);
+        assert_eq!(data["start_slide"], 2);
+        assert_eq!(data["end_slide"], 3);
+        assert!(out.content.contains("North report"), "{}", out.content);
+        assert!(out.content.contains("Alpha body"), "{}", out.content);
+        assert!(!out.content.contains("Original title"), "{}", out.content);
+
+        // Read by artifact hash without notes and assert notes omitted.
+        let out2 = tool
+            .execute(
+                json!({"artifact": hash, "start_slide": 1, "end_slide": 1, "include_notes": false}),
+                &context(),
+            )
+            .await
+            .unwrap();
+        assert!(out2.content.contains("Original title"));
+        assert!(!out2.content.contains("Speaker note"));
+        assert_eq!(out2.data.unwrap()["has_more"], true);
+
+        // Traversal outside own inbox is rejected.
+        assert!(
+            tool.execute(json!({"path": "../secret.pptx"}), &context())
+                .await
+                .is_err()
+        );
     }
 
     #[test]

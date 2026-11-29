@@ -666,6 +666,7 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
     let last_feed_start_reset = Rc::clone(&last_feed_start);
     let mut feed_reported = use_signal(|| Option::<usize>::None);
     let mut last_count = use_signal(|| 0usize);
+    let mut last_pinned_opt = use_signal(|| Option::<String>::None);
     // The conversation the scroll state was last reset for, and the last
     // transcript fingerprint. `use_effect` closures that read `session` re-run
     // on EVERY session write, so resets and growth checks compare against these.
@@ -875,6 +876,7 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
         }
         *last_mark_reset.borrow_mut() = chat_scroll::TranscriptMark::default();
         last_count.set(0);
+        last_pinned_opt.set(None);
         at_bottom.set(true);
         unseen.set(0);
         feed_anchor.set(None);
@@ -904,10 +906,18 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
     });
     use_effect(move || {
         let count = session.read().state.messages.len();
+        let tail_opt_id = session
+            .read()
+            .state
+            .messages
+            .last()
+            .filter(|message| message.role == Role::User && message.id.starts_with("opt-"))
+            .map(|message| message.id.clone());
         let own_send =
-            session.read().state.messages.last().is_some_and(|message| {
-                message.role == Role::User && message.id.starts_with("opt-")
-            });
+            chat_scroll::is_new_own_send(tail_opt_id.as_deref(), last_pinned_opt.peek().as_deref());
+        if *last_pinned_opt.peek() != tail_opt_id {
+            last_pinned_opt.set(tail_opt_id);
+        }
         let tail = session
             .read()
             .state
