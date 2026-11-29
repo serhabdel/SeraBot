@@ -65,6 +65,17 @@ pub fn scope_whatsapp_tools(
     }
 }
 
+/// A bot whose list asks the owner before `browser_click` also asks before the
+/// tools that click by other means, so a stored list written before 0.74.38
+/// cannot be walked around with them (they arrive through [`SHARED_TOOLS`]).
+pub fn extend_browser_approvals(require_approval: &mut std::collections::HashSet<String>) {
+    if require_approval.contains("browser_click") {
+        for tool in ["browser_mouse", "browser_drag", "browser_dialog"] {
+            require_approval.insert(tool.to_string());
+        }
+    }
+}
+
 /// Credential row of the WhatsApp Business connector (`conn.<id>`).
 pub const WHATSAPP_CLOUD_CREDENTIAL: &str = "conn.whatsapp";
 
@@ -202,6 +213,11 @@ pub const SHARED_TOOLS: &[&str] = &[
     "browser_pdf",
     "browser_dismiss_banners",
     "browser_forget_logins",
+    "browser_mouse",
+    "browser_drag",
+    "browser_select_text",
+    "browser_copy",
+    "browser_dialog",
     "browser_autofill",
     "watch_now",
     "firecrawl_crawl",
@@ -388,6 +404,18 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn click_approval_covers_the_other_ways_to_click() {
+        let mut gated = std::collections::HashSet::from(["browser_click".to_string()]);
+        extend_browser_approvals(&mut gated);
+        for tool in ["browser_mouse", "browser_drag", "browser_dialog"] {
+            assert!(gated.contains(tool), "{tool}");
+        }
+        let mut open = std::collections::HashSet::new();
+        extend_browser_approvals(&mut open);
+        assert!(open.is_empty());
     }
 
     #[test]

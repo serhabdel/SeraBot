@@ -1496,11 +1496,9 @@ fn browser_routes_use_their_contract_shapes() {
         BrowserController::User
     );
     for input in [
-        BrowserInput::Click { x: 10.5, y: 20.0 },
+        BrowserInput::click(10.5, 20.0),
         BrowserInput::Text { text: "hi".into() },
-        BrowserInput::Key {
-            key: "Enter".into(),
-        },
+        BrowserInput::key("Enter"),
     ] {
         client.browser_input(&input).unwrap();
     }
@@ -1553,19 +1551,16 @@ fn browser_routes_use_their_contract_shapes() {
 fn browser_input_is_validated_before_the_network() {
     use serabot_desktop::{BrowserInput, validate_browser_input};
     for bad in [
-        BrowserInput::Click { x: -1.0, y: 0.0 },
-        BrowserInput::Click {
-            x: f64::NAN,
-            y: 0.0,
-        },
-        BrowserInput::Click { x: 0.0, y: 4001.0 },
+        BrowserInput::click(-1.0, 0.0),
+        BrowserInput::click(f64::NAN, 0.0),
+        BrowserInput::click(0.0, 4001.0),
         BrowserInput::Text {
             text: String::new(),
         },
         BrowserInput::Text {
             text: "x".repeat(2001),
         },
-        BrowserInput::Key { key: "a b".into() },
+        BrowserInput::key("a b"),
         BrowserInput::Scroll { dy: 5001.0 },
         BrowserInput::Navigate {
             url: "javascript:alert(1)".into(),
@@ -1577,7 +1572,7 @@ fn browser_input_is_validated_before_the_network() {
         assert!(validate_browser_input(&bad).is_err(), "{bad:?}");
     }
     for good in [
-        BrowserInput::Click { x: 0.0, y: 4000.0 },
+        BrowserInput::click(0.0, 4000.0),
         BrowserInput::Navigate {
             url: "https://example.test/a?b=1".into(),
         },
@@ -1726,7 +1721,7 @@ fn browser_sessions_route_every_action_by_session_id() {
         BrowserController::User
     );
     client
-        .browser_session_input("work", &BrowserInput::Click { x: 1.0, y: 2.0 })
+        .browser_session_input("work", &BrowserInput::click(1.0, 2.0))
         .unwrap();
     assert_eq!(
         client.browser_session_handback("work").unwrap().controller,

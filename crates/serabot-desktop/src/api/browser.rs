@@ -95,6 +95,197 @@ pub const MAX_BROWSER_TABS: usize = 8;
 pub struct SigninBlocked {
     pub provider: String,
     pub message: String,
+    /// `needs_you` (the person can finish it) or `refused`; older servers
+    /// send neither, which reads as refused.
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+pub const MAX_BATCH_EVENTS: usize = 32;
+pub const MAX_COPY_CHARS: usize = 20_000;
+/// The largest file the page's file chooser is given.
+pub const MAX_CHOOSER_BYTES: usize = 25 * 1024 * 1024;
+
+/// The page size in CSS pixels and the device pixel ratio.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrowserViewport {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default = "one")]
+    pub dpr: f64,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl BrowserViewport {
+    /// The server's starting size.
+    pub const DEFAULT: Self = Self {
+        width: 1280,
+        height: 800,
+        dpr: 1.0,
+    };
+
+    /// The nearest size the server accepts.
+    pub fn clamped(width: f64, height: f64, dpr: f64) -> Self {
+        let finite = |v: f64, or: f64| if v.is_finite() { v } else { or };
+        Self {
+            width: finite(width, 1280.0).round().clamp(320.0, 1920.0) as u32,
+            height: finite(height, 800.0).round().clamp(240.0, 1200.0) as u32,
+            dpr: finite(dpr, 1.0).clamp(1.0, 2.0),
+        }
+    }
+}
+
+/// A JavaScript dialog waiting for an answer.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct BrowserDialog {
+    pub id: String,
+    /// `alert`, `confirm`, `prompt` or `beforeunload`.
+    pub kind: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub default_prompt: Option<String>,
+}
+
+/// The page asks for a file.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct BrowserFileChooser {
+    #[serde(default)]
+    pub mode: String,
+}
+
+/// A download the page started, waiting to be saved.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct BrowserDownloadOffer {
+    pub id: String,
+    pub filename: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub mime: Option<String>,
+}
+
+/// Reply of `POST .../input/batch`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct BrowserBatchAck {
+    #[serde(default)]
+    pub applied: u32,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub seq: u64,
+}
+
+/// `POST .../frames/config`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct FramesConfig {
+    pub q: u32,
+    pub max_w: u32,
+    pub every: u32,
+}
+
+/// Reply of `POST .../downloads/{offer}/save`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct BrowserSavedDownload {
+    pub artifact_hash: String,
+    pub filename: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+/// The CSS cursor to show, if the server's value is a known cursor name.
+/// Anything else is ignored, so page content never reaches a style attribute.
+pub fn css_cursor(name: &str) -> Option<&'static str> {
+    const CURSORS: &[&str] = &[
+        "default",
+        "pointer",
+        "text",
+        "vertical-text",
+        "crosshair",
+        "move",
+        "grab",
+        "grabbing",
+        "wait",
+        "progress",
+        "help",
+        "not-allowed",
+        "no-drop",
+        "context-menu",
+        "cell",
+        "copy",
+        "alias",
+        "col-resize",
+        "row-resize",
+        "n-resize",
+        "e-resize",
+        "s-resize",
+        "w-resize",
+        "ne-resize",
+        "nw-resize",
+        "se-resize",
+        "sw-resize",
+        "ew-resize",
+        "ns-resize",
+        "nesw-resize",
+        "nwse-resize",
+        "all-scroll",
+        "zoom-in",
+        "zoom-out",
+        "none",
+    ];
+    CURSORS.iter().copied().find(|cursor| *cursor == name)
+}
+
+/// A dialog or download offer id, safe to put in a request.
+fn valid_offer_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub(crate) fn valid_dialog(dialog: &BrowserDialog) -> bool {
+    valid_offer_id(&dialog.id)
+        && plain(&dialog.kind, 16, false)
+        && dialog.message.len() <= 16_000
+        && dialog
+            .default_prompt
+            .as_deref()
+            .is_none_or(|v| v.len() <= 16_000)
+}
+
+pub(crate) fn valid_download_offer(offer: &BrowserDownloadOffer) -> bool {
+    valid_offer_id(&offer.id)
+        && !offer.filename.is_empty()
+        && plain(&offer.filename, 256, false)
+        && plain(&offer.host, 253, false)
+        && offer.mime.as_deref().is_none_or(|v| plain(v, 128, false))
+}
+
+/// An `X-Filename` header value: header values are visible ASCII.
+fn header_filename(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .take(200)
+        .map(|c| {
+            if (c.is_ascii_graphic() && !matches!(c, '/' | '\\' | '"')) || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() || clean.chars().all(|c| c == '.') {
+        "file".to_owned()
+    } else {
+        clean.to_owned()
+    }
 }
 
 /// One monitored sign-in refusal helper (`GET /v1/browser/sessions` envelope).
@@ -136,6 +327,19 @@ pub struct BrowserSessionInfo {
     /// Host of the last explicit navigation on this session.
     #[serde(default)]
     pub last_nav_host: Option<String>,
+    // Live view (0.74.38); an older server sends none of these.
+    #[serde(default)]
+    pub loading: Option<bool>,
+    #[serde(default)]
+    pub viewport: Option<BrowserViewport>,
+    #[serde(default)]
+    pub dialog: Option<BrowserDialog>,
+    #[serde(default)]
+    pub file_chooser: Option<BrowserFileChooser>,
+    #[serde(default)]
+    pub download: Option<BrowserDownloadOffer>,
+    #[serde(default)]
+    pub cursor: Option<String>,
     pub updated_at: String,
 }
 
@@ -337,8 +541,20 @@ fn check_session(session: &BrowserSessionInfo) -> Result<(), ApiError> {
         && session.bot.as_deref().is_none_or(valid_speaker)
         && session.conversation_id.as_deref().is_none_or(valid_id)
         && session.signin_blocked.as_ref().is_none_or(|block| {
-            plain(&block.provider, 32, false) && plain(&block.message, 400, false)
+            plain(&block.provider, 32, false)
+                && plain(&block.message, 400, false)
+                && block.kind.as_deref().is_none_or(|k| plain(k, 32, false))
         })
+        && session.dialog.as_ref().is_none_or(valid_dialog)
+        && session.download.as_ref().is_none_or(valid_download_offer)
+        && session
+            .file_chooser
+            .as_ref()
+            .is_none_or(|c| plain(&c.mode, 32, false))
+        && session
+            .cursor
+            .as_deref()
+            .is_none_or(|c| plain(c, 64, false))
         && session
             .last_nav_host
             .as_deref()
@@ -584,6 +800,177 @@ impl ApiClient {
         )?;
         check_session(&info)?;
         Ok(info)
+    }
+
+    /// `POST .../input/batch` (0.74.38): pointer, wheel, key and text events
+    /// in order. Navigation is not batched. A server without the route
+    /// answers `404`, which comes back as `ApiError::Http(404)`.
+    pub fn browser_input_batch(
+        &self,
+        id: &str,
+        events: &[BrowserInput],
+    ) -> Result<BrowserBatchAck, ApiError> {
+        session_id(id)?;
+        if events.is_empty() || events.len() > MAX_BATCH_EVENTS {
+            return Err(ApiError::Validation("That browser input is not valid."));
+        }
+        for event in events {
+            if matches!(event, BrowserInput::Navigate { .. }) {
+                return Err(ApiError::Validation("That browser input is not valid."));
+            }
+            validate_browser_input(event)?;
+        }
+        #[derive(Serialize)]
+        struct Body<'a> {
+            events: &'a [BrowserInput],
+        }
+        self.panel_json(
+            Method::POST,
+            &["v1", "browser", "sessions", id, "input", "batch"],
+            Some(&Body { events }),
+        )
+    }
+
+    /// One POST of the live view whose reply body is not needed.
+    fn browser_post<B: Serialize>(&self, route: &[&str], body: &B) -> Result<(), ApiError> {
+        self.panel_exchange(Method::POST, route, Some(body))?;
+        Ok(())
+    }
+
+    /// `POST .../viewport`: resize the page.
+    pub fn browser_viewport(&self, id: &str, viewport: BrowserViewport) -> Result<(), ApiError> {
+        session_id(id)?;
+        let viewport = BrowserViewport::clamped(
+            f64::from(viewport.width),
+            f64::from(viewport.height),
+            viewport.dpr,
+        );
+        self.browser_post(&["v1", "browser", "sessions", id, "viewport"], &viewport)
+    }
+
+    /// `POST .../frames/config`: change the running frame stream.
+    pub fn browser_frames_config(&self, id: &str, config: FramesConfig) -> Result<(), ApiError> {
+        session_id(id)?;
+        self.browser_post(
+            &["v1", "browser", "sessions", id, "frames", "config"],
+            &config,
+        )
+    }
+
+    /// `POST .../dialog`: accept or dismiss the open dialog.
+    pub fn browser_dialog(
+        &self,
+        id: &str,
+        dialog: &str,
+        accept: bool,
+        prompt_text: Option<&str>,
+    ) -> Result<(), ApiError> {
+        session_id(id)?;
+        if !valid_offer_id(dialog) || prompt_text.is_some_and(|t| t.chars().count() > 2000) {
+            return Err(ApiError::Validation("That answer is not valid."));
+        }
+        #[derive(Serialize)]
+        struct Body<'a> {
+            id: &'a str,
+            accept: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            prompt_text: Option<&'a str>,
+        }
+        self.browser_post(
+            &["v1", "browser", "sessions", id, "dialog"],
+            &Body {
+                id: dialog,
+                accept,
+                prompt_text,
+            },
+        )
+    }
+
+    /// `POST .../file-chooser`: give the page one file (raw body,
+    /// `X-Filename`). A write: never replayed here.
+    pub fn browser_file_chooser(
+        &self,
+        id: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<(), ApiError> {
+        session_id(id)?;
+        if bytes.is_empty() || bytes.len() > MAX_CHOOSER_BYTES {
+            return Err(ApiError::Validation(
+                "Pick a file between 1 byte and 25 MB.",
+            ));
+        }
+        let mut url = self.endpoint.clone();
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidResponse)?
+            .clear()
+            .extend(["v1", "browser", "sessions", id, "file-chooser"]);
+        let response = self
+            .client
+            .post(url)
+            .bearer_auth(self.token.expose_secret())
+            .timeout(crate::net_policy::SLOW_TIMEOUT)
+            .header("X-Filename", header_filename(filename))
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes.to_vec())
+            .send()
+            .map_err(|_| ApiError::Transport)?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let mut body = Vec::new();
+        response
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| ApiError::Transport)?;
+        Err(rejection(status.as_u16(), &body).unwrap_or(ApiError::Http(status.as_u16())))
+    }
+
+    /// `POST .../file-chooser/cancel`.
+    pub fn browser_file_chooser_cancel(&self, id: &str) -> Result<(), ApiError> {
+        session_id(id)?;
+        self.browser_post(
+            &["v1", "browser", "sessions", id, "file-chooser", "cancel"],
+            &serde_json::json!({}),
+        )
+    }
+
+    /// `POST .../downloads/{offer}/save`: keep the offered download as an
+    /// artifact.
+    pub fn browser_download_save(
+        &self,
+        id: &str,
+        offer: &str,
+    ) -> Result<BrowserSavedDownload, ApiError> {
+        session_id(id)?;
+        if !valid_offer_id(offer) {
+            return Err(ApiError::Validation("That download is not valid."));
+        }
+        self.panel_json::<_, ()>(
+            Method::POST,
+            &["v1", "browser", "sessions", id, "downloads", offer, "save"],
+            None,
+        )
+    }
+
+    /// `POST .../copy`: the page's selected text.
+    pub fn browser_copy(&self, id: &str) -> Result<String, ApiError> {
+        session_id(id)?;
+        #[derive(Deserialize)]
+        struct Copied {
+            #[serde(default)]
+            text: String,
+        }
+        let copied: Copied = self.panel_json::<_, ()>(
+            Method::POST,
+            &["v1", "browser", "sessions", id, "copy"],
+            None,
+        )?;
+        if copied.text.chars().count() > MAX_COPY_CHARS {
+            return Err(ApiError::TooLarge);
+        }
+        Ok(copied.text)
     }
 
     /// `POST /v1/browser/sessions/{id}/close`: whether a session was closed.
@@ -850,6 +1237,7 @@ mod tests {
             message: "two
 lines"
                 .into(),
+            kind: None,
         });
         assert!(check_session(&bad).is_err());
         let plain: SessionList = serde_json::from_str(
@@ -859,6 +1247,88 @@ lines"
         .unwrap();
         assert_eq!(plain.sessions[0].idle_secs, None);
         assert!(plain.sessions[0].signin_blocked.is_none());
+    }
+
+    #[test]
+    fn live_inputs_serialize_as_the_contract_shapes() {
+        let json = |input: BrowserInput| serde_json::to_value(input).unwrap();
+        assert_eq!(
+            json(BrowserInput::click(1.0, 2.0)),
+            serde_json::json!({"type":"click","x":1.0,"y":2.0})
+        );
+        assert_eq!(
+            json(BrowserInput::Click {
+                x: 1.0,
+                y: 2.0,
+                button: Some(MouseButton::Right),
+                count: Some(2),
+                modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+            }),
+            serde_json::json!({"type":"click","x":1.0,"y":2.0,"button":"right","count":2,
+                "modifiers":["ctrl","shift"]})
+        );
+        assert_eq!(
+            json(BrowserInput::Mouse {
+                action: MouseAction::Down,
+                x: 0.0,
+                y: 0.0,
+                button: None,
+                modifiers: Vec::new(),
+            }),
+            serde_json::json!({"type":"mouse","action":"down","x":0.0,"y":0.0})
+        );
+        assert_eq!(
+            json(BrowserInput::Wheel {
+                x: None,
+                y: None,
+                dx: 0.0,
+                dy: -3.0,
+            }),
+            serde_json::json!({"type":"wheel","dx":0.0,"dy":-3.0})
+        );
+        for key in ["Enter", "F12", "Insert", "a", "/", "7", " "] {
+            assert!(valid_browser_key(key), "{key}");
+        }
+        for key in ["", "F13", "ab", "é", "\n"] {
+            assert!(!valid_browser_key(key), "{key}");
+        }
+        let mut bad = BrowserInput::click(1.0, 1.0);
+        if let BrowserInput::Click { count, .. } = &mut bad {
+            *count = Some(4);
+        }
+        assert!(validate_browser_input(&bad).is_err());
+        let wide = BrowserInput::Wheel {
+            x: None,
+            y: None,
+            dx: 5001.0,
+            dy: 0.0,
+        };
+        assert!(validate_browser_input(&wide).is_err());
+    }
+
+    #[test]
+    fn live_session_fields_parse_and_filenames_are_header_safe() {
+        let info: BrowserSessionInfo = serde_json::from_str(
+            r#"{"id":"default","profile_name":"Default","active":true,"controller":"user",
+            "updated_at":"x","loading":false,"cursor":"pointer",
+            "viewport":{"width":800,"height":600,"dpr":2},
+            "dialog":{"id":"d1","kind":"prompt","message":"a\nb"},
+            "file_chooser":{"mode":"selectSingle"},
+            "download":{"id":"f1","filename":"a.pdf","host":"files.example","mime":"application/pdf"},
+            "signin_blocked":{"provider":"x","message":"Finish it.","kind":"needs_you"}}"#,
+        )
+        .unwrap();
+        assert!(check_session(&info).is_ok());
+        let mut bad = info.clone();
+        if let Some(offer) = bad.download.as_mut() {
+            offer.id = "../x".into();
+        }
+        assert!(check_session(&bad).is_err());
+        assert_eq!(header_filename("r\u{e9}sum\u{e9}\r\n.pdf"), "r_sum___.pdf");
+        assert_eq!(header_filename("../.."), ".._..");
+        assert_eq!(header_filename(".."), "file");
+        assert_eq!(css_cursor("pointer"), Some("pointer"));
+        assert_eq!(css_cursor("url(x), auto"), None);
     }
 
     #[test]

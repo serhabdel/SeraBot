@@ -249,15 +249,136 @@ pub struct BrowserInfo {
     pub updated_at: String,
 }
 
-/// `POST /v1/browser/input`. Coordinates are screenshot pixels.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseAction {
+    Move,
+    Down,
+    Up,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Modifier {
+    Ctrl,
+    Shift,
+    Alt,
+    Meta,
+}
+
+/// `POST /v1/browser/sessions/{id}/input` (and `input/batch`). Coordinates
+/// are viewport pixels (screenshot pixels on a server without a viewport).
+/// Optional fields are left out when unset, so a plain click, key or scroll
+/// reads the same as it did before 0.74.38.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum BrowserInput {
-    Click { x: f64, y: f64 },
-    Text { text: String },
-    Key { key: String },
-    Scroll { dy: f64 },
-    Navigate { url: String },
+    Click {
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        button: Option<MouseButton>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u8>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<Modifier>,
+    },
+    Mouse {
+        action: MouseAction,
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        button: Option<MouseButton>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<Modifier>,
+    },
+    Wheel {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        dx: f64,
+        dy: f64,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<Modifier>,
+    },
+    Scroll {
+        dy: f64,
+    },
+    Navigate {
+        url: String,
+    },
+}
+
+impl BrowserInput {
+    /// A plain left click.
+    pub fn click(x: f64, y: f64) -> Self {
+        Self::Click {
+            x,
+            y,
+            button: None,
+            count: None,
+            modifiers: Vec::new(),
+        }
+    }
+
+    /// One key without modifiers.
+    pub fn key(key: impl Into<String>) -> Self {
+        Self::Key {
+            key: key.into(),
+            modifiers: Vec::new(),
+        }
+    }
+}
+
+/// The named keys the server presses; besides these, one printable ASCII
+/// character.
+pub const BROWSER_KEYS: &[&str] = &[
+    "Enter",
+    "Tab",
+    "Escape",
+    "Backspace",
+    "Delete",
+    "Insert",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+];
+
+pub fn valid_browser_key(key: &str) -> bool {
+    BROWSER_KEYS.contains(&key)
+        || matches!(key.as_bytes(), [b] if b.is_ascii_graphic() || *b == b' ')
 }
 
 #[derive(Deserialize)]
@@ -471,19 +592,21 @@ pub fn validate_vault_put(name: &str, input: &VaultPut) -> Result<(), ApiError> 
 }
 
 pub fn validate_browser_input(input: &BrowserInput) -> Result<(), ApiError> {
+    let coord = |v: f64| v.is_finite() && (0.0..=MAX_COORD).contains(&v);
+    let delta = |v: f64| v.is_finite() && v.abs() <= MAX_SCROLL;
     let ok = match input {
-        BrowserInput::Click { x, y } => [x, y]
-            .iter()
-            .all(|v| v.is_finite() && (0.0..=MAX_COORD).contains(*v)),
+        BrowserInput::Click { x, y, count, .. } => {
+            coord(*x) && coord(*y) && count.is_none_or(|n| (1..=3).contains(&n))
+        }
+        BrowserInput::Mouse { x, y, .. } => coord(*x) && coord(*y),
+        BrowserInput::Wheel { x, y, dx, dy } => {
+            x.is_none_or(coord) && y.is_none_or(coord) && delta(*dx) && delta(*dy)
+        }
         BrowserInput::Text { text } => {
             !text.is_empty() && text.chars().count() <= MAX_INPUT_TEXT_CHARS
         }
-        BrowserInput::Key { key } => {
-            !key.is_empty()
-                && key.chars().count() <= 32
-                && !key.chars().any(|c| c.is_control() || c.is_whitespace())
-        }
-        BrowserInput::Scroll { dy } => dy.is_finite() && dy.abs() <= MAX_SCROLL,
+        BrowserInput::Key { key, modifiers } => valid_browser_key(key) && modifiers.len() <= 4,
+        BrowserInput::Scroll { dy } => delta(*dy),
         BrowserInput::Navigate { url } => {
             (url.starts_with("https://") || url.starts_with("http://"))
                 && url.chars().count() <= MAX_URL_CHARS
@@ -878,7 +1001,7 @@ impl ApiClient {
 /// 400/404/409/422 keep the message; 422 and 502-504 keep the code too, so the
 /// panel can tell an upstream outage from a rejected key. Anything else, or any
 /// text that is not short and plain, is a bare status.
-fn rejection(status: u16, bytes: &[u8]) -> Option<ApiError> {
+pub(super) fn rejection(status: u16, bytes: &[u8]) -> Option<ApiError> {
     if !matches!(status, 400 | 404 | 409 | 422 | 502..=504) {
         return None;
     }

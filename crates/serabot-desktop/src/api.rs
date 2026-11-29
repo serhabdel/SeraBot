@@ -372,6 +372,11 @@ pub const SPECIALIST_TOOLS: &[&str] = &[
     "browser_close",
     "browser_tabs",
     "browser_new_tab",
+    "browser_mouse",
+    "browser_drag",
+    "browser_select_text",
+    "browser_copy",
+    "browser_dialog",
     "vault_list",
     "google_drive_list",
     "google_sheets_read",
@@ -1964,6 +1969,100 @@ pub struct SocialPlatformInfo {
     pub url: String,
     #[serde(default)]
     pub domain: String,
+    /// `signed_in`, `needs_you`, `refused` or `unknown` (0.74.38); older
+    /// servers send nothing.
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub checked_at: Option<String>,
+}
+
+/// The sites a person signs in to in the server browser. Google (and YouTube)
+/// refuse it and go through the Google connector instead.
+pub const SOCIAL_SITES: [(&str, &str, &str, &str); 4] = [
+    (
+        "linkedin",
+        "LinkedIn",
+        "https://www.linkedin.com/login",
+        "linkedin.com",
+    ),
+    (
+        "instagram",
+        "Instagram",
+        "https://www.instagram.com/accounts/login/",
+        "instagram.com",
+    ),
+    ("x", "X", "https://x.com/i/flow/login", "x.com"),
+    (
+        "facebook",
+        "Facebook",
+        "https://www.facebook.com/login",
+        "facebook.com",
+    ),
+];
+
+/// The four sites in a fixed order, with whatever the server said about each.
+/// Anything else it lists is left out.
+pub fn social_platforms(reported: &[SocialPlatformInfo]) -> Vec<SocialPlatformInfo> {
+    SOCIAL_SITES
+        .iter()
+        .map(|(id, name, url, domain)| {
+            let found = reported.iter().find(|p| p.id == *id);
+            let mut platform = found.cloned().unwrap_or_default();
+            platform.id = (*id).to_owned();
+            for (field, fallback) in [
+                (&mut platform.name, name),
+                (&mut platform.url, url),
+                (&mut platform.domain, domain),
+            ] {
+                if field.trim().is_empty() {
+                    *field = (*fallback).to_owned();
+                }
+            }
+            platform
+        })
+        .collect()
+}
+
+/// How a site's card reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocialState {
+    SignedIn,
+    NeedsYou,
+    Refused,
+    Unknown,
+}
+
+impl SocialState {
+    pub fn of(platform: &SocialPlatformInfo) -> Self {
+        match platform.state.as_deref() {
+            Some("signed_in") => Self::SignedIn,
+            Some("needs_you") => Self::NeedsYou,
+            Some("refused") => Self::Refused,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SignedIn => "Signed in",
+            Self::NeedsYou => "Needs you",
+            Self::Refused => "Refused",
+            Self::Unknown => "Not checked",
+        }
+    }
+
+    /// What the card's button does.
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::SignedIn => "Open",
+            Self::NeedsYou => "Finish sign-in",
+            Self::Refused => "Try again",
+            Self::Unknown => "Sign in / Open",
+        }
+    }
 }
 
 /// Status of the persistent `social` browser profile (`GET /v1/browser/social/status`).
@@ -10367,6 +10466,26 @@ mod mail_workspace_tests {
         assert_eq!(status.platforms[0].id, "linkedin");
         assert_eq!(status.platforms[0].url, "https://www.linkedin.com/login");
         assert_eq!(status.platforms[0].domain, "linkedin.com");
+        // An older server says nothing about the sign-in; Google is not
+        // offered even when listed.
+        let mut listed = status.platforms.clone();
+        listed.push(SocialPlatformInfo {
+            id: "google".into(),
+            ..Default::default()
+        });
+        listed.push(SocialPlatformInfo {
+            id: "x".into(),
+            state: Some("needs_you".into()),
+            ..Default::default()
+        });
+        let shown = social_platforms(&listed);
+        assert_eq!(
+            shown.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["linkedin", "instagram", "x", "facebook"]
+        );
+        assert_eq!(SocialState::of(&shown[0]), SocialState::Unknown);
+        assert_eq!(SocialState::of(&shown[2]), SocialState::NeedsYou);
+        assert_eq!(shown[2].name, "X");
 
         let opened = client_for(serve_once(json_response(
             r#"{"id":"social","profile_name":"Social","active":true,"url":"https://www.linkedin.com/login"}"#,

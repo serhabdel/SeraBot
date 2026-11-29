@@ -141,6 +141,8 @@ impl Runtime {
             is_whatsapp_bot && self.whatsapp_cloud_connected(&user),
             |tool| self.gateway.is_registered(tool),
         );
+        let mut require_approval = bot.config.require_approval.iter().cloned().collect();
+        crate::collaboration::extend_browser_approvals(&mut require_approval);
         Ok(ToolContext {
             user_id: user.clone(),
             actor: user,
@@ -149,7 +151,7 @@ impl Runtime {
             turn_id: Some(turn.id.clone()),
             conversation_id: Some(turn.conversation_id.clone()),
             allowed_tools,
-            require_approval: bot.config.require_approval.iter().cloned().collect(),
+            require_approval,
         })
     }
 

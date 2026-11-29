@@ -16,6 +16,8 @@ pub struct SigninBlock {
     pub provider: &'static str,
     /// Shown to the owner above the live view.
     pub message: &'static str,
+    /// `needs_you` (the owner can finish it) or `refused`.
+    pub kind: &'static str,
     #[serde(skip)]
     pub bot_note: &'static str,
 }
@@ -25,8 +27,21 @@ struct Rule {
     host: &'static str,
     /// The page path must contain one of these.
     path_markers: &'static [&'static str],
+    kind: &'static str,
     message: &'static str,
     bot_note: &'static str,
+}
+
+const NEEDS_YOU: &str = "needs_you";
+const REFUSED: &str = "refused";
+
+/// The model's note on any Google sign-in page, refused yet or not.
+pub const GOOGLE_SIGNIN_NOTE: &str = "this is a Google sign-in page, and Google refuses sign-in from this server browser. Do not sign in here; tell the owner to use the Google connector (Connectors → Google) for Gmail, Drive and Calendar.";
+
+/// Whether the URL is a page of Google's sign-in host.
+pub fn is_google_signin(url: &str) -> bool {
+    Url::parse(url)
+        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("accounts.google.com"))
 }
 
 const RULES: &[Rule] = &[
@@ -35,13 +50,15 @@ const RULES: &[Rule] = &[
         host: "accounts.google.com",
         // Matches both `/signin/rejected` and `/v3/signin/rejected`.
         path_markers: &["/signin/rejected"],
-        message: "Google refused sign-in from this automated server browser. Use the Google connector (Connectors → Google) for Gmail/Drive/Calendar, sign in from a regular browser on your PC, or try once in the Browser tab's Social profile (Browser → Social accounts) — if Google still refuses, stop and use the connector.",
+        kind: REFUSED,
+        message: "Google refuses sign-in from SeraBot's server browser. Use the Google connector (Connectors → Google) for Gmail, Drive and Calendar.",
         bot_note: "Google refused the sign-in from this automated browser (\"This browser or app may not be secure\"). Do not retry the login or look for another way past it. Tell the owner to use the Google connector (Connectors → Google) for Gmail, Drive and Calendar instead.",
     },
     Rule {
         provider: "linkedin",
         host: "www.linkedin.com",
         path_markers: &["/checkpoint/challenge", "/checkpoint/lg/"],
+        kind: NEEDS_YOU,
         message: "LinkedIn asked for a verification checkpoint. Complete the verification in the Browser tab, then hand control back to the bot.",
         bot_note: "LinkedIn presented a verification checkpoint. Stop immediately — never retry or try to bypass it. Instruct the owner to complete verification in the Browser tab.",
     },
@@ -49,6 +66,7 @@ const RULES: &[Rule] = &[
         provider: "instagram",
         host: "www.instagram.com",
         path_markers: &["/challenge/", "/accounts/suspended/"],
+        kind: NEEDS_YOU,
         message: "Instagram asked for a security challenge or account verification. Complete the verification in the Browser tab, then hand control back to the bot.",
         bot_note: "Instagram presented a security challenge or account check. Stop immediately — never retry or try to bypass it. Instruct the owner to complete verification in the Browser tab.",
     },
@@ -56,6 +74,7 @@ const RULES: &[Rule] = &[
         provider: "x",
         host: "x.com",
         path_markers: &["/account/access"],
+        kind: NEEDS_YOU,
         message: "X asked for an account access verification. Complete the verification in the Browser tab, then hand control back to the bot.",
         bot_note: "X presented an account access verification. Stop immediately — never retry or try to bypass it. Instruct the owner to complete verification in the Browser tab.",
     },
@@ -63,6 +82,7 @@ const RULES: &[Rule] = &[
         provider: "facebook",
         host: "www.facebook.com",
         path_markers: &["/checkpoint/"],
+        kind: NEEDS_YOU,
         message: "Facebook asked for a security checkpoint. Complete the verification in the Browser tab, then hand control back to the bot.",
         bot_note: "Facebook presented a security checkpoint. Stop immediately — never retry or try to bypass it. Instruct the owner to complete verification in the Browser tab.",
     },
@@ -106,6 +126,7 @@ pub fn signin_block_hint(url: &str) -> Option<SigninBlock> {
         .map(|rule| SigninBlock {
             provider: rule.provider,
             message: rule.message,
+            kind: rule.kind,
             bot_note: rule.bot_note,
         })
 }
@@ -121,7 +142,8 @@ mod tests {
         )
         .expect("the v3 refusal page");
         assert_eq!(block.provider, "google");
-        assert!(block.message.contains("Google refused sign-in"));
+        assert!(block.message.contains("Google refuses sign-in"));
+        assert_eq!(block.kind, "refused");
         assert!(block.bot_note.contains("Do not retry"));
         assert!(signin_block_hint("https://accounts.google.com/signin/rejected").is_some());
         assert!(signin_block_hint("https://ACCOUNTS.google.com/signin/rejected").is_some());
@@ -156,6 +178,7 @@ mod tests {
             let block =
                 signin_block_hint(url).unwrap_or_else(|| panic!("expected block for {url}"));
             assert_eq!(block.provider, expected_provider);
+            assert_eq!(block.kind, "needs_you");
             assert!(
                 block.message.contains("Browser"),
                 "message for {expected_provider} should mention Browser"
@@ -193,10 +216,11 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_sees_only_provider_and_message() {
+    fn the_owner_sees_provider_message_and_kind() {
         let block = signin_block_hint("https://accounts.google.com/signin/rejected").unwrap();
         let value = serde_json::to_value(block).unwrap();
-        assert_eq!(value.as_object().unwrap().len(), 2);
+        assert_eq!(value.as_object().unwrap().len(), 3);
+        assert_eq!(value["kind"], "refused");
         assert_eq!(value["provider"], "google");
         assert_eq!(value["message"], block.message);
     }

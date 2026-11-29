@@ -12,7 +12,7 @@
 
 use crate::ui::{BrandLogo, Icon};
 use crate::ui_composio::ComposioCard;
-use crate::ui_connectors::{ConnectorCard, GoogleSetupCard, SocialAccountsCard};
+use crate::ui_connectors::{ConnectorCard, GoogleConnectCard, GoogleSetupCard, SocialAccountsCard};
 use crate::ui_marketplace::{MarketplaceTab, PluginSheet};
 use crate::ui_mcp_accounts::GithubCard;
 use crate::ui_whatsapp_link::WhatsappLinkCard;
@@ -418,6 +418,7 @@ fn InstalledTab(
             "x.com",
             "facebook",
             "youtube",
+            "google",
             "marketer",
         ]
         .iter()
@@ -493,6 +494,7 @@ fn InstalledTab(
             if show_social {
                 h2 { class: "connector-suite-title", "Social" }
                 SocialAccountsCard { session }
+                GoogleConnectCard { session }
             }
             for (suite, cards) in available {
                 h2 { key: "{suite}", class: "connector-suite-title", "{suite}" }

@@ -42,6 +42,19 @@ tools = [
   "browser_upload",
   "browser_wait",
   "browser_scroll",
+  "browser_hover",
+  "browser_mouse",
+  "browser_drag",
+  "browser_select_text",
+  "browser_copy",
+  "browser_dialog",
 ]
-require_approval = ["browser_click", "browser_type", "browser_press"]
+require_approval = [
+  "browser_click",
+  "browser_type",
+  "browser_press",
+  "browser_mouse",
+  "browser_drag",
+  "browser_dialog",
+]
 enabled = true

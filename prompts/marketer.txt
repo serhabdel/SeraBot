@@ -21,7 +21,7 @@ Tools (built-in, no external effect unless noted):
 - rag_search for the owner's documents and brand notes. memory_save only for brand facts the owner confirms.
 - deck_build creates a PDF deck and a text-only PPTX from a spec. docx_build and xlsx_build create a plan document or a content calendar. Each returns an artifact hash; report it exactly.
 - tavily_search and fetch_url read public pages for market context. Cite the URL and date.
-- `browser_*` tools inspect and interact with the owner's social browser profile (`social`); `browser_upload` attaches approved media.
+- `browser_*` tools inspect and interact with the owner's social browser profile (`social`); `browser_upload` attaches approved media. Accepting a dialog, dragging or clicking by position can publish too, so the confirmation rule above covers them. Google and YouTube sign-in does not work in this browser: ask the owner to use the Google connector.
 - To put a file in the chat, call ask_teammate with main or maker and the artifact hash. Do not stop because you cannot attach it yourself.
 
 On-demand skills:

@@ -365,7 +365,49 @@ pub struct KeyDef {
     pub text: Option<String>,
 }
 
-/// Keys the bot or the user may press. No modifier chords on purpose.
+/// US-layout punctuation: `(character, shifted, code, virtual key)`.
+const PUNCTUATION: &[(char, char, &str, i64)] = &[
+    (';', ':', "Semicolon", 186),
+    ('=', '+', "Equal", 187),
+    (',', '<', "Comma", 188),
+    ('-', '_', "Minus", 189),
+    ('.', '>', "Period", 190),
+    ('/', '?', "Slash", 191),
+    ('`', '~', "Backquote", 192),
+    ('[', '{', "BracketLeft", 219),
+    ('\\', '|', "Backslash", 220),
+    (']', '}', "BracketRight", 221),
+    ('\'', '"', "Quote", 222),
+];
+
+/// Shift + digit, in digit order.
+const SHIFTED_DIGITS: &str = ")!@#$%^&*(";
+
+/// The same key with Shift held: letters, digits and punctuation type their
+/// upper character.
+pub fn shifted_key(mut def: KeyDef) -> KeyDef {
+    let mut chars = def.key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return def;
+    };
+    let upper = if c.is_ascii_alphabetic() {
+        Some(c.to_ascii_uppercase())
+    } else if let Some(digit) = c.to_digit(10) {
+        SHIFTED_DIGITS.chars().nth(digit as usize)
+    } else {
+        PUNCTUATION
+            .iter()
+            .find(|entry| entry.0 == c)
+            .map(|entry| entry.1)
+    };
+    if let Some(upper) = upper {
+        def.key = upper.to_string();
+        def.text = Some(upper.to_string());
+    }
+    def
+}
+
+/// Keys the bot or the user may press. Modifiers are passed apart from the name.
 pub fn key_def(name: &str) -> Option<KeyDef> {
     let make = |key: &str, code: &str, vk: i64, text: Option<&str>| KeyDef {
         key: key.into(),
@@ -373,8 +415,22 @@ pub fn key_def(name: &str) -> Option<KeyDef> {
         windows_virtual_key_code: vk,
         text: text.map(str::to_owned),
     };
-    let lower = name.trim().to_ascii_lowercase();
+    let lower = if name == " " {
+        name.to_owned()
+    } else {
+        name.trim().to_ascii_lowercase()
+    };
+    if let Some(number) = lower
+        .strip_prefix('f')
+        .filter(|n| !n.starts_with(['0', '+']))
+        .and_then(|n| n.parse::<i64>().ok())
+        .filter(|n| (1..=12).contains(n))
+    {
+        let key = format!("F{number}");
+        return Some(make(&key, &key, 111 + number, None));
+    }
     let def = match lower.as_str() {
+        "insert" => make("Insert", "Insert", 45, None),
         "enter" | "return" => make("Enter", "Enter", 13, Some("\r")),
         "tab" => make("Tab", "Tab", 9, None),
         "escape" | "esc" => make("Escape", "Escape", 27, None),
@@ -407,6 +463,22 @@ pub fn key_def(name: &str) -> Option<KeyDef> {
                     c as i64,
                     Some(&c.to_string()),
                 ),
+                (Some(c), None) => {
+                    let text = c.to_string();
+                    if let Some(&(_, _, code, vk)) = PUNCTUATION.iter().find(|p| p.0 == c) {
+                        make(&text, code, vk, Some(&text))
+                    } else if let Some(&(_, _, code, vk)) = PUNCTUATION.iter().find(|p| p.1 == c) {
+                        make(&text, code, vk, Some(&text))
+                    } else {
+                        let digit = SHIFTED_DIGITS.chars().position(|s| s == c)?;
+                        make(
+                            &text,
+                            &format!("Digit{digit}"),
+                            48 + digit as i64,
+                            Some(&text),
+                        )
+                    }
+                }
                 _ => return None,
             }
         }
@@ -516,6 +588,24 @@ mod tests {
         assert!(key_def("Control+C").is_none());
         assert!(key_def("F13").is_none());
         assert!(key_def("").is_none());
+    }
+
+    #[test]
+    fn function_keys_punctuation_and_shift() {
+        assert_eq!(key_def("F1").unwrap().windows_virtual_key_code, 112);
+        assert_eq!(key_def("f12").unwrap().windows_virtual_key_code, 123);
+        assert_eq!(key_def("f").unwrap().code, "KeyF");
+        assert_eq!(key_def("Insert").unwrap().windows_virtual_key_code, 45);
+        assert_eq!(key_def(" ").unwrap().code, "Space");
+        for c in ('!'..='~').filter(char::is_ascii_punctuation) {
+            assert!(key_def(&c.to_string()).is_some(), "{c}");
+        }
+        assert_eq!(key_def("?").unwrap().code, "Slash");
+        assert_eq!(key_def("@").unwrap().code, "Digit2");
+        assert_eq!(shifted_key(key_def("a").unwrap()).key, "A");
+        assert_eq!(shifted_key(key_def("1").unwrap()).key, "!");
+        assert_eq!(shifted_key(key_def("/").unwrap()).key, "?");
+        assert_eq!(shifted_key(key_def("Enter").unwrap()).key, "Enter");
     }
 }
 

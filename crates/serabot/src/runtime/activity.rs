@@ -555,6 +555,11 @@ pub(super) fn describe_step(tool: &str, args: &Value, bot_label: Option<&str>) -
         "browser_check" => ("pointer", "Ticking a box".into()),
         "browser_scroll" => ("pointer", "Scrolling the page".into()),
         "browser_hover" => ("pointer", "Hovering over an element".into()),
+        "browser_mouse" => ("pointer", "Using the mouse".into()),
+        "browser_drag" => ("pointer", "Dragging on the page".into()),
+        "browser_select_text" => ("pointer", "Selecting text".into()),
+        "browser_copy" => ("eye", "Copying the selected text".into()),
+        "browser_dialog" => ("pointer", "Answering a page dialog".into()),
         "browser_upload" => ("pointer", "Attaching a file to a form".into()),
         "browser_download" => (
             "file",

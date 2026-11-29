@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, broadcast};
 use zeroize::Zeroizing;
 
+use super::accounts::AccountStatus;
 use super::banners::BannerCandidate;
 use super::outline::Outline;
 use super::signin::{SigninBlock, signin_block_hint};
@@ -23,6 +24,11 @@ use crate::error::{Result, SeraError};
 use url::Url;
 
 pub const MAX_SECRETS_TRACKED: usize = 16;
+/// Shortest piece of a secret that counts as leaking it.
+const MIN_SECRET_PIECE: usize = 8;
+/// Files and bytes one session keeps for the page's uploads.
+pub const MAX_UPLOAD_FILES: usize = 20;
+pub const MAX_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageInfo {
@@ -90,6 +96,117 @@ pub struct Download {
     pub filename: String,
     pub mime: String,
     pub bytes: Vec<u8>,
+}
+
+/// Page size in CSS pixels and the device pixel ratio.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+    pub dpr: f64,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 800,
+            dpr: 1.0,
+        }
+    }
+}
+
+/// One raw pointer event; `Click` is a press and release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseAction {
+    Move,
+    Down,
+    Up,
+    Click,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseButton {
+    /// A move with no button held.
+    None,
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
+/// Modifier keys held during a mouse, wheel or key event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Modifiers {
+    pub alt: bool,
+    pub ctrl: bool,
+    pub meta: bool,
+    pub shift: bool,
+}
+
+impl Modifiers {
+    /// The DevTools `modifiers` bit mask.
+    pub fn bits(self) -> u8 {
+        u8::from(self.alt)
+            | u8::from(self.ctrl) << 1
+            | u8::from(self.meta) << 2
+            | u8::from(self.shift) << 3
+    }
+}
+
+/// A JavaScript dialog waiting for an answer.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DialogInfo {
+    pub id: String,
+    /// Host of the page that opened it; empty when it has none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    /// `alert`, `confirm`, `prompt` or `beforeunload`.
+    pub kind: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_prompt: Option<String>,
+}
+
+/// A download the page started. Its URL stays inside the backend.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DownloadOffer {
+    pub id: String,
+    pub filename: String,
+    pub host: String,
+    pub mime: String,
+}
+
+/// An open file chooser.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ChooserInfo {
+    /// `selectSingle` or `selectMultiple`.
+    pub mode: String,
+}
+
+/// Everything the live view shows besides the frames.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LiveState {
+    pub loading: bool,
+    pub url: String,
+    pub title: String,
+    /// Label of the active tab.
+    pub tab: String,
+    /// Grows whenever the tab list changes.
+    pub tabs_rev: u64,
+    pub controller: Controller,
+    /// CSS cursor under the pointer.
+    pub cursor: String,
+    pub viewport: Viewport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<DialogInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_chooser: Option<ChooserInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download: Option<DownloadOffer>,
 }
 
 /// One live browser page. Implemented by the Chromium/CDP backend and by a
@@ -162,7 +279,8 @@ pub trait BrowserBackend: Send + Sync {
     async fn scroll_to_ref(&self, _reference: &str) -> Result<()> {
         Err(unsupported("scrolling"))
     }
-    /// Set a file input to one file. The caller owns the file and deletes it afterwards.
+    /// Set a file input to one file. The browser reads it later, so the caller
+    /// keeps it for the session ([`Lease::stage_upload`]).
     async fn upload_ref(&self, _reference: &str, _path: &Path) -> Result<()> {
         Err(unsupported("file uploads"))
     }
@@ -225,6 +343,83 @@ pub trait BrowserBackend: Send + Sync {
     async fn screenshot_jpeg_quality(&self, max_quality: u32) -> Result<Vec<u8>> {
         let _ = max_quality;
         self.screenshot_jpeg().await
+    }
+    /// A pointer event at viewport pixels; `count` is the click count.
+    async fn mouse(
+        &self,
+        _action: MouseAction,
+        _x: f64,
+        _y: f64,
+        _button: MouseButton,
+        _count: u32,
+        _mods: Modifiers,
+    ) -> Result<()> {
+        Err(unsupported("mouse input"))
+    }
+    /// A wheel event at viewport pixels.
+    async fn wheel(&self, _x: f64, _y: f64, _dx: f64, _dy: f64, _mods: Modifiers) -> Result<()> {
+        Err(unsupported("wheel input"))
+    }
+    /// Press one key with modifiers held.
+    async fn press_chord(&self, _key: &str, _mods: Modifiers) -> Result<()> {
+        Err(unsupported("key combinations"))
+    }
+    /// Resize the page; returns the viewport actually applied.
+    async fn set_viewport(&self, _viewport: Viewport) -> Result<Viewport> {
+        Err(unsupported("resizing the page"))
+    }
+    async fn viewport(&self) -> Result<Viewport> {
+        Err(unsupported("reading the page size"))
+    }
+    async fn live_state(&self) -> Result<LiveState> {
+        Err(unsupported("live state"))
+    }
+    /// Changes of [`BrowserBackend::live_state`] as they happen.
+    async fn state_events(&self) -> Result<broadcast::Receiver<LiveState>> {
+        Err(unsupported("live state"))
+    }
+    /// Who drives the session now, for [`LiveState::controller`].
+    fn note_controller(&self, _controller: Controller) {}
+    /// Screencast JPEG quality, maximum width and "every nth frame".
+    async fn frames_config(&self, _quality: u32, _max_width: u32, _every_nth: u32) -> Result<()> {
+        Err(unsupported("live frames"))
+    }
+    /// Keep dialog `id` open while its approval is pending (bounded).
+    fn hold_dialog(&self, _id: &str) {}
+    /// Whether a held dialog is open: such a session is not closed as idle.
+    fn holding_dialog(&self) -> bool {
+        false
+    }
+    /// Accept or dismiss the open dialog `id`; `text` answers a prompt.
+    async fn answer_dialog(&self, _id: &str, _accept: bool, _text: Option<&str>) -> Result<()> {
+        Err(unsupported("dialogs"))
+    }
+    /// Give the open file chooser one file, kept as for `upload_ref`.
+    async fn chooser_set_file(&self, _path: &Path) -> Result<()> {
+        Err(unsupported("file uploads"))
+    }
+    async fn chooser_cancel(&self) -> Result<()> {
+        Err(unsupported("file uploads"))
+    }
+    /// The URL behind download offer `id`. Server-side only.
+    async fn download_offer(&self, _id: &str) -> Result<String> {
+        Err(unsupported("downloads"))
+    }
+    /// The selected text of the page, at most `max_chars`.
+    async fn selection_text(&self, _max_chars: usize) -> Result<String> {
+        Err(unsupported("reading the selection"))
+    }
+    /// Select the text of an element, or with `all` its whole content.
+    async fn select_text_ref(&self, _reference: &str, _all: bool) -> Result<()> {
+        Err(unsupported("selecting text"))
+    }
+    /// The CSS cursor at viewport pixels.
+    async fn cursor_at(&self, _x: f64, _y: f64) -> Result<String> {
+        Err(unsupported("reading the cursor"))
+    }
+    /// Image pixels per CSS pixel of the last screenshot.
+    fn last_shot_scale(&self) -> f64 {
+        1.0
     }
 }
 
@@ -305,6 +500,16 @@ pub struct Driver<'a> {
 
 type SessionKey = (String, String);
 
+/// What was last seen about a profile's sign-ins. Kept in memory and outlives
+/// the session, so a closed browser still tells where it was refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SigninMemory {
+    /// The last provider refusal page seen, and when.
+    pub block: Option<(SigninBlock, DateTime<Utc>)>,
+    /// The result of the last account check, and when.
+    pub accounts: Option<(Vec<AccountStatus>, DateTime<Utc>)>,
+}
+
 fn key(user_id: &str, profile_id: &str) -> SessionKey {
     (user_id.to_owned(), profile_id.to_owned())
 }
@@ -340,6 +545,57 @@ struct SessionState {
     bot: Option<String>,
     conversation_id: Option<String>,
     last_nav_host: Option<String>,
+    uploads: Uploads,
+}
+
+/// Files handed to the page. Chromium reads them when the page does, so they
+/// stay until the session is dropped.
+#[derive(Default)]
+struct Uploads {
+    dir: Option<PathBuf>,
+    /// `(path, bytes)` of each kept file.
+    files: Vec<(PathBuf, u64)>,
+    next: u64,
+}
+
+impl Drop for Uploads {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn create_owner_only_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Remove upload and download folders an earlier run left behind in
+/// `<base>/.tmp/<user>`. Only for startup, before any browser runs.
+pub fn clean_stale_temp(base: &Path) {
+    let Ok(users) = std::fs::read_dir(base.join(".tmp")) else {
+        return;
+    };
+    for user in users.flatten() {
+        let Ok(entries) = std::fs::read_dir(user.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if (name.starts_with("ul-") || name.starts_with("dl-"))
+                && let Err(error) = std::fs::remove_dir_all(entry.path())
+            {
+                tracing::warn!(%error, "browser: cannot remove a stale temp folder");
+            }
+        }
+    }
 }
 
 /// The registrable host of a public http(s) navigation, without a `www.` prefix.
@@ -373,6 +629,7 @@ impl Session {
                 bot: None,
                 conversation_id: None,
                 last_nav_host: None,
+                uploads: Uploads::default(),
             }),
             op: Arc::new(Mutex::new(())),
         }
@@ -418,6 +675,64 @@ impl Lease {
     /// Remember the host of an explicit navigation for the owner console.
     pub fn note_navigation(&self, url: &str) {
         self.session.note_navigation(url);
+    }
+
+    /// Keep a copy of a file for this session, under `root`, in an owner-only
+    /// folder. At most [`MAX_UPLOAD_FILES`] files and [`MAX_UPLOAD_BYTES`].
+    pub fn stage_upload(&self, root: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf> {
+        let size = bytes.len() as u64;
+        self.session.with_state(|state| {
+            let uploads = &mut state.uploads;
+            let used: u64 = uploads.files.iter().map(|(_, size)| size).sum();
+            if uploads.files.len() >= MAX_UPLOAD_FILES
+                || used.saturating_add(size) > MAX_UPLOAD_BYTES
+            {
+                return Err(SeraError::Validation(
+                    "this browser session holds too many uploaded files; close the browser and open it again"
+                        .into(),
+                ));
+            }
+            let dir = uploads
+                .dir
+                .get_or_insert_with(|| root.join(format!("ul-{}", uuid::Uuid::new_v4().simple())))
+                .clone();
+            create_owner_only_dir(&dir)?;
+            // A folder each, so an equal name never replaces an earlier file.
+            uploads.next += 1;
+            let folder = dir.join(uploads.next.to_string());
+            create_owner_only_dir(&folder)?;
+            let path = folder.join(filename);
+            std::fs::write(&path, bytes)?;
+            uploads.files.push((path.clone(), size));
+            Ok(path)
+        })
+    }
+
+    /// Drop a staged file the page did not take.
+    pub fn discard_upload(&self, path: &Path) {
+        self.session.with_state(|state| {
+            state.uploads.files.retain(|(kept, _)| kept != path);
+        });
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    /// Whether `text` holds a piece (at least [`MIN_SECRET_PIECE`] characters)
+    /// of a remembered secret.
+    pub fn holds_secret_piece(&self, text: &str) -> bool {
+        self.session.with_state(|state| {
+            state.secrets.iter().any(|(_, value)| {
+                let edges: Vec<usize> = value
+                    .char_indices()
+                    .map(|(at, _)| at)
+                    .chain([value.len()])
+                    .collect();
+                edges
+                    .windows(MIN_SECRET_PIECE + 1)
+                    .any(|w| text.contains(&value[w[0]..w[MIN_SECRET_PIECE]]))
+            })
+        })
     }
 
     /// Remember a typed secret so it is scrubbed from later page text.
@@ -470,6 +785,7 @@ pub struct BrowserManager {
     launch_gate: Mutex<()>,
     /// Base of `<user_id>/<profile_id>` Chrome directories, when known.
     base_dir: Option<PathBuf>,
+    signins: std::sync::Mutex<HashMap<SessionKey, SigninMemory>>,
 }
 
 impl BrowserManager {
@@ -485,6 +801,7 @@ impl BrowserManager {
             sessions: Mutex::new(HashMap::new()),
             launch_gate: Mutex::new(()),
             base_dir: None,
+            signins: Default::default(),
         }
     }
 
@@ -531,6 +848,10 @@ impl BrowserManager {
         if let Some(session) = removed {
             session.backend.shutdown().await;
         }
+        self.signins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&key(user_id, profile_id));
         crate::browser_profiles::remove_profile_dir(base, user_id, profile_id)
     }
 
@@ -686,9 +1007,48 @@ impl BrowserManager {
 
     pub async fn info(&self, user_id: &str, profile_id: &str) -> BrowserInfo {
         match self.live_session(user_id, profile_id).await {
-            Some(session) => Self::info_of(&session).await,
+            Some(session) => {
+                let info = Self::info_of(&session).await;
+                self.remember_block(user_id, profile_id, info.signin_blocked);
+                info
+            }
             None => BrowserInfo::inactive(),
         }
+    }
+
+    fn with_signin<T>(
+        &self,
+        user_id: &str,
+        profile_id: &str,
+        f: impl FnOnce(&mut SigninMemory) -> T,
+    ) -> T {
+        let mut map = self
+            .signins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(map.entry(key(user_id, profile_id)).or_default())
+    }
+
+    fn remember_block(&self, user_id: &str, profile_id: &str, block: Option<SigninBlock>) {
+        if let Some(block) = block {
+            self.with_signin(user_id, profile_id, |memory| {
+                memory.block = Some((block, Utc::now()));
+            });
+        }
+    }
+
+    /// Remember `url` if it is a provider's sign-in refusal page.
+    pub fn note_signin_url(&self, user_id: &str, profile_id: &str, url: &str) {
+        self.remember_block(user_id, profile_id, signin_block_hint(url));
+    }
+
+    /// The remembered refusal and account check of one user's profile.
+    pub fn last_block(&self, user_id: &str, profile_id: &str) -> Option<SigninMemory> {
+        self.signins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key(user_id, profile_id))
+            .cloned()
     }
 
     /// Live sessions of one user: `(profile id, info)`. Never lists another
@@ -705,7 +1065,9 @@ impl BrowserManager {
         let mut out = Vec::new();
         for profile in profiles {
             if let Some(session) = self.live_session(user_id, &profile).await {
-                out.push((profile, Self::info_of(&session).await));
+                let info = Self::info_of(&session).await;
+                self.remember_block(user_id, &profile, info.signin_blocked);
+                out.push((profile, info));
             }
         }
         out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -740,17 +1102,22 @@ impl BrowserManager {
         &self,
         user_id: &str,
         profile_id: &str,
-    ) -> Result<Vec<super::accounts::AccountStatus>> {
+    ) -> Result<Vec<AccountStatus>> {
         let session = self
             .live_session(user_id, profile_id)
             .await
             .ok_or_else(|| SeraError::NotFound("no browser session".into()))?;
         let cookies = session.backend.cookie_names().await?;
-        Ok(super::accounts::account_statuses(&cookies))
+        let statuses = super::accounts::account_statuses(&cookies);
+        self.with_signin(user_id, profile_id, |memory| {
+            memory.accounts = Some((statuses.clone(), Utc::now()));
+        });
+        Ok(statuses)
     }
 
-    /// Live JPEG frame stream of this profile's active tab (server-side
-    /// screencast). Read-only; no controller change.
+    /// Live frame stream of this profile's active tab (server-side
+    /// screencast): each item is the JSON of
+    /// [`super::chromium::live::FramePayload`]. Read-only; no controller change.
     pub async fn frames(
         &self,
         user_id: &str,
@@ -761,6 +1128,51 @@ impl BrowserManager {
             .await
             .ok_or_else(|| SeraError::NotFound("no browser session".into()))?;
         session.backend.frames().await
+    }
+
+    async fn required(&self, user_id: &str, profile_id: &str) -> Result<Arc<Session>> {
+        self.live_session(user_id, profile_id)
+            .await
+            .ok_or_else(|| SeraError::NotFound("no browser session".into()))
+    }
+
+    /// The page size. Waits for the running operation; either side may ask.
+    pub async fn viewport(&self, user_id: &str, profile_id: &str) -> Result<Viewport> {
+        let session = self.required(user_id, profile_id).await?;
+        let _guard = session.op.lock().await;
+        session.backend.viewport().await
+    }
+
+    /// Resize the page between operations, whoever is in control. Does not
+    /// count as activity for idle reaping.
+    pub async fn set_viewport(
+        &self,
+        user_id: &str,
+        profile_id: &str,
+        viewport: Viewport,
+    ) -> Result<Viewport> {
+        let session = self.required(user_id, profile_id).await?;
+        let _guard = session.op.lock().await;
+        session.backend.set_viewport(viewport).await
+    }
+
+    /// Current live view state. Read-only; no controller change.
+    pub async fn live_state(&self, user_id: &str, profile_id: &str) -> Result<LiveState> {
+        let session = self.required(user_id, profile_id).await?;
+        let mut state = session.backend.live_state().await?;
+        state.controller = session.controller();
+        self.note_signin_url(user_id, profile_id, &state.url);
+        Ok(state)
+    }
+
+    /// Live view state changes of this profile. Read-only; no controller change.
+    pub async fn state_stream(
+        &self,
+        user_id: &str,
+        profile_id: &str,
+    ) -> Result<broadcast::Receiver<LiveState>> {
+        let session = self.required(user_id, profile_id).await?;
+        session.backend.state_events().await
     }
 
     pub async fn set_controller(
@@ -778,6 +1190,7 @@ impl BrowserManager {
             state.last_used = Instant::now();
             state.updated_at = Utc::now();
         });
+        session.backend.note_controller(controller);
         Ok(())
     }
 
@@ -807,7 +1220,9 @@ impl BrowserManager {
             let stale: Vec<SessionKey> = map
                 .iter()
                 .filter(|(_, session)| {
-                    session.with_state(|state| state.last_used.elapsed() >= self.idle_timeout)
+                    !session.backend.holding_dialog()
+                        && session
+                            .with_state(|state| state.last_used.elapsed() >= self.idle_timeout)
                 })
                 .map(|(k, _)| k.clone())
                 .collect();
@@ -963,6 +1378,107 @@ mod tests {
             "field value=\"[vault:bank]\" and [vault:bank]"
         );
         assert_eq!(lease.redact("nothing here"), "nothing here");
+    }
+
+    #[tokio::test]
+    async fn live_view_wrappers_are_per_user_and_ignore_the_controller() {
+        let (manager, launcher) = manager_with(4, Duration::from_secs(600));
+        assert!(manager.viewport("alice", D).await.is_err());
+        drop(manager.bot_lease("alice", D, true, None).await.unwrap());
+        assert!(manager.state_stream("bob", D).await.is_err());
+        let mut events = manager.state_stream("alice", D).await.unwrap();
+        let wide = Viewport {
+            width: 1600,
+            height: 900,
+            dpr: 2.0,
+        };
+        assert_eq!(manager.set_viewport("alice", D, wide).await.unwrap(), wide);
+        assert_eq!(events.recv().await.unwrap().viewport, wide);
+        manager
+            .set_controller("alice", D, Controller::User)
+            .await
+            .unwrap();
+        assert_eq!(events.recv().await.unwrap().controller, Controller::User);
+        assert_eq!(manager.viewport("alice", D).await.unwrap(), wide);
+        let state = manager.live_state("alice", D).await.unwrap();
+        assert_eq!(state.controller, Controller::User);
+        assert_eq!(state.tab, "t1");
+        assert!(
+            launcher
+                .calls_for("alice")
+                .contains(&"set_viewport 1600x900@2".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn fake_dialog_chooser_and_download_offer_are_answered_once() {
+        let (manager, launcher) = manager_with(4, Duration::from_secs(600));
+        drop(manager.bot_lease("alice", D, true, None).await.unwrap());
+        launcher.set_dialog(
+            "alice",
+            DialogInfo {
+                id: "d1".into(),
+                host: String::new(),
+                kind: "confirm".into(),
+                message: "Sure?".into(),
+                default_prompt: None,
+            },
+        );
+        launcher.set_file_chooser(
+            "alice",
+            ChooserInfo {
+                mode: "selectSingle".into(),
+            },
+        );
+        launcher.set_download_offer(
+            "alice",
+            DownloadOffer {
+                id: "f1".into(),
+                filename: "a.pdf".into(),
+                host: "files.example".into(),
+                mime: "application/pdf".into(),
+            },
+            "https://files.example/a.pdf",
+        );
+        let lease = manager.bot_lease("alice", D, false, None).await.unwrap();
+        let backend = lease.backend();
+        assert!(backend.answer_dialog("other", true, None).await.is_err());
+        backend.answer_dialog("d1", true, None).await.unwrap();
+        assert!(backend.answer_dialog("d1", true, None).await.is_err());
+        backend.chooser_cancel().await.unwrap();
+        assert!(backend.chooser_cancel().await.is_err());
+        assert_eq!(
+            backend.download_offer("f1").await.unwrap(),
+            "https://files.example/a.pdf"
+        );
+        assert!(backend.download_offer("f2").await.is_err());
+        let state = backend.live_state().await.unwrap();
+        assert!(state.dialog.is_none() && state.file_chooser.is_none());
+    }
+
+    #[tokio::test]
+    async fn signin_memory_is_per_user_and_outlives_the_session() {
+        let (manager, launcher) = manager_with(4, Duration::from_secs(600));
+        drop(manager.bot_lease("alice", D, true, None).await.unwrap());
+        assert!(manager.last_block("alice", D).is_none());
+        launcher.navigate_user("alice", "https://accounts.google.com/signin/rejected");
+        manager.info("alice", D).await;
+        manager.account_status("alice", D).await.unwrap();
+        manager.close("alice", D).await;
+        let memory = manager.last_block("alice", D).unwrap();
+        assert_eq!(memory.block.unwrap().0.provider, "google");
+        assert!(memory.accounts.is_some());
+        assert!(manager.last_block("bob", D).is_none());
+    }
+
+    #[test]
+    fn modifier_bits_match_devtools() {
+        let mods = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(mods.bits(), 10);
     }
 
     #[test]

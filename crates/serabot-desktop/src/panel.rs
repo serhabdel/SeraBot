@@ -11,6 +11,8 @@
 //! in. Neither touches the network, so both are unit-tested.
 
 use crate::composio_flow::ComposioFlow;
+use crate::frame_stream::{FrameStore, LiveState, StreamUpdate};
+use crate::live_input::{InputDone, InputOutcome};
 use crate::vault_import::{self, ImportItem};
 use crate::worker::Credentials;
 use crate::{
@@ -114,6 +116,25 @@ pub enum PanelOp {
     History(String, BrowserHistory),
     /// Autofill credentials from Vault into the active browser page.
     AutofillBrowser(Option<String>),
+    /// Accept or dismiss the page's dialog (user in control).
+    Dialog {
+        id: String,
+        dialog: String,
+        accept: bool,
+        text: Option<String>,
+    },
+    /// Give the page's file chooser one file from this PC.
+    ChooserUpload {
+        id: String,
+        filename: String,
+        bytes: Vec<u8>,
+    },
+    ChooserCancel(String),
+    /// Keep an offered download and write it to this PC's Downloads folder.
+    SaveDownload {
+        id: String,
+        offer: String,
+    },
     ProfilesList,
     ProfileCreate(String),
     ProfileRename {
@@ -166,6 +187,8 @@ pub enum PanelKind {
     Close,
     Input,
     AutofillBrowser,
+    /// A dialog, file chooser or download action.
+    Live,
     ProfilesList,
     ProfileChange,
     OneDriveStart,
@@ -205,6 +228,10 @@ impl PanelOp {
             }
             Self::Open(_) => PanelKind::Input,
             Self::AutofillBrowser(_) => PanelKind::AutofillBrowser,
+            Self::Dialog { .. }
+            | Self::ChooserUpload { .. }
+            | Self::ChooserCancel(_)
+            | Self::SaveDownload { .. } => PanelKind::Live,
             Self::ProfilesList => PanelKind::ProfilesList,
             Self::ProfileCreate(_) | Self::ProfileRename { .. } | Self::ProfileDelete(_) => {
                 PanelKind::ProfileChange
@@ -249,6 +276,13 @@ pub enum PanelReply {
     Closed,
     Input(BrowserSessionInfo),
     BrowserAutofilled(BrowserAutofillResult),
+    /// The dialog or file chooser of this session was answered.
+    LiveAnswered(String),
+    /// A download was written to this PC: its offer id and path.
+    DownloadSaved {
+        offer: String,
+        path: String,
+    },
     Profiles(Vec<BrowserProfile>),
     ProfileChanged(String),
     OneDriveUrl(String),
@@ -435,6 +469,34 @@ fn execute(job: &PanelJob, cache: &mut Option<ApiClient>) -> Result<PanelReply, 
         PanelOp::AutofillBrowser(id) => client
             .browser_autofill(id.as_deref())
             .map(PanelReply::BrowserAutofilled),
+        PanelOp::Dialog {
+            id,
+            dialog,
+            accept,
+            text,
+        } => client
+            .browser_dialog(id, dialog, *accept, text.as_deref())
+            .map(|()| PanelReply::LiveAnswered(id.clone())),
+        PanelOp::ChooserUpload {
+            id,
+            filename,
+            bytes,
+        } => client
+            .browser_file_chooser(id, filename, bytes)
+            .map(|()| PanelReply::LiveAnswered(id.clone())),
+        PanelOp::ChooserCancel(id) => client
+            .browser_file_chooser_cancel(id)
+            .map(|()| PanelReply::LiveAnswered(id.clone())),
+        PanelOp::SaveDownload { id, offer } => {
+            let saved = client.browser_download_save(id, offer)?;
+            let (_, bytes) = client.artifact(&saved.artifact_hash)?;
+            let path = crate::session::save_download(&saved.filename, &bytes)
+                .map_err(ApiError::Rejected)?;
+            Ok(PanelReply::DownloadSaved {
+                offer: offer.clone(),
+                path,
+            })
+        }
         PanelOp::ProfilesList => client.browser_profiles().map(PanelReply::Profiles),
         PanelOp::ProfileCreate(name) => client.browser_profile_create(name).map(|profile| {
             PanelReply::ProfileChanged(format!("Added \u{201c}{}\u{201d}.", profile.name))
@@ -924,6 +986,21 @@ pub struct PanelState {
     pub control_busy: bool,
     pub autofill_busy: bool,
     pub autofill_feedback: Option<String>,
+    /// The newest live pictures, outside the rest of the state.
+    pub frames: FrameStore,
+    /// The session whose frame stream is live (not polled for screenshots).
+    pub streaming: Option<String>,
+    tabs_rev: HashMap<String, u64>,
+    /// A tab the page opened while the user drives: (session, tab).
+    pub popup: Option<(String, String)>,
+    /// Text copied from a page, for this PC's clipboard: (counter, text).
+    pub clipboard: Option<(u64, String)>,
+    /// What the last live-view action did, in a plain sentence.
+    pub live_notice: Option<String>,
+    /// A dialog, file or download request is on its way.
+    pub live_busy: bool,
+    /// The download offer already saved to this PC.
+    pub saved_offer: Option<String>,
     pub vault: VaultView,
     pub onedrive: OneDriveFlow,
     pub connectors: ConnectorFlow,
@@ -968,6 +1045,14 @@ impl PanelState {
             control_busy: false,
             autofill_busy: false,
             autofill_feedback: None,
+            frames: FrameStore::default(),
+            streaming: None,
+            tabs_rev: HashMap::new(),
+            popup: None,
+            clipboard: None,
+            live_notice: None,
+            live_busy: false,
+            saved_offer: None,
             vault: VaultView::default(),
             onedrive: OneDriveFlow::default(),
             connectors: ConnectorFlow::default(),
@@ -1019,24 +1104,195 @@ impl PanelState {
         if !self.focused {
             return Vec::new();
         }
-        if self.page_open {
-            return match &self.focus {
-                Some(id) => self
-                    .session(id)
-                    .filter(|s| s.active)
-                    .map(|s| vec![s.id.clone()])
-                    .unwrap_or_default(),
-                None => self
-                    .active_sessions()
-                    .iter()
-                    .map(|s| s.id.clone())
-                    .collect(),
-            };
+        if self.page_open && self.focus.is_none() {
+            return self
+                .active_sessions()
+                .iter()
+                .map(|s| s.id.clone())
+                .collect();
         }
-        if self.open() {
-            vec![self.dock_profile.clone()]
-        } else {
-            Vec::new()
+        // The watched browser needs no polling while its stream is live.
+        self.stream_target()
+            .filter(|id| self.streaming.as_ref() != Some(id))
+            .into_iter()
+            .collect()
+    }
+
+    /// The one browser watched large (the focus view, else the dock), which
+    /// gets a frame stream.
+    pub fn stream_target(&self) -> Option<String> {
+        if !self.focused {
+            return None;
+        }
+        if self.page_open {
+            let id = self.focus.as_ref()?;
+            return self.session(id).filter(|s| s.active).map(|s| s.id.clone());
+        }
+        self.open().then(|| self.dock_profile.clone())
+    }
+
+    /// There is a picture of this browser to show.
+    pub fn has_picture(&self, id: &str) -> bool {
+        self.shots.contains_key(id) || self.frames.has(id)
+    }
+
+    /// The browser the user holds control of and is looking at.
+    pub fn controlled(&self) -> Option<String> {
+        self.control_target().filter(|_| self.user_in_control())
+    }
+
+    /// Fold in what the frame stream reported.
+    pub fn apply_stream(&mut self, update: StreamUpdate, now: Instant) {
+        match update {
+            StreamUpdate::Live(id) => self.streaming = Some(id),
+            StreamUpdate::State(id, state) => self.apply_live_state(&id, *state, now),
+            StreamUpdate::Down(id) => {
+                if self.streaming.as_ref() == Some(&id) {
+                    self.streaming = None;
+                    // The polled picture is older than the stream's last one.
+                    self.shots.remove(&id);
+                    self.next_shot = now;
+                }
+            }
+        }
+    }
+
+    fn apply_live_state(&mut self, id: &str, state: LiveState, now: Instant) {
+        let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
+            self.next_status = now;
+            return;
+        };
+        session.loading = Some(state.loading);
+        if state.url.is_some() {
+            session.url = state.url;
+        }
+        if state.title.is_some() {
+            session.title = state.title;
+        }
+        if let Some(controller) = state.controller {
+            session.controller = controller;
+        }
+        session.cursor = state.cursor;
+        if state.viewport.is_some() {
+            session.viewport = state.viewport;
+        }
+        session.dialog = state.dialog;
+        session.file_chooser = state.file_chooser;
+        session.download = state.download;
+        let mut unknown_tab = false;
+        if let Some(active) = state.tab {
+            if session.tabs.iter().any(|t| t.id == active) {
+                for tab in &mut session.tabs {
+                    tab.active = tab.id == active;
+                }
+            } else {
+                unknown_tab = !session.tabs.is_empty();
+            }
+        }
+        let changed = self
+            .tabs_rev
+            .insert(id.to_owned(), state.tabs_rev)
+            .is_some_and(|before| before != state.tabs_rev);
+        // The stream has no tab list: read it again.
+        if changed || unknown_tab {
+            self.next_status = now;
+        }
+        self.refresh_dock_info();
+    }
+
+    /// Fold in a result of the input thread. Returns true when the server
+    /// rejected the session token.
+    pub fn apply_input(&mut self, done: InputDone, now: Instant) -> bool {
+        if done.epoch != self.epoch {
+            return false;
+        }
+        match done.outcome {
+            InputOutcome::Applied(cursor) => {
+                self.browser_error = None;
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == done.id)
+                    && cursor.is_some()
+                {
+                    session.cursor = cursor;
+                }
+                if self.streaming.as_ref() != Some(&done.id) {
+                    self.next_shot = self.next_shot.min(now + IMMEDIATE_SHOT_DELAY);
+                }
+            }
+            InputOutcome::Copied(text) => {
+                if text.is_empty() {
+                    self.live_notice = Some("Nothing is selected on the page.".into());
+                } else {
+                    let seq = self.clipboard.as_ref().map_or(0, |(seq, _)| *seq) + 1;
+                    self.clipboard = Some((seq, text));
+                    self.live_notice = Some("Copied to this PC\u{2019}s clipboard.".into());
+                }
+            }
+            InputOutcome::Failed(error) => {
+                self.next_status = now;
+                let rejected = error == ApiError::Http(401);
+                self.browser_error = Some(error.to_string());
+                return rejected;
+            }
+        }
+        false
+    }
+
+    /// Accept or dismiss the open dialog. Ignored unless the user drives.
+    pub fn answer_dialog(&mut self, accept: bool, text: Option<String>) {
+        let Some(id) = self.controlled() else {
+            return;
+        };
+        let Some(dialog) = self.session(&id).and_then(|s| s.dialog.as_ref()) else {
+            return;
+        };
+        let dialog = dialog.id.clone();
+        self.queue_live(PanelOp::Dialog {
+            id,
+            dialog,
+            accept,
+            text,
+        });
+    }
+
+    /// Give the page's file chooser a file. Ignored unless the user drives.
+    pub fn upload_to_page(&mut self, filename: String, bytes: Vec<u8>) {
+        if bytes.is_empty() || bytes.len() > crate::MAX_CHOOSER_BYTES {
+            self.browser_error = Some("Pick a file between 1 byte and 25 MB.".into());
+            return;
+        }
+        if let Some(id) = self.controlled() {
+            self.queue_live(PanelOp::ChooserUpload {
+                id,
+                filename,
+                bytes,
+            });
+        }
+    }
+
+    pub fn cancel_file_chooser(&mut self) {
+        if let Some(id) = self.controlled() {
+            self.queue_live(PanelOp::ChooserCancel(id));
+        }
+    }
+
+    /// Save the offered download of the browser on screen to this PC.
+    pub fn save_page_download(&mut self) {
+        let Some(id) = self.control_target() else {
+            return;
+        };
+        let Some(offer) = self.session(&id).and_then(|s| s.download.as_ref()) else {
+            return;
+        };
+        let offer = offer.id.clone();
+        self.queue_live(PanelOp::SaveDownload { id, offer });
+    }
+
+    fn queue_live(&mut self, op: PanelOp) {
+        if !self.live_busy {
+            self.live_busy = true;
+            self.browser_error = None;
+            self.live_notice = None;
+            self.queue.push_back(op);
         }
     }
 
@@ -1283,6 +1539,7 @@ impl PanelState {
         if !crate::valid_tab_id(tab) {
             return;
         }
+        self.popup = None;
         if self.user_in_control() {
             self.switch_tab(tab);
             return;
@@ -1867,6 +2124,7 @@ impl PanelState {
                 self.inputs_inflight = self.inputs_inflight.saturating_sub(1);
             }
             PanelKind::AutofillBrowser => self.autofill_busy = false,
+            PanelKind::Live => self.live_busy = false,
             PanelKind::Takeover | PanelKind::Handback => self.control_busy = false,
             PanelKind::ProfileChange => self.profiles_busy = false,
             PanelKind::OneDriveStart | PanelKind::OneDriveDisconnect => self.onedrive.busy = false,
@@ -1906,6 +2164,41 @@ impl PanelState {
             sessions.iter().any(|s| &s.id == id && s.active)
                 && previous.iter().any(|s| &s.id == id && s.active)
         });
+        // A tab that appears behind the active one while the user drives is a
+        // popup: offer to switch to it.
+        for session in &sessions {
+            if session.controller != BrowserController::User {
+                continue;
+            }
+            let Some(before) = previous
+                .iter()
+                .find(|s| s.id == session.id && !s.tabs.is_empty())
+            else {
+                continue;
+            };
+            if let Some(tab) = session
+                .tabs
+                .iter()
+                .find(|t| !t.active && !before.tabs.iter().any(|old| old.id == t.id))
+            {
+                self.popup = Some((session.id.clone(), tab.id.clone()));
+            }
+        }
+        if self.popup.as_ref().is_some_and(|(id, tab)| {
+            !sessions.iter().any(|s| {
+                &s.id == id
+                    && s.controller == BrowserController::User
+                    && s.tabs.iter().any(|t| &t.id == tab && !t.active)
+            })
+        }) {
+            self.popup = None;
+        }
+        let ended = |id: &str| !sessions.iter().any(|s| s.id == id && s.active);
+        self.frames.retain(|id| !ended(id));
+        if self.streaming.as_deref().is_some_and(ended) {
+            self.streaming = None;
+        }
+        self.tabs_rev.retain(|id, _| !ended(id));
         self.sessions = sessions;
         self.sessions_loaded = true;
         if let Some(focus) = &self.focus
@@ -1966,6 +2259,17 @@ impl PanelState {
                 if self.session(&id).is_some_and(|s| s.active) {
                     self.shots.insert(id, jpeg_data_uri(&bytes));
                 }
+            }
+            PanelReply::LiveAnswered(id) => {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    session.dialog = None;
+                    session.file_chooser = None;
+                }
+                self.next_status = now;
+            }
+            PanelReply::DownloadSaved { offer, path } => {
+                self.saved_offer = Some(offer);
+                self.live_notice = Some(format!("Saved to {path}"));
             }
             PanelReply::Profiles(profiles) => {
                 self.profiles = profiles;
@@ -2170,6 +2474,10 @@ impl PanelState {
             }
             PanelKind::AutofillBrowser => {
                 self.browser_error = Some(message);
+            }
+            PanelKind::Live => {
+                self.browser_error = Some(message);
+                self.next_status = now;
             }
             PanelKind::OneDriveStart | PanelKind::OneDriveDisconnect => {
                 self.onedrive.error = Some(message);
@@ -2405,6 +2713,12 @@ mod tests {
             signin_blocked: None,
             idle_secs: None,
             last_nav_host: None,
+            loading: None,
+            viewport: None,
+            dialog: None,
+            file_chooser: None,
+            download: None,
+            cursor: None,
             updated_at: "2026-11-06T12:00:00Z".into(),
         }
     }
@@ -2781,6 +3095,81 @@ mod tests {
     }
 
     #[test]
+    fn a_live_stream_replaces_polling_and_hands_back_when_it_drops() {
+        let mut state = PanelState::new();
+        let t0 = Instant::now();
+        let sessions = |state: &PanelState, list: Vec<BrowserSessionInfo>| {
+            done(
+                state,
+                PanelKind::Status,
+                Ok(PanelReply::Sessions(BrowserSessionsList {
+                    sessions: list,
+                    ..Default::default()
+                })),
+            )
+        };
+        let reply = sessions(&state, vec![info(true, BrowserController::Bot)]);
+        state.apply(reply, t0);
+        assert_eq!(state.stream_target().as_deref(), Some("default"));
+        assert_eq!(state.shot_targets(), vec!["default".to_owned()]);
+        state.apply_stream(StreamUpdate::Live("default".into()), t0);
+        assert!(state.shot_targets().is_empty());
+        assert_eq!(state.stream_target().as_deref(), Some("default"));
+        let live = LiveState::parse(
+            r#"{"loading":true,"controller":"user","cursor":"text","tabs_rev":1,
+            "dialog":{"id":"d1","kind":"confirm","message":"Sure?"}}"#,
+        )
+        .unwrap();
+        state.apply_stream(StreamUpdate::State("default".into(), Box::new(live)), t0);
+        assert_eq!(state.controlled().as_deref(), Some("default"));
+        assert_eq!(state.session("default").unwrap().loading, Some(true));
+        state.answer_dialog(true, None);
+        state.answer_dialog(true, None); // busy: ignored
+        assert!(matches!(
+            state.queue.pop_front(),
+            Some(PanelOp::Dialog { ref dialog, accept: true, .. }) if dialog == "d1"
+        ));
+        assert!(state.queue.is_empty());
+        state.apply_stream(StreamUpdate::Down("default".into()), t0);
+        assert_eq!(state.shot_targets(), vec!["default".to_owned()]);
+        state.set_focused(false);
+        assert!(state.stream_target().is_none());
+    }
+
+    #[test]
+    fn a_new_background_tab_is_offered_while_the_user_drives() {
+        let mut state = PanelState::new();
+        let t0 = Instant::now();
+        let tab = |id: &str, active: bool| crate::BrowserTab {
+            id: id.into(),
+            url: String::new(),
+            title: String::new(),
+            active,
+        };
+        let mut before = info(true, BrowserController::User);
+        before.tabs = vec![tab("t1", true)];
+        let mut after = before.clone();
+        after.tabs.push(tab("t2", false));
+        state.set_sessions(vec![before]);
+        assert!(state.popup.is_none());
+        state.set_sessions(vec![after.clone()]);
+        assert_eq!(state.popup, Some(("default".into(), "t2".into())));
+        state.set_sessions(vec![after.clone()]);
+        assert!(state.popup.is_some(), "still offered on the next poll");
+        state.switch_tab_or_takeover("t2");
+        assert!(state.popup.is_none());
+        // Input results: copied text goes to the clipboard once.
+        let done = |outcome| InputDone {
+            epoch: 0,
+            id: "default".into(),
+            outcome,
+        };
+        assert!(!state.apply_input(done(InputOutcome::Copied("hi".into())), t0));
+        assert_eq!(state.clipboard, Some((1, "hi".into())));
+        assert!(state.apply_input(done(InputOutcome::Failed(ApiError::Http(401))), t0));
+    }
+
+    #[test]
     fn labels_for_tab_count_and_idle_time() {
         assert_eq!(tab_count_label(1), "1 tab");
         assert_eq!(tab_count_label(3), "3 tabs");
@@ -2808,7 +3197,7 @@ mod tests {
             ),
             t0,
         );
-        state.send_input(BrowserInput::Click { x: 1.0, y: 2.0 });
+        state.send_input(BrowserInput::click(1.0, 2.0));
         assert!(state.queue.is_empty());
         state.take_over();
         assert!(matches!(state.next_op(t0), Some(PanelOp::Takeover(_))));
@@ -2832,10 +3221,7 @@ mod tests {
         }
         // At most four inputs in flight.
         for i in 0..6 {
-            state.send_input(BrowserInput::Click {
-                x: f64::from(i),
-                y: 0.0,
-            });
+            state.send_input(BrowserInput::click(f64::from(i), 0.0));
         }
         let mut sent = 1; // the scroll above is still in flight
         while let Some(PanelOp::Input(..)) = state.next_op(t0) {
@@ -2852,7 +3238,7 @@ mod tests {
             t0,
         );
         assert!(!state.user_in_control());
-        state.send_input(BrowserInput::Click { x: 1.0, y: 2.0 });
+        state.send_input(BrowserInput::click(1.0, 2.0));
         assert!(
             !state.queue.iter().any(
                 |op| matches!(op, PanelOp::Input(_, BrowserInput::Click { x, .. }) if *x == 1.0)
@@ -3364,7 +3750,7 @@ mod tests {
             t0,
         );
         assert!(state.user_in_control());
-        state.send_input(BrowserInput::Click { x: 3.0, y: 4.0 });
+        state.send_input(BrowserInput::click(3.0, 4.0));
         match state.next_op(t0 + Duration::from_millis(6)) {
             Some(PanelOp::Input(id, _)) => assert_eq!(id, "work"),
             _ => panic!("expected the click to go to the focused session"),

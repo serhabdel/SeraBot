@@ -6,10 +6,11 @@
 use zeroize::Zeroizing;
 
 use crate::{
-    ApiClient, ApiError, ApprovalDecision, AudioUpdate, BotConfigUpdate, ConnectorUpdate,
-    ConversationKind, MAX_SKILL_BODY_BYTES, MAX_SKILL_DESCRIPTION_CHARS, MAX_USAGE_DAYS, Message,
-    NewGroup, NewProvider, Role, SPECIALIST_TOOLS, Selection, SignedIn, TaskStatus, TeamMode,
-    TelegramLink, TelegramStatus, VoiceSettings, VoiceUpdate,
+    ApiClient, ApiError, ApprovalDecision, AudioUpdate, BotConfigUpdate, BrowserInput,
+    BrowserViewport, ConnectorUpdate, ConversationKind, MAX_SKILL_BODY_BYTES,
+    MAX_SKILL_DESCRIPTION_CHARS, MAX_USAGE_DAYS, Message, NewGroup, NewProvider, Role,
+    SPECIALIST_TOOLS, Selection, SignedIn, TaskStatus, TeamMode, TelegramLink, TelegramStatus,
+    VoiceSettings, VoiceUpdate,
     api::{
         MEMORY_KINDS, valid_conversation_title, valid_credential, valid_memory_content,
         valid_memory_kind, valid_memory_source, valid_model_id, valid_provider_id,
@@ -18,6 +19,8 @@ use crate::{
     avatars::AvatarTarget,
     creds,
     events::{EventStream, EventUpdate},
+    frame_stream::{FrameStreams, StreamUpdate},
+    live_input::{InputPump, InputTarget},
     panel::{PanelState, PanelWorker},
     signin::{self, SignInFailure},
     state::State,
@@ -962,6 +965,11 @@ pub struct Session {
     /// Browser dock and vault sheet state; its own worker thread.
     pub panel: PanelState,
     panel_worker: Option<PanelWorker>,
+    /// The live browser view's frame stream and input threads (0.74.38).
+    frame_streams: Option<FrameStreams>,
+    live_input: Option<InputPump>,
+    /// The browser the user held control of at the last pump.
+    live_controlled: Option<String>,
     events_dirty: bool,
     /// Stream events waiting for the next 16 ms frame (v0.50 C2).
     event_frames: crate::events::FrameCoalescer,
@@ -1387,6 +1395,9 @@ impl Session {
             rate_attempts: 0,
             panel: PanelState::new(),
             panel_worker: None,
+            frame_streams: None,
+            live_input: None,
+            live_controlled: None,
             persist_worker,
         }
     }
@@ -1394,6 +1405,10 @@ impl Session {
     /// Drop the previous session's dock and vault state. Results still in
     /// flight for the old epoch are discarded by the worker and the state.
     fn reset_panel(&mut self) {
+        // Dropping them ends their threads.
+        self.frame_streams = None;
+        self.live_input = None;
+        self.live_controlled = None;
         self.panel.reset();
         if let Some(worker) = &self.panel_worker {
             worker.set_epoch(self.panel.epoch);
@@ -1438,6 +1453,36 @@ impl Session {
         while let Some(done) = worker.try_recv() {
             unauthorized |= self.panel.apply(done, now);
         }
+        let streams = self.frame_streams.get_or_insert_with(|| {
+            FrameStreams::new(self.panel.frames.clone(), Arc::clone(&self.ui_wake))
+        });
+        let wanted = self.panel.stream_target();
+        let human = self.panel.user_in_control();
+        if let Some(stopped) = streams.sync(wanted.as_deref(), human, &credentials, now) {
+            self.panel.apply_stream(StreamUpdate::Down(stopped), now);
+        }
+        while let Some(update) = streams.try_recv(now) {
+            self.panel.apply_stream(update, now);
+        }
+        if self.live_input.is_none() {
+            self.live_input = InputPump::start(Arc::clone(&self.ui_wake)).ok();
+        }
+        if let Some(input) = &self.live_input {
+            while let Some(done) = input.try_recv() {
+                unauthorized |= self.panel.apply_input(done, now);
+            }
+            let controlled = self.panel.controlled();
+            if controlled != self.live_controlled {
+                if let Some(previous) = self.live_controlled.take() {
+                    input.release(InputTarget {
+                        epoch: self.panel.epoch,
+                        id: previous,
+                        credentials: Arc::clone(&credentials),
+                    });
+                }
+                self.live_controlled = controlled;
+            }
+        }
         while let Some(op) = self.panel.next_op(now) {
             if !worker.send(self.panel.epoch, Arc::clone(&credentials), op) {
                 break;
@@ -1461,6 +1506,55 @@ impl Session {
         if unauthorized {
             self.reject_token();
         }
+    }
+
+    /// The input thread and where to send for `id`, only while the user holds
+    /// control of that browser.
+    fn live_target(&self, id: &str) -> Option<(&InputPump, InputTarget)> {
+        if self.panel.controlled().as_deref() != Some(id) {
+            return None;
+        }
+        let target = InputTarget {
+            epoch: self.panel.epoch,
+            id: id.to_owned(),
+            credentials: Arc::clone(self.credentials.as_ref()?),
+        };
+        Some((self.live_input.as_ref()?, target))
+    }
+
+    /// Send a pointer, wheel, key or text event to the page. Takes `&self`:
+    /// a moving mouse must not redraw the console.
+    pub fn send_live_input(&self, id: &str, input: BrowserInput) {
+        if matches!(input, BrowserInput::Navigate { .. })
+            || crate::validate_browser_input(&input).is_err()
+        {
+            return;
+        }
+        if let Some((pump, target)) = self.live_target(id) {
+            pump.send(target, input);
+        }
+    }
+
+    /// Resize the page to the room it is shown in.
+    pub fn send_live_viewport(&self, id: &str, viewport: BrowserViewport) {
+        if let Some((pump, target)) = self.live_target(id) {
+            pump.viewport(target, viewport);
+        }
+    }
+
+    /// Copy the page's selection to this PC.
+    pub fn copy_from_page(&self, id: &str) {
+        if let Some((pump, target)) = self.live_target(id) {
+            pump.copy(target);
+        }
+    }
+
+    /// Open the Google connector (Drive, Calendar, Gmail): the supported way
+    /// to use Google, whose sign-in refuses the server browser.
+    pub fn open_google_connector(&mut self, id: &str) {
+        self.open_section(Section::Integrations);
+        self.refresh_connectors();
+        self.open_connector_sheet(id.to_owned());
     }
 
     pub fn ready(&self) -> bool {
@@ -4624,6 +4718,11 @@ impl Session {
             || !self.upload_queue.is_empty()
             || self.panel.open()
             || self.panel.session_active()
+            || self.panel.page_open
+            || self
+                .frame_streams
+                .as_ref()
+                .is_some_and(FrameStreams::is_running)
             || self.bot_settings.open
             || self.route_editor.bot.is_some()
             || (self.pending.is_none() && self.missing_section_op().is_some())
@@ -7591,7 +7690,7 @@ fn telegram_error(error: ApiError) -> String {
     }
 }
 
-fn save_download(filename: &str, bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn save_download(filename: &str, bytes: &[u8]) -> Result<String, String> {
     let sanitized: String = filename
         .chars()
         .map(|ch| match ch {
