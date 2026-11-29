@@ -646,6 +646,16 @@ pub fn router(state: ApiState) -> Router {
             get(list_conversations).post(create_conversation),
         )
         .route("/v1/conversations/search", get(search_conversations))
+        // 0.74.39: pinned messages and branches.
+        .route(
+            "/v1/conversations/{id}/pins",
+            get(list_pins).post(pin_message),
+        )
+        .route(
+            "/v1/conversations/{id}/pins/{message_id}",
+            delete(unpin_message),
+        )
+        .route("/v1/conversations/{id}/branch", post(branch_conversation))
         .route(
             "/v1/conversations/{id}",
             patch(rename_conversation).delete(archive_conversation),

@@ -421,6 +421,144 @@ pub(super) async fn create_conversation(
     Ok(Json(json!({"conversation": conversation_view(&record)?})))
 }
 
+// ---- 0.74.39: pinned messages and branches ----
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PinRequest {
+    message_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BranchRequest {
+    message_id: String,
+}
+
+/// `GET /v1/conversations/{id}/pins` — the pinned messages of one of the
+/// acting user's conversations.
+pub(super) async fn list_pins(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    validate_conversation_id(&id)?;
+    if state.store.get_conversation(&user.id, &id)?.is_none() {
+        return Err(SeraError::NotFound(format!("conversation {id}")));
+    }
+    let pins = state.store.list_pinned_messages(&user.id, &id)?;
+    let messages = pins
+        .into_iter()
+        .map(|message| {
+            json!({
+                "id": message.id,
+                "role": message.role,
+                "content": message.content,
+                "created_at": message.created_at,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"pins": messages})))
+}
+
+/// `POST /v1/conversations/{id}/pins` — pin a message of this conversation.
+pub(super) async fn pin_message(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(id): Path<String>,
+    Json(request): Json<PinRequest>,
+) -> Result<Json<Value>> {
+    validate_conversation_id(&id)?;
+    validate_message_cursor(&request.message_id)?;
+    let pinned = state
+        .store
+        .pin_message(&user.id, &id, &request.message_id)?;
+    state.store.record_audit(
+        &user.id,
+        "conversation.pin",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({"conversation_id": id, "message_id": request.message_id})),
+    )?;
+    Ok(Json(json!({"pinned": pinned})))
+}
+
+/// `DELETE /v1/conversations/{id}/pins/{message_id}` — unpin.
+pub(super) async fn unpin_message(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path((id, message_id)): Path<(String, String)>,
+) -> Result<Json<Value>> {
+    validate_conversation_id(&id)?;
+    validate_message_cursor(&message_id)?;
+    let removed = state.store.unpin_message(&user.id, &id, &message_id)?;
+    state.store.record_audit(
+        &user.id,
+        "conversation.unpin",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({"conversation_id": id, "message_id": message_id})),
+    )?;
+    Ok(Json(json!({"removed": removed})))
+}
+
+/// `POST /v1/conversations/{id}/branch` — a new direct chat that remembers
+/// the message it branched from.
+pub(super) async fn branch_conversation(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(id): Path<String>,
+    Json(request): Json<BranchRequest>,
+) -> Result<Json<Value>> {
+    validate_conversation_id(&id)?;
+    validate_message_cursor(&request.message_id)?;
+    let parent = state
+        .store
+        .get_conversation(&user.id, &id)?
+        .ok_or_else(|| SeraError::NotFound(format!("conversation {id}")))?;
+    // Slugs are at most 32 chars: "branch-" plus 24 hex chars of a uuid.
+    let slug = format!(
+        "branch-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..24]
+    );
+    let new_id = scoped_conversation_id(ConversationKind::Direct, &slug)?;
+    let base = parent.title.clone().unwrap_or_else(|| id.clone());
+    let title = normalize_conversation_title(&format!("Branch of {base}"))?;
+    state.runtime.scan_owner_output(&user.id, &title)?;
+    state.store.branch_conversation(
+        &user.id,
+        &new_id,
+        "direct",
+        Some(&title),
+        &id,
+        &request.message_id,
+    )?;
+    let record = state
+        .store
+        .get_conversation(&user.id, &new_id)?
+        .ok_or_else(|| SeraError::Internal("conversation missing after insert".into()))?;
+    state.store.record_audit(
+        &user.id,
+        "conversation.branch",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({
+            "conversation_id": new_id,
+            "branched_from": format!("{id}:{}", request.message_id),
+        })),
+    )?;
+    Ok(Json(json!({"conversation": conversation_view(&record)?})))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ConversationListQuery {

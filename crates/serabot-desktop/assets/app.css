@@ -6082,13 +6082,20 @@ html[data-reduce-transparency="true"] .chat-header {
   line-height: 1.45;
 }
 
-/* Send and stop: feedback on press, not on release. */
+/* Send and stop: feedback on press, not on release. 0.74.39: one button
+   morphs between the two states, so color and icon cross-fade in place. */
 .send-btn,
 .stop-btn {
   transition:
     transform var(--dur-press) ease-out,
     background-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
     opacity var(--dur-1) var(--ease);
+}
+
+.composer-send.morphing {
+  min-width: 36px;
+  min-height: 36px;
 }
 
 .send-btn:active:not(:disabled),
@@ -7122,6 +7129,95 @@ html[data-reduce-transparency="true"] .chat-header {
     width: 100%;
     animation: none;
   }
+}
+
+/* 0.74.39: the pinned strip above the transcript. */
+.pinned-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--hairline);
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  z-index: 1;
+}
+
+.pinned-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 320px;
+  padding: 3px 6px 3px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  font-size: var(--fs-micro);
+  color: var(--label-2);
+}
+
+.pinned-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-chip-x {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: none;
+  color: var(--label-3);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: var(--r-sm);
+}
+
+.pinned-chip-x:hover {
+  color: var(--label-1);
+  background: var(--hairline);
+}
+
+/* 0.74.39: the chrome strip on top of the live picture — page title, who is
+   driving, whether the stream is live, and a reload while the human drives. */
+.live-chrome {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline-strong);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  z-index: 2;
+}
+
+.live-chrome-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-micro);
+  color: var(--label-2);
+}
+
+.live-chrome-chip {
+  flex: none;
+  font-size: var(--fs-micro);
+}
+
+.live-chrome-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .live-tray {

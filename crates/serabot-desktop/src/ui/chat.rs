@@ -183,6 +183,7 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                                 index,
                             ),
                         turn: turn_anchors.get(index).cloned().flatten(),
+                        pinned: state.state.pins.iter().any(|pin| pin.id == message.id),
                     }));
                 }
                 let rows = Rc::new(rows);
@@ -1017,6 +1018,8 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
     };
     let link_retrying = session.read().link_retrying;
     let conversation_id = session.read().conversation.clone();
+    // 0.74.39: the pinned strip above the transcript.
+    let pins = session.read().state.pins.clone();
     // On a new chat: where it started from (the bot's memory and a summary).
     let memory_note = {
         let state = session.read();
@@ -1393,6 +1396,30 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                                 class: "btn ghost sm",
                                 onclick: move |_| session.write().open_section(Section::Memory),
                                 "View"
+                            }
+                        }
+                    }
+                    if !pins.is_empty() {
+                        div { class: "pinned-strip", role: "region", "aria-label": "Pinned messages",
+                            for pin in &pins {
+                                {
+                                    let id = pin.id.clone();
+                                    let preview: String = pin.content.chars().take(120).collect();
+                                    rsx! {
+                                        div { class: "pinned-chip", key: "{id}",
+                                            Icon { name: "pin", size: 12 }
+                                            span { class: "pinned-chip-text", title: "{preview}", "{preview}" }
+                                            button {
+                                                class: "pinned-chip-x",
+                                                r#type: "button",
+                                                "aria-label": "Unpin message",
+                                                title: "Unpin",
+                                                onclick: move |_| session.write().unpin_message(&id),
+                                                Icon { name: "x", size: 11 }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2334,10 +2361,10 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                                     span { class: "composer-waiting", role: "status",
                                         "Waiting for your approval. Decline it to stop."
                                     }
-                                } else if any_run_active {
-                                    // Typing while a reply runs queues the message; Stop is
-                                    // always within reach while anything runs.
-                                    if send_ready && live_task.is_some() {
+                                } else {
+                                    // 0.74.39: one button that morphs — Send while idle,
+                                    // Stop while a reply runs (same spot, same size).
+                                    if any_run_active && send_ready && live_task.is_some() {
                                         button {
                                             class: "btn ghost queue-btn",
                                             r#type: "button",
@@ -2355,29 +2382,37 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                                         }
                                     }
                                     button {
-                                        class: if stopping { "btn stop-btn composer-stop stopping" } else { "btn stop-btn composer-stop" },
-                                        title: if stopping { "Stopping reply\u{2026}" } else { "Stop (Esc)" },
-                                        "aria-label": if stopping { "Stopping reply" } else { "Stop generating" },
-                                        disabled: stopping,
-                                        onclick: move |_| session.write().stop_turn_or_runs(),
-                                        Icon { name: "stop", size: 14 }
-                                        if stopping {
+                                        class: if any_run_active {
+                                            if stopping { "btn stop-btn composer-stop composer-send morphing stopping" } else { "btn stop-btn composer-stop composer-send morphing" }
+                                        } else {
+                                            "btn primary send-btn composer-send"
+                                        },
+                                        r#type: "button",
+                                        title: if any_run_active {
+                                            if stopping { "Stopping reply\u{2026}" } else { "Stop (Esc)" }
+                                        } else {
+                                            "Send"
+                                        },
+                                        "aria-label": if any_run_active {
+                                            if stopping { "Stopping reply" } else { "Stop generating" }
+                                        } else {
+                                            "Send message"
+                                        },
+                                        disabled: if any_run_active { stopping } else { !can_send || !send_ready },
+                                        onclick: move |_| {
+                                            if any_run_active {
+                                                session.write().stop_turn_or_runs();
+                                            } else {
+                                                let mut s = session.write();
+                                                s.composer = composer_draft();
+                                                s.submit();
+                                                composer_draft.set(s.composer.clone());
+                                            }
+                                        },
+                                        Icon { name: if any_run_active { "stop" } else { "send" }, size: 16 }
+                                        if any_run_active && stopping {
                                             span { "Stopping\u{2026}" }
                                         }
-                                    }
-                                } else {
-                                    button {
-                                        class: "btn primary send-btn",
-                                        title: "Send",
-                                        "aria-label": "Send message",
-                                        disabled: !can_send || !send_ready,
-                                        onclick: move |_| {
-                                            let mut s = session.write();
-                                            s.composer = composer_draft();
-                                            s.submit();
-                                            composer_draft.set(s.composer.clone());
-                                        },
-                                        Icon { name: "send", size: 16 }
                                     }
                                 }
                             }
@@ -2753,6 +2788,48 @@ fn MessageRow(
                                 Icon { name: "memory", size: 13 }
                                 span { class: "msg-action-label", "Pin to memory" }
                             }
+                        }
+                    }
+                    // 0.74.39: pin the message in this chat, or unpin it.
+                    if !row.content.trim().is_empty() {
+                        if row.pinned {
+                            button {
+                                class: "msg-action",
+                                r#type: "button",
+                                "aria-label": "Unpin message from this chat",
+                                title: "Unpin from this chat",
+                                onclick: {
+                                    let id = row.id.clone();
+                                    move |_| session.write().unpin_message(&id)
+                                },
+                                Icon { name: "pin", size: 13 }
+                                span { class: "msg-action-label", "Unpin" }
+                            }
+                        } else {
+                            button {
+                                class: "msg-action",
+                                r#type: "button",
+                                "aria-label": "Pin message in this chat",
+                                title: "Pin in this chat",
+                                onclick: {
+                                    let id = row.id.clone();
+                                    move |_| session.write().pin_message(&id)
+                                },
+                                Icon { name: "pin", size: 13 }
+                                span { class: "msg-action-label", "Pin" }
+                            }
+                        }
+                        button {
+                            class: "msg-action",
+                            r#type: "button",
+                            "aria-label": "Branch a new chat from this message",
+                            title: "Start a new chat from this message",
+                            onclick: {
+                                let id = row.id.clone();
+                                move |_| session.write().branch_from_message(&id)
+                            },
+                            Icon { name: "branch", size: 13 }
+                            span { class: "msg-action-label", "Branch" }
                         }
                     }
                     if row.edit {

@@ -382,6 +382,9 @@ struct SessionList {
     sessions: Vec<BrowserSessionInfo>,
     #[serde(default)]
     idle_timeout_secs: Option<u64>,
+    /// 0.74.39: false disables the adaptive bot-driven cadence (kill switch).
+    #[serde(default)]
+    live_adaptive: Option<bool>,
     #[serde(default)]
     signin_helpers: Vec<SigninHelperStatus>,
 }
@@ -391,6 +394,7 @@ struct SessionList {
 pub struct BrowserSessionsList {
     pub sessions: Vec<BrowserSessionInfo>,
     pub idle_timeout_secs: Option<u64>,
+    pub live_adaptive: Option<bool>,
     pub signin_helpers: Vec<SigninHelperStatus>,
 }
 
@@ -673,6 +677,7 @@ impl ApiClient {
         Ok(BrowserSessionsList {
             sessions: list.sessions,
             idle_timeout_secs: list.idle_timeout_secs,
+            live_adaptive: list.live_adaptive,
             signin_helpers: list.signin_helpers,
         })
     }
@@ -1215,6 +1220,14 @@ mod tests {
         .unwrap();
         assert_eq!(list.idle_timeout_secs, Some(600));
         assert_eq!(list.signin_helpers.len(), 1);
+        // 0.74.39: the adaptive kill switch is absent on an older server.
+        assert_eq!(list.live_adaptive, None);
+        let list: SessionList = serde_json::from_str(
+            r#"{"sessions":[],"idle_timeout_secs":600,"live_adaptive":false,
+            "signin_helpers":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(list.live_adaptive, Some(false));
     }
 
     #[test]

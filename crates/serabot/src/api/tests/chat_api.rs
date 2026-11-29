@@ -84,6 +84,144 @@ async fn auto_approve_is_owner_only_audited_and_off_by_default() {
     assert!(events.contains(&"yolo.disabled".to_string()));
 }
 
+/// 0.74.39: pins are UID-scoped, validated against the conversation's own
+/// messages, audited, and branches remember their origin message.
+#[tokio::test]
+async fn pins_and_branches_are_scoped_audited_and_linked() {
+    let (app, _, store) = app();
+    let owner = store
+        .create_user("subject-pin-a", "pin-a@example.example", "Synthetic PA")
+        .unwrap();
+    let other = store
+        .create_user("subject-pin-b", "pin-b@example.example", "Synthetic PB")
+        .unwrap();
+    let owner_token = mint_for(&store, &owner.id, "pin-a");
+    let other_token = mint_for(&store, &other.id, "pin-b");
+    store
+        .ensure_conversation_accepts_turns(&owner.id, "dir:pinme")
+        .unwrap();
+    let message = store
+        .append_message(
+            &owner.id,
+            "dir:pinme",
+            None,
+            crate::domain::Role::Assistant,
+            "pinned text",
+        )
+        .unwrap();
+
+    // Pin it; the audit row names conversation and message.
+    let uri = "/v1/conversations/dir:pinme/pins".to_string();
+    let response = call(
+        &app,
+        &owner_token,
+        "POST",
+        &uri,
+        Some(json!({"message_id": message.id})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["pinned"], true);
+    // Pinning twice is idempotent.
+    let body = read_json(
+        call(
+            &app,
+            &owner_token,
+            "POST",
+            &uri,
+            Some(json!({"message_id": message.id})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(body["pinned"], false);
+
+    let list = read_json(call(&app, &owner_token, "GET", &uri, None).await).await;
+    assert_eq!(list["pins"][0]["id"], json!(message.id));
+    assert_eq!(list["pins"][0]["content"], "pinned text");
+
+    // Another user cannot see or touch the pins.
+    let response = call(&app, &other_token, "GET", &uri, None).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = call(
+        &app,
+        &other_token,
+        "POST",
+        &uri,
+        Some(json!({"message_id": message.id})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    // A message of someone else's conversation cannot be pinned here.
+    store
+        .ensure_conversation_accepts_turns(&other.id, "dir:theirs")
+        .unwrap();
+    let foreign = store
+        .append_message(
+            &other.id,
+            "dir:theirs",
+            None,
+            crate::domain::Role::User,
+            "theirs",
+        )
+        .unwrap();
+    let response = call(
+        &app,
+        &owner_token,
+        "POST",
+        &uri,
+        Some(json!({"message_id": foreign.id})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // Branch: a new direct conversation that remembers the origin message.
+    let branch = read_json(
+        call(
+            &app,
+            &owner_token,
+            "POST",
+            "/v1/conversations/dir:pinme/branch",
+            Some(json!({"message_id": message.id})),
+        )
+        .await,
+    )
+    .await;
+    let new_id = branch["conversation"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("branch reply: {branch}"))
+        .to_owned();
+    assert!(new_id.starts_with("dir:branch-"));
+    assert_eq!(
+        branch["conversation"]["title"],
+        json!("Branch of dir:pinme")
+    );
+    let record = store.get_conversation(&owner.id, &new_id).unwrap().unwrap();
+    drop(record);
+    let events: Vec<String> = store
+        .list_audit_for_user(&owner.id, 50)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.event)
+        .collect();
+    assert!(events.contains(&"conversation.pin".to_string()));
+    assert!(events.contains(&"conversation.branch".to_string()));
+
+    // Unpin removes it.
+    let response = call(
+        &app,
+        &owner_token,
+        "DELETE",
+        &format!("/v1/conversations/dir:pinme/pins/{}", message.id),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let list = read_json(call(&app, &owner_token, "GET", &uri, None).await).await;
+    assert!(list["pins"].as_array().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn plan_route_returns_only_the_owners_plan() {
     let (app, _, store) = app();

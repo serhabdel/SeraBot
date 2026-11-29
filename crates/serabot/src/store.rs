@@ -92,6 +92,7 @@ const MIGRATION_50: &str = include_str!("../migrations/0050_project_checks.sql")
 const MIGRATION_51: &str = include_str!("../migrations/0051_scheduled_mail.sql");
 const MIGRATION_52: &str = include_str!("../migrations/0052_mail_ux.sql");
 const MIGRATION_53: &str = include_str!("../migrations/0053_scheduled_mail_attachments.sql");
+const MIGRATION_54: &str = include_str!("../migrations/0054_pinned_messages.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -943,6 +944,22 @@ impl Store {
         if version < 53 {
             connection.execute_batch(MIGRATION_53)?;
             connection.pragma_update(None, "user_version", 53)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 54 {
+            connection.execute_batch(MIGRATION_54)?;
+            // Idempotent column add: fixtures re-run migrations on databases
+            // that already migrated (like the 0052 block above).
+            let present: bool = connection
+                .prepare(
+                    "SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'branched_from'",
+                )?
+                .exists([])?;
+            if !present {
+                connection
+                    .execute_batch("ALTER TABLE conversations ADD COLUMN branched_from TEXT;")?;
+            }
+            connection.pragma_update(None, "user_version", 54)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
@@ -2813,6 +2830,127 @@ impl Store {
         let mut messages = rows.collect::<std::result::Result<Vec<_>, _>>()?;
         messages.reverse();
         Ok(messages)
+    }
+
+    /// 0.74.39: the message must belong to the acting user's conversation.
+    fn message_owned(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<bool> {
+        let connection = self.connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                  WHERE m.id = ?1 AND m.conversation_id = ?2 AND m.user_id = ?3 AND c.user_id = ?3",
+                params![message_id, conversation_id, user_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// 0.74.39: pin a message inside one of the user's conversations. Returns
+    /// false when it was already pinned.
+    pub fn pin_message(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<bool> {
+        if !self.message_owned(user_id, conversation_id, message_id)? {
+            return Err(SeraError::NotFound(
+                "message not found in this conversation".into(),
+            ));
+        }
+        let connection = self.connection()?;
+        let changed = connection.execute(
+            "INSERT OR IGNORE INTO pinned_messages(user_id, conversation_id, message_id, pinned_at)
+              VALUES (?1, ?2, ?3, ?4)",
+            params![user_id, conversation_id, message_id, now_string()],
+        )? > 0;
+        Ok(changed)
+    }
+
+    /// 0.74.39: unpin. Returns false when it was not pinned.
+    pub fn unpin_message(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<bool> {
+        let connection = self.connection()?;
+        Ok(connection.execute(
+            "DELETE FROM pinned_messages WHERE user_id = ?1 AND conversation_id = ?2 AND message_id = ?3",
+            params![user_id, conversation_id, message_id],
+        )? > 0)
+    }
+
+    /// 0.74.39: the pinned messages of one conversation, oldest pin first,
+    /// with the message content.
+    pub fn list_pinned_messages(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+    ) -> Result<Vec<StoredMessage>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT m.id, m.conversation_id, m.turn_id, m.role, m.content, m.name, m.tool_call_id, m.created_at
+              FROM pinned_messages p JOIN messages m ON m.id = p.message_id
+              WHERE p.user_id = ?1 AND p.conversation_id = ?2 AND m.user_id = ?1
+              ORDER BY p.pinned_at, m.rowid",
+        )?;
+        let rows = statement.query_map(params![user_id, conversation_id], |row| {
+            Ok(StoredMessage {
+                id: row.get(0)?,
+                conversation_id: row.get(1)?,
+                turn_id: row.get(2)?,
+                role: parse_role(&row.get::<_, String>(3)?),
+                content: row.get(4)?,
+                name: row.get(5)?,
+                bot: None,
+                tool_call_id: row.get(6)?,
+                limit_reached: false,
+                created_at: parse_datetime(&row.get::<_, String>(7)?),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 0.74.39: branch — a new conversation of the user that remembers which
+    /// message of which conversation it started from.
+    pub fn branch_conversation(
+        &self,
+        user_id: &str,
+        new_id: &str,
+        kind: &str,
+        title: Option<&str>,
+        from_conversation: &str,
+        message_id: &str,
+    ) -> Result<()> {
+        if !self.message_owned(user_id, from_conversation, message_id)? {
+            return Err(SeraError::NotFound(
+                "message not found in this conversation".into(),
+            ));
+        }
+        let scope = crate::orchestration::parse_conversation_scope(new_id)?;
+        let expected = conversation_kind_str(scope.kind);
+        if kind != expected {
+            return Err(SeraError::Validation(
+                "conversation kind does not match id".into(),
+            ));
+        }
+        let branched_from = format!("{from_conversation}:{message_id}");
+        let connection = self.connection()?;
+        connection
+            .execute(
+                "INSERT INTO conversations(id, kind, parent_id, title, user_id, created_at, updated_at, branched_from)
+                  VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?5, ?6)",
+                params![new_id, kind, title, user_id, now_string(), branched_from],
+            )
+            .map_err(map_conversation_write)?;
+        Ok(())
     }
 
     /// Record an artifact produced by a tool inside the acting user's
@@ -7650,7 +7788,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 53);
+        assert_eq!(version, 54);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -7715,7 +7853,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 53);
+        assert_eq!(version, 54);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -7789,7 +7927,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 53);
+        assert_eq!(version, 54);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -7878,7 +8016,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 53);
+        assert_eq!(version, 54);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -8009,7 +8147,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 53);
+        assert_eq!(version, 54);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -8164,7 +8302,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 53);
+        assert_eq!(version, 54);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.

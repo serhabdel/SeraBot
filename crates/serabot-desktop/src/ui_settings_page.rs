@@ -417,6 +417,37 @@ pub fn TurnLimitsCard(session: Signal<Session>) -> Element {
     let error = local_error().or(server_error);
     let invalid_draft =
         has_draft && validate_turn_limits_draft(&calls.read(), &rounds.read(), view).is_err();
+    // 0.74.39: this card's draft feeds the sticky Save/Discard bar of the
+    // Settings hub, and the bar's presses land back here.
+    use_effect(move || {
+        session
+            .write()
+            .mark_settings_dirty(SettingsSection::Chat, has_draft);
+    });
+    use_effect(move || {
+        let action = session.read().settings_bar_action;
+        if let Some((section, save)) = action
+            && section == SettingsSection::Chat
+        {
+            session.write().settings_bar_action = None;
+            if save {
+                let current = session.read().state.turn_limits;
+                let draft = (calls.read().clone(), rounds.read().clone());
+                if let Ok((calls_text, rounds_text)) =
+                    validate_turn_limits_draft(&draft.0, &draft.1, current)
+                {
+                    local_error.set(None);
+                    session.write().save_turn_limits(&calls_text, &rounds_text);
+                    calls.set(String::new());
+                    rounds.set(String::new());
+                }
+            } else {
+                local_error.set(None);
+                calls.set(String::new());
+                rounds.set(String::new());
+            }
+        }
+    });
     rsx! {
         div { class: "card",
             div { class: "settings-card-head",
@@ -1201,6 +1232,20 @@ mod tests {
                 !section_icon(section).is_empty(),
                 "missing icon for {section:?}"
             );
+        }
+    }
+
+    #[test]
+    fn settings_save_bar_has_its_styles() {
+        // 0.74.39: the sticky Save/Discard bar is styled in settings.css.
+        let css = include_str!("../assets/settings.css");
+        for needle in [
+            "\n.settings-save-bar {",
+            "\n.settings-save-bar-text {",
+            "\n.settings-save-bar-actions {",
+            "position: sticky;",
+        ] {
+            assert!(css.contains(needle), "missing save-bar rule: {needle}");
         }
     }
 }

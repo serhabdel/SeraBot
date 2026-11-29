@@ -308,6 +308,8 @@ fn sessions_envelope(state: &ApiState, sessions: Vec<Value>) -> Value {
     json!({
         "sessions": sessions,
         "idle_timeout_secs": state.config.browser.idle_timeout_secs,
+        // 0.74.39: adaptive live view kill switch (bot-driven cadence off).
+        "live_adaptive": state.config.browser.live_adaptive,
         "signin_helpers": signin_helper_statuses(),
     })
 }

@@ -832,6 +832,40 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                     }
                     }
                     }
+                    // 0.74.39: sticky Save/Discard bar while the open section
+                    // holds unsaved edits (cards opt in via mark_settings_dirty).
+                    {
+                        let dirty = session.read().settings_dirty.contains(&sel);
+                        rsx! {
+                            if dirty {
+                                div { class: "settings-save-bar", role: "region", "aria-label": "Unsaved changes",
+                                    span { class: "settings-save-bar-text",
+                                        "Unsaved changes in {sel.label()}"
+                                    }
+                                    div { class: "settings-save-bar-actions",
+                                        button {
+                                            class: "btn ghost sm",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                session.write().settings_bar_press(false);
+                                                session.write().mark_settings_dirty(sel, false);
+                                            },
+                                            "Discard"
+                                        }
+                                        button {
+                                            class: "btn primary sm",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                session.write().settings_bar_press(true);
+                                                session.write().mark_settings_dirty(sel, false);
+                                            },
+                                            "Save"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

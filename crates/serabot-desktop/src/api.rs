@@ -3287,6 +3287,22 @@ struct CardListing {
     cards: Vec<ChatCard>,
 }
 
+/// One pinned message of a conversation (0.74.39).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct PinEntry {
+    pub id: String,
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Deserialize)]
+struct PinsListing {
+    #[serde(default)]
+    pins: Vec<PinEntry>,
+}
+
 /// One background media job (0.24), as the chat shows it. `kind` is `image`,
 /// `video` or `audio`; `status` is `pending`, `done`, `failed` or `expired`.
 /// The provider's error text is never shown; `error` is a short local reason.
@@ -7513,6 +7529,86 @@ impl ApiClient {
             None,
         )?;
         Ok(response.stopping)
+    }
+
+    /// `GET /v1/conversations/{id}/pins` (0.74.39): the pinned messages of
+    /// one conversation, oldest pin first.
+    pub fn conversation_pins(&self, conversation: &str) -> Result<Vec<PinEntry>, ApiError> {
+        check_id(conversation)?;
+        let listing: PinsListing = self.get(&["v1", "conversations", conversation, "pins"], &[])?;
+        for pin in &listing.pins {
+            check_id(&pin.id)?;
+            if pin.content.chars().count() > 100_000 {
+                return Err(ApiError::InvalidResponse);
+            }
+        }
+        Ok(listing.pins)
+    }
+
+    /// `POST /v1/conversations/{id}/pins` (0.74.39). Returns false when the
+    /// message was already pinned.
+    pub fn pin_message(&self, conversation: &str, message_id: &str) -> Result<bool, ApiError> {
+        check_id(conversation)?;
+        check_id(message_id)?;
+        #[derive(Serialize)]
+        struct Body<'a> {
+            message_id: &'a str,
+        }
+        #[derive(Deserialize)]
+        struct Envelope {
+            pinned: bool,
+        }
+        let response: Envelope = self.request(
+            Method::POST,
+            &["v1", "conversations", conversation, "pins"],
+            &[],
+            Some(&Body { message_id }),
+        )?;
+        Ok(response.pinned)
+    }
+
+    /// `DELETE /v1/conversations/{id}/pins/{message_id}` (0.74.39).
+    pub fn unpin_message(&self, conversation: &str, message_id: &str) -> Result<bool, ApiError> {
+        check_id(conversation)?;
+        check_id(message_id)?;
+        #[derive(Deserialize)]
+        struct Envelope {
+            removed: bool,
+        }
+        let response: Envelope = self.request::<Envelope, ()>(
+            Method::DELETE,
+            &["v1", "conversations", conversation, "pins", message_id],
+            &[],
+            None,
+        )?;
+        Ok(response.removed)
+    }
+
+    /// `POST /v1/conversations/{id}/branch` (0.74.39): a new direct chat
+    /// branched from one message.
+    pub fn branch_conversation(
+        &self,
+        conversation: &str,
+        message_id: &str,
+    ) -> Result<CreatedConversation, ApiError> {
+        check_id(conversation)?;
+        check_id(message_id)?;
+        #[derive(Serialize)]
+        struct Body<'a> {
+            message_id: &'a str,
+        }
+        #[derive(Deserialize)]
+        struct Envelope {
+            conversation: CreatedConversation,
+        }
+        let response: Envelope = self.request(
+            Method::POST,
+            &["v1", "conversations", conversation, "branch"],
+            &[],
+            Some(&Body { message_id }),
+        )?;
+        check_id(&response.conversation.id)?;
+        Ok(response.conversation)
     }
 
     /// `PUT /v1/conversations/{id}/auto-approve`: the owner's per-conversation

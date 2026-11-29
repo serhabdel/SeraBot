@@ -437,3 +437,109 @@ async fn state_chooser_download_and_viewport() {
     );
     assert!((backend.last_shot_scale() - 0.8).abs() < 1e-9);
 }
+
+/// 0.74.39 hardening: resizing the pane mid-stream restarts the screencast with
+/// the new width, so frames keep matching the visible page.
+#[tokio::test]
+async fn a_resize_mid_stream_restarts_the_cast_with_the_new_width() {
+    let (backend, log) = backend(Vec::new()).await;
+    let mut frames = backend.frames().await.unwrap();
+    assert_eq!(calls(&log, "Page.startScreencast").len(), 1);
+    let jpeg = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF]);
+    emit(
+        &backend,
+        vec![json!({"method": "Page.screencastFrame", "sessionId": "S1",
+                     "params": {"data": jpeg, "sessionId": 1}})],
+    )
+    .await;
+    frames.recv().await.unwrap();
+
+    let wide = Viewport {
+        width: 1600,
+        height: 900,
+        dpr: 1.0,
+    };
+    backend.set_viewport(wide).await.unwrap();
+    let starts = wait_for(&log, "Page.startScreencast", 2).await;
+    assert_eq!(starts[1]["maxWidth"], 1600);
+    // The old cast was stopped before the new one started.
+    let stops = wait_for(&log, "Page.stopScreencast", 1).await;
+    assert_eq!(stops.len(), 1);
+}
+
+/// 0.74.39 hardening: a client that joins a running stream (a reconnect after
+/// an SSE drop) gets the last picture immediately, because a still page sends
+/// no new frame.
+#[tokio::test]
+async fn a_joining_subscriber_gets_the_last_frame() {
+    let (backend, _log) = backend(Vec::new()).await;
+    let mut first = backend.frames().await.unwrap();
+    let jpeg = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF]);
+    emit(
+        &backend,
+        vec![json!({"method": "Page.screencastFrame", "sessionId": "S1",
+                     "params": {"data": jpeg, "sessionId": 1}})],
+    )
+    .await;
+    let payload: FramePayload = serde_json::from_slice(&first.recv().await.unwrap()).unwrap();
+    assert_eq!(payload.seq, 1);
+
+    // A second view (the dock plus the focus view) joins the running stream.
+    let mut second = backend.frames().await.unwrap();
+    let replayed: FramePayload = serde_json::from_slice(&second.recv().await.unwrap()).unwrap();
+    assert_eq!(replayed.seq, 1, "the last frame is replayed to the joiner");
+    assert_eq!(replayed.jpeg, jpeg);
+}
+
+/// 0.74.39 hardening: a download the bot itself started is not offered as a
+/// save-to-PC card.
+#[tokio::test]
+async fn a_bot_download_is_not_offered_as_a_save_card() {
+    let (backend, _log) = backend(Vec::new()).await;
+    backend
+        .live
+        .bot_download
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    emit(
+        &backend,
+        vec![json!({"method": "Browser.downloadWillBegin",
+                    "params": {"guid": "g", "url": "https://files.example.com/a.pdf",
+                               "suggestedFilename": "a.pdf"}})],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(backend.live_state().await.unwrap().download.is_none());
+}
+
+/// 0.74.39 hardening: a dialog storm (one dialog per tab) keeps one per tab,
+/// the active tab's dialog wins, and answering it reveals the other one.
+#[tokio::test]
+async fn a_dialog_storm_keeps_one_per_tab_and_the_active_tab_wins() {
+    let (backend, _log) = backend(Vec::new()).await;
+    let mut states = backend.state_events().await.unwrap();
+    {
+        let mut set = super::lock_tabs(&backend.tabs);
+        let label = set.reserve("T2".into(), "S2".into());
+        set.mark_ready(&label);
+    }
+    let on_s1 = event(
+        "Page.javascriptDialogOpening",
+        json!({"type": "alert", "message": "first tab"}),
+    );
+    let on_s2 = json!({"method": "Page.javascriptDialogOpening", "sessionId": "S2",
+                       "params": {"type": "confirm", "message": "second tab"}});
+    emit(&backend, vec![on_s1, on_s2]).await;
+    backend.switch_tab("t2").await.unwrap();
+    let state = state_where(&mut states, |s| {
+        s.dialog.as_ref().is_some_and(|d| d.message == "second tab")
+    })
+    .await;
+    let first = state.dialog.unwrap();
+    assert_eq!(first.message, "second tab");
+    // Answering it reveals the first tab's dialog.
+    backend.answer_dialog(&first.id, true, None).await.unwrap();
+    let state = state_where(&mut states, |s| s.dialog.is_some()).await;
+    assert_eq!(state.dialog.unwrap().message, "first tab");
+    // Answering the active tab's dialog does not touch the other one.
+    assert!(!backend.holding_dialog());
+}

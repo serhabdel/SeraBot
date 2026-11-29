@@ -153,6 +153,10 @@ pub enum OperationKind {
     WorkflowsWrite,
     /// A server-rendered artifact preview (0.28.0), for the preview pane.
     DocPreview,
+    /// The open conversation's pinned messages (0.74.39).
+    Pins,
+    /// Pin, unpin or branch from one message (0.74.39).
+    PinWrite,
 }
 
 impl OperationKind {
@@ -619,6 +623,20 @@ pub enum Operation {
         id: String,
         value: Zeroizing<String>,
     },
+    /// `GET /v1/conversations/{id}/pins` (0.74.39).
+    Pins,
+    /// `POST /v1/conversations/{id}/pins` (0.74.39).
+    Pin {
+        message_id: String,
+    },
+    /// `DELETE /v1/conversations/{id}/pins/{message_id}` (0.74.39).
+    Unpin {
+        message_id: String,
+    },
+    /// `POST /v1/conversations/{id}/branch` (0.74.39).
+    Branch {
+        message_id: String,
+    },
 }
 
 impl Operation {
@@ -699,6 +717,8 @@ impl Operation {
             | Self::DeleteFeed { .. }
             | Self::PatchSource { .. } => OperationKind::WorkflowsWrite,
             Self::DocPreview { .. } => OperationKind::DocPreview,
+            Self::Pins => OperationKind::Pins,
+            Self::Pin { .. } | Self::Unpin { .. } | Self::Branch { .. } => OperationKind::PinWrite,
             Self::TurnLimits => OperationKind::TurnLimits,
             Self::SaveTurnLimits { .. } | Self::ResetTurnLimits => OperationKind::TurnLimitsWrite,
             Self::MemorySettings => OperationKind::MemorySettingsWrite,
@@ -819,6 +839,18 @@ pub enum Reply {
     ChatPlan {
         plan: Option<crate::chat_plan::ChatPlan>,
         auto_approve: bool,
+    },
+    /// The open conversation's pinned messages (0.74.39).
+    Pins {
+        conversation: String,
+        pins: Vec<crate::api::PinEntry>,
+    },
+    /// A pin write landed; the pins are re-read right after.
+    PinWritten,
+    /// A branch landed; carries the new conversation's id (0.74.39).
+    Branched {
+        conversation: String,
+        new_conversation: String,
     },
     AutoApprove(bool),
     /// The thinking level the server stored for the open conversation.
@@ -1308,6 +1340,24 @@ fn execute(job: &Job, epoch: &AtomicU64, cache: &mut Option<ApiClient>) -> Resul
         Operation::ChatPlan => client
             .chat_state(conversation)
             .map(|(plan, auto_approve)| Reply::ChatPlan { plan, auto_approve }),
+        Operation::Pins => client
+            .conversation_pins(conversation)
+            .map(|pins| Reply::Pins {
+                conversation: conversation.to_owned(),
+                pins,
+            }),
+        Operation::Pin { message_id } => client
+            .pin_message(conversation, message_id)
+            .map(|_| Reply::PinWritten),
+        Operation::Unpin { message_id } => client
+            .unpin_message(conversation, message_id)
+            .map(|_| Reply::PinWritten),
+        Operation::Branch { message_id } => client
+            .branch_conversation(conversation, message_id)
+            .map(|created| Reply::Branched {
+                conversation: conversation.to_owned(),
+                new_conversation: created.id,
+            }),
         Operation::SetAutoApprove { enabled } => client
             .set_auto_approve(conversation, *enabled)
             .map(Reply::AutoApprove),

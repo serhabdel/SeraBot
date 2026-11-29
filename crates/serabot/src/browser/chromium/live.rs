@@ -597,6 +597,9 @@ impl Live {
             let mut inner = self.lock();
             let before = inner.viewport;
             inner.viewport = clamp_viewport(wanted, inner.controller);
+            // 0.74.39: the screencast width follows the pane, so frames keep
+            // matching the visible page after a resize mid-stream.
+            inner.cast.max_width = inner.viewport.width;
             (before, inner.viewport)
         };
         if before != applied
@@ -647,6 +650,8 @@ impl Live {
             let clamped = clamp_viewport(inner.viewport, controller);
             let resize = clamped != inner.viewport;
             inner.viewport = clamped;
+            // 0.74.39: the screencast width follows the (re-clamped) viewport.
+            inner.cast.max_width = inner.viewport.width;
             resize
         };
         self.publish();

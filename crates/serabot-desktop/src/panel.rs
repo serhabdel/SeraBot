@@ -50,6 +50,9 @@ pub const HUMAN_SHOT_EVERY: Duration = Duration::from_millis(220);
 /// Starting JPEG quality for the live view: lighter while the bot drives.
 pub const BOT_SHOT_QUALITY: u32 = 50;
 pub const HUMAN_SHOT_QUALITY: u32 = 70;
+/// Fixed quality when the server's `live_adaptive = false` kill switch is off
+/// (the pre-0.74.36 behaviour): one cadence and one quality for everyone.
+pub const FIXED_SHOT_QUALITY: u32 = 60;
 /// Immediate screenshot refresh delay after an input/navigation/autofill/tab action.
 pub const IMMEDIATE_SHOT_DELAY: Duration = Duration::from_millis(50);
 /// The Browser page grid shares this budget: each card is refreshed about
@@ -847,12 +850,21 @@ impl ConnectorFlow {
 /// rate; the grid spreads about one refresh a second over its cards.
 #[cfg(test)]
 fn shot_interval(targets: usize, grid: bool) -> Duration {
-    shot_interval_for_control(targets, grid, false)
+    shot_interval_for_control(targets, grid, false, true)
 }
 
-fn shot_interval_for_control(targets: usize, grid: bool, human_control: bool) -> Duration {
+fn shot_interval_for_control(
+    targets: usize,
+    grid: bool,
+    human_control: bool,
+    adaptive: bool,
+) -> Duration {
     if !grid {
-        return if human_control {
+        return if !adaptive {
+            // 0.74.39 kill switch (`[browser] live_adaptive = false`):
+            // one fixed cadence, the pre-0.74.36 one.
+            SHOT_EVERY
+        } else if human_control {
             HUMAN_SHOT_EVERY
         } else {
             // Bot drives: the owner is watching, not steering — cheaper frames.
@@ -865,8 +877,10 @@ fn shot_interval_for_control(targets: usize, grid: bool, human_control: bool) ->
 
 /// The starting JPEG quality for the next shot: full while the human holds
 /// control, lighter while the bot drives (0.74.36).
-fn shot_quality_for_control(human_control: bool, grid: bool) -> u32 {
-    if grid || !human_control {
+fn shot_quality_for_control(human_control: bool, grid: bool, adaptive: bool) -> u32 {
+    if !adaptive {
+        FIXED_SHOT_QUALITY
+    } else if grid || !human_control {
         BOT_SHOT_QUALITY
     } else {
         HUMAN_SHOT_QUALITY
@@ -949,6 +963,9 @@ pub struct PanelState {
     /// From the latest `GET /v1/browser/sessions` envelope.
     pub idle_timeout_secs: Option<u64>,
     pub signin_helpers: Vec<SigninHelperStatus>,
+    /// 0.74.39: server-side kill switch for the adaptive bot-driven cadence
+    /// (`[browser] live_adaptive`). On by default; an older server leaves it on.
+    pub live_adaptive: bool,
     /// The profile (= session id) the dock watches.
     pub dock_profile: String,
     /// `data:` URI of the latest screenshot per session id.
@@ -1018,6 +1035,7 @@ impl PanelState {
             sessions_loaded: false,
             idle_timeout_secs: None,
             signin_helpers: Vec::new(),
+            live_adaptive: true,
             dock_profile: DEFAULT_PROFILE.to_owned(),
             shots: HashMap::new(),
             page_open: false,
@@ -2100,8 +2118,10 @@ impl PanelState {
                 self.shot_inflight_id = Some(id.clone());
                 let human = self.user_in_control();
                 let grid = self.page_open && self.focus.is_none();
-                self.next_shot = now + shot_interval_for_control(targets.len(), grid, human);
-                let quality = shot_quality_for_control(human, grid);
+                let adaptive = self.live_adaptive;
+                self.next_shot =
+                    now + shot_interval_for_control(targets.len(), grid, human, adaptive);
+                let quality = shot_quality_for_control(human, grid, adaptive);
                 return Some(PanelOp::Shot(id, quality));
             }
         }
@@ -2214,6 +2234,9 @@ impl PanelState {
             PanelReply::Sessions(list) => {
                 self.browser_error = None;
                 self.idle_timeout_secs = list.idle_timeout_secs;
+                // 0.74.39: the server's adaptive live view kill switch; an
+                // older server sends nothing and adaptive stays on.
+                self.live_adaptive = list.live_adaptive.unwrap_or(true);
                 self.signin_helpers = list.signin_helpers;
                 self.set_sessions(list.sessions);
             }
@@ -3655,10 +3678,42 @@ mod tests {
     #[test]
     fn shot_quality_is_lighter_while_the_bot_drives() {
         // 0.74.36: bot-driven and grid shots ask for a smaller JPEG.
-        assert_eq!(shot_quality_for_control(false, false), BOT_SHOT_QUALITY);
-        assert_eq!(shot_quality_for_control(false, true), BOT_SHOT_QUALITY);
-        assert_eq!(shot_quality_for_control(true, false), HUMAN_SHOT_QUALITY);
+        assert_eq!(
+            shot_quality_for_control(false, false, true),
+            BOT_SHOT_QUALITY
+        );
+        assert_eq!(
+            shot_quality_for_control(false, true, true),
+            BOT_SHOT_QUALITY
+        );
+        assert_eq!(
+            shot_quality_for_control(true, false, true),
+            HUMAN_SHOT_QUALITY
+        );
         const { assert!(BOT_SHOT_QUALITY < HUMAN_SHOT_QUALITY) };
+    }
+
+    #[test]
+    fn the_live_adaptive_kill_switch_forces_one_cadence_and_quality() {
+        // 0.74.39: `[browser] live_adaptive = false` — no adaptive slowdown.
+        assert_eq!(
+            shot_interval_for_control(1, false, false, false),
+            SHOT_EVERY
+        );
+        assert_eq!(shot_interval_for_control(1, false, true, false), SHOT_EVERY);
+        assert_eq!(
+            shot_quality_for_control(false, false, false),
+            FIXED_SHOT_QUALITY
+        );
+        assert_eq!(
+            shot_quality_for_control(true, false, false),
+            FIXED_SHOT_QUALITY
+        );
+        // Adaptive stays the default when the server says nothing.
+        assert_eq!(
+            shot_interval_for_control(1, false, false, true),
+            BOT_SHOT_EVERY
+        );
     }
 
     #[test]
@@ -4113,9 +4168,15 @@ mod tests {
 
     #[test]
     fn human_control_lowers_shot_interval_and_input_schedules_immediate_shot() {
-        assert_eq!(shot_interval_for_control(1, false, true), HUMAN_SHOT_EVERY);
+        assert_eq!(
+            shot_interval_for_control(1, false, true, true),
+            HUMAN_SHOT_EVERY
+        );
         // 0.74.36: bot-driven is slower and lighter than before (was 500 ms).
-        assert_eq!(shot_interval_for_control(1, false, false), BOT_SHOT_EVERY);
+        assert_eq!(
+            shot_interval_for_control(1, false, false, true),
+            BOT_SHOT_EVERY
+        );
         assert!(BOT_SHOT_EVERY > HUMAN_SHOT_EVERY);
 
         let t0 = Instant::now();
@@ -4139,6 +4200,7 @@ mod tests {
                 Ok(PanelReply::Sessions(BrowserSessionsList {
                     sessions: vec![bot_session],
                     idle_timeout_secs: None,
+                    live_adaptive: None,
                     signin_helpers: Vec::new(),
                 })),
             ),

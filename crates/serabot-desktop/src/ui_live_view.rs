@@ -291,8 +291,20 @@ pub fn LiveView(
     let dialog = info.as_ref().and_then(|i| i.dialog.clone());
     let chooser = info.as_ref().is_some_and(|i| i.file_chooser.is_some());
     let download = info
-        .and_then(|i| i.download)
+        .as_ref()
+        .and_then(|i| i.download.clone())
         .filter(|offer| saved.as_deref() != Some(offer.id.as_str()));
+    // 0.74.39: the chrome strip on top of the picture — what the page is, who
+    // is driving, whether the stream is live, and a reload while you drive.
+    let chrome_title = info
+        .as_ref()
+        .and_then(|i| i.title.clone().filter(|t| !t.trim().is_empty()))
+        .or_else(|| info.as_ref().and_then(|i| i.url.clone()))
+        .unwrap_or_else(|| "Page".into());
+    let streaming = {
+        let s = session.read();
+        s.panel.streaming.as_deref() == Some(id.as_str())
+    };
     rsx! {
         div {
             id: "{stage}",
@@ -301,6 +313,33 @@ pub fn LiveView(
             "data-control": if in_control { "user" } else { "bot" },
             "data-session": "{id}",
             "aria-label": if in_control { "Live page. You are in control: click, drag, scroll and type here." } else { "Live page" },
+            div { class: "live-chrome",
+                span { class: "live-chrome-title", title: "{chrome_title}", "{chrome_title}" }
+                span {
+                    class: if in_control { "chip ok live-chrome-chip" } else { "chip live-chrome-chip" },
+                    if in_control { "You are driving" } else { "Bot is driving" }
+                }
+                if streaming {
+                    span { class: "chip live-chrome-chip", "Live stream" }
+                }
+                if in_control {
+                    button {
+                        class: "btn ghost sm live-chrome-btn",
+                        r#type: "button",
+                        disabled: busy,
+                        title: "Reload this tab",
+                        "aria-label": "Reload this tab",
+                        onclick: move |_| {
+                            session
+                                .write()
+                                .panel
+                                .history_or_takeover(serabot_desktop::BrowserHistory::Reload);
+                        },
+                        Icon { name: "refresh", size: 13 }
+                        span { class: "live-chip-text", "Reload" }
+                    }
+                }
+            }
             if loading {
                 div { class: "live-loading", role: "progressbar", "aria-label": "Page is loading" }
             }
@@ -421,6 +460,21 @@ mod tests {
                 serabot_desktop::validate_browser_input(&input).is_ok(),
                 "{e}"
             );
+        }
+    }
+
+    #[test]
+    fn live_view_chrome_has_its_styles() {
+        // 0.74.39: the chrome strip (title, driver chip, reload) is styled in
+        // one block of app.css.
+        let css = include_str!("../assets/app.css");
+        for needle in [
+            "\n.live-chrome {",
+            "\n.live-chrome-title {",
+            "\n.live-chrome-chip {",
+            "\n.live-chrome-btn {",
+        ] {
+            assert!(css.contains(needle), "missing chrome rule: {needle}");
         }
     }
 
