@@ -106,6 +106,8 @@ impl FakeImap {
             imap_port: self.port,
             imap_security: Security::None,
             from: None,
+            from_name: None,
+            reply_to: None,
             signature: None,
         }
     }

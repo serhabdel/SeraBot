@@ -56,6 +56,7 @@ pub const MAX_RECIPIENTS: usize = 20;
 pub const MAX_LIST: u32 = 50;
 pub const MAX_BODY_CHARS: usize = 256 * 1024;
 pub const MAX_SUBJECT_CHARS: usize = 500;
+pub const MAX_FROM_NAME_CHARS: usize = 128;
 pub const MAX_SIGNATURE_CHARS: usize = 4096;
 pub const MAX_SIGNATURE_HTML_CHARS: usize = 65536;
 const MAX_INLINE_ATTACHMENT_BYTES: usize = 512 * 1024;
@@ -91,10 +92,27 @@ pub struct MailCredentials {
     /// From header; defaults to the username.
     #[serde(default)]
     pub from: Option<String>,
+    /// Human-readable sender display name (e.g. "Jane Doe — Acme") formatted into `From:`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+    /// Optional `Reply-To:` email address (kept separate from `From:` to preserve SPF/DMARC alignment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
     /// Signature appended to every sent message (`\n\n-- \n<signature>`),
     /// stored per account (0.74.5).
     #[serde(default)]
     pub signature: Option<String>,
+}
+
+/// Sender identity fields editable per account without re-entering the password (0.74.42).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MailIdentityConfig {
+    #[serde(default)]
+    pub from_name: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
 }
 
 /// Extended per-account signature settings (HTML signature + inline logo hash),
@@ -155,15 +173,48 @@ pub fn validate_credentials(creds: &MailCredentials) -> Result<()> {
             "password must be 1-1024 characters".into(),
         ));
     }
-    if let Some(from) = &creds.from
-        && (from.is_empty() || from.len() > 256 || from.chars().any(|c| c == '\r' || c == '\n'))
+    if let Some(from) = &creds.from {
+        let trimmed = from.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 256
+            || from.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+        {
+            return Err(SeraError::Validation("invalid from address".into()));
+        }
+        if trimmed.contains('<') || trimmed.contains('>') {
+            let addr = extract_envelope_address(trimmed);
+            if !is_plausible_email(&addr) {
+                return Err(SeraError::Validation("invalid from address".into()));
+            }
+        }
+    }
+    if let Some(name) = &creds.from_name
+        && (name.trim().is_empty()
+            || name.chars().count() > MAX_FROM_NAME_CHARS
+            || name.chars().any(char::is_control))
     {
-        return Err(SeraError::Validation("invalid from address".into()));
+        return Err(SeraError::Validation(format!(
+            "sender display name must be 1-{MAX_FROM_NAME_CHARS} chars without control characters"
+        )));
+    }
+    if let Some(rt) = &creds.reply_to
+        && !is_plausible_email(rt.trim())
+    {
+        return Err(SeraError::Validation("invalid reply-to address".into()));
     }
     if let Some(sig) = &creds.signature {
         validate_plain_signature(sig, true)?;
     }
     Ok(())
+}
+
+fn is_plausible_email(email: &str) -> bool {
+    !email.is_empty()
+        && email.len() <= 254
+        && !email.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | ',' | ';' | '"')
+        })
+        && matches!(email.split_once('@'), Some((local, domain)) if !local.is_empty() && !domain.is_empty() && !domain.contains('@'))
 }
 
 fn validate_plain_signature(sig: &str, reject_empty: bool) -> Result<()> {
@@ -323,6 +374,31 @@ pub fn delete_credentials(
     secrets.delete(user_id, &account_provider(account)?)
 }
 
+fn clean_optional_field(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Update `from_name`, `from`, and `reply_to` on an existing connected mailbox
+/// without requiring password re-entry (0.74.42).
+pub fn store_identity_config(
+    secrets: &UserSecrets,
+    user_id: &str,
+    account: Option<&str>,
+    cfg: &MailIdentityConfig,
+) -> Result<MailCredentials> {
+    let mut creds = load_credentials(secrets, user_id, account)?
+        .ok_or_else(|| SeraError::Validation("mail is not connected; connect it first".into()))?;
+    creds.from_name = clean_optional_field(cfg.from_name.as_deref());
+    creds.from = clean_optional_field(cfg.from.as_deref());
+    validate_from_for_save(creds.from.as_deref())?;
+    creds.reply_to = clean_optional_field(cfg.reply_to.as_deref());
+    store_credentials(secrets, user_id, account, &creds)?;
+    Ok(creds)
+}
+
 /// One connected mailbox for status listings; `account` is empty for the
 /// default mailbox. Never carries the password.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -336,6 +412,8 @@ pub struct MailAccountInfo {
     pub imap_port: u16,
     pub imap_security: Security,
     pub from: Option<String>,
+    pub from_name: Option<String>,
+    pub reply_to: Option<String>,
     pub signature: Option<String>,
     pub signature_html: Option<String>,
     pub signature_logo_hash: Option<String>,
@@ -373,6 +451,8 @@ pub fn list_accounts(secrets: &UserSecrets, user_id: &str) -> Result<Vec<MailAcc
                 imap_port: creds.imap_port,
                 imap_security: creds.imap_security,
                 from: creds.from,
+                from_name: creds.from_name,
+                reply_to: creds.reply_to,
                 signature,
                 signature_html: sig_cfg.signature_html,
                 signature_logo_hash: sig_cfg.signature_logo_hash,
@@ -382,8 +462,243 @@ pub fn list_accounts(secrets: &UserSecrets, user_id: &str) -> Result<Vec<MailAcc
     Ok(out)
 }
 
+fn is_rfc5321_atext_or_dot(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'/'
+                | b'='
+                | b'?'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'{'
+                | b'|'
+                | b'}'
+                | b'~'
+                | b'.'
+        )
+}
+
+/// Strict RFC 5321 SMTP envelope email check (rejects whitespace, quotes,
+/// angle brackets, non-ASCII, and invalid localpart/domain dots).
+pub fn is_valid_smtp_addr(addr: &str) -> bool {
+    let trimmed = addr.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    if local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local.bytes().all(is_rfc5321_atext_or_dot)
+    {
+        return false;
+    }
+    if domain.is_empty()
+        || domain.len() > 253
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.starts_with('-')
+        || domain.ends_with('-')
+        || domain.contains("..")
+        || domain.contains('@')
+        || !domain
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    true
+}
+
+/// Validate a user-supplied `From` field when saving settings (`connect` or
+/// `PUT /v1/mail/identity`), without rejecting legacy stored credentials on load.
+pub fn validate_from_for_save(from: Option<&str>) -> Result<()> {
+    let Some(raw) = from.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let ok = if let (Some(open), Some(close)) = (raw.rfind('<'), raw.rfind('>'))
+        && open < close
+    {
+        is_valid_smtp_addr(&raw[open + 1..close])
+    } else {
+        is_valid_smtp_addr(raw)
+    };
+    if !ok {
+        return Err(SeraError::Validation(
+            "From address must be a valid email (e.g. you@domain.com). Put your display name in Sender display name."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Recover `(optional_display_name, valid_smtp_address)` from a `From` config string.
+/// Heals legacy configurations where a user typed a display name or `"Name email"`
+/// into `creds.from` by falling back to the valid login email.
+fn parse_from_field(raw: &str, fallback_username: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, extract_envelope_address(fallback_username.trim()));
+    }
+    if let (Some(open), Some(close)) = (trimmed.rfind('<'), trimmed.rfind('>'))
+        && open < close
+    {
+        let inner = trimmed[open + 1..close].trim();
+        if is_valid_smtp_addr(inner) {
+            let name = trimmed[..open].trim().trim_matches('"').trim();
+            return (
+                (!name.is_empty()).then(|| name.to_owned()),
+                inner.to_owned(),
+            );
+        }
+    }
+    if is_valid_smtp_addr(trimmed) {
+        return (None, trimmed.to_owned());
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate().rev() {
+        let cleaned = tok.trim_matches(|c| matches!(c, '<' | '>' | '(' | ')' | '"' | ',' | ';'));
+        if is_valid_smtp_addr(cleaned) {
+            let remaining = tokens[..idx]
+                .join(" ")
+                .trim()
+                .trim_matches('"')
+                .trim()
+                .to_owned();
+            return (
+                (!remaining.is_empty()).then_some(remaining),
+                cleaned.to_owned(),
+            );
+        }
+    }
+    (
+        Some(trimmed.trim_matches('"').to_owned()),
+        extract_envelope_address(fallback_username.trim()),
+    )
+}
+
+/// Returns true for permanent SMTP `5xx` rejections (like `501 5.5.4`, `550`, `553`)
+/// that should not be blindly retried by the scheduled-mail queue.
+pub fn is_permanent_smtp_error(err: &SeraError) -> bool {
+    let SeraError::External(msg) = err else {
+        return false;
+    };
+    let marker = "mail server replied unexpectedly: ";
+    let Some(pos) = msg.find(marker) else {
+        return false;
+    };
+    let rest = msg[pos + marker.len()..].trim_start();
+    rest.len() >= 3
+        && rest.starts_with('5')
+        && rest.as_bytes()[1].is_ascii_digit()
+        && rest.as_bytes()[2].is_ascii_digit()
+}
+
+/// Pure sender email address (for SMTP `MAIL FROM` and domain alignment).
 pub fn from_address(creds: &MailCredentials) -> String {
-    creds.from.clone().unwrap_or_else(|| creds.username.clone())
+    let fallback = extract_envelope_address(creds.username.trim());
+    match creds
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let (_, addr) = parse_from_field(raw, &creds.username);
+            if addr.is_empty() { fallback } else { addr }
+        }
+        None => fallback,
+    }
+}
+
+/// Format an RFC 5322 `From:` header value using `from_name` (when set),
+/// falling back to any display name recovered from legacy `from`, or the pure address.
+pub fn formatted_from_header(creds: &MailCredentials) -> String {
+    let addr = from_address(creds);
+    if let Some(name) = creds
+        .from_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format_mailbox(Some(name), &addr);
+    }
+    if let Some(raw_from) = creds
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let (Some(recovered_name), _) = parse_from_field(raw_from, &creds.username)
+        && !recovered_name.is_empty()
+    {
+        return format_mailbox(Some(&recovered_name), &addr);
+    }
+    addr
+}
+
+/// Validate that `host` is a routable ASCII FQDN (not an IP, bare label, or `.local`).
+pub fn is_valid_fqdn(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.');
+    if host.is_empty()
+        || host.len() > 253
+        || !host.contains('.')
+        || host.parse::<std::net::IpAddr>().is_ok()
+    {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower.ends_with(".local") || lower.ends_with(".localhost") || lower.ends_with(".invalid") {
+        return false;
+    }
+    let labels: Vec<&str> = lower.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    if labels
+        .last()
+        .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+/// Domain used for SMTP `EHLO`, `Message-ID`, and `Content-ID`: prefers the
+/// sender `From:` domain so SPF/HELO/Message-ID stay aligned, falling back to
+/// `smtp_host`, and `"localhost"` only for local loopback test fixtures.
+pub fn sender_domain(from: &str, smtp_host: &str) -> String {
+    let addr = extract_envelope_address(from);
+    if let Some((_, domain)) = addr.split_once('@') {
+        let d = domain.trim().trim_end_matches('.');
+        if is_valid_fqdn(d) {
+            return d.to_ascii_lowercase();
+        }
+    }
+    let smtp = smtp_host.trim().trim_end_matches('.');
+    if is_valid_fqdn(smtp) {
+        return smtp.to_ascii_lowercase();
+    }
+    "localhost".to_owned()
 }
 
 /// Append the account's configured signature to an outgoing body.
@@ -676,16 +991,293 @@ fn clean_header(value: &str) -> String {
         .to_owned()
 }
 
-/// RFC 2047 encode a header value when it is not plain ASCII.
-fn encode_header(value: &str) -> String {
-    if value.is_ascii() {
-        clean_header(value)
-    } else {
-        format!(
-            "=?UTF-8?B?{}?=",
-            base64::engine::general_purpose::STANDARD.encode(value.as_bytes())
-        )
+/// Sanitize a potentially RFC 2047 folded header value (`\r\n ` or `\r\n\t`
+/// continuation lines allowed; bare CR/LF or non-folded newlines stripped).
+fn clean_folded_header(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let chars: Vec<char> = value.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\r'
+            && chars.get(i + 1) == Some(&'\n')
+            && matches!(chars.get(i + 2), Some(' ' | '\t'))
+        {
+            out.push_str("\r\n");
+            out.push(chars[i + 2]);
+            i += 3;
+            continue;
+        }
+        let c = chars[i];
+        if !c.is_control() || c == '\t' {
+            out.push(c);
+        }
+        i += 1;
     }
+    out.trim().to_owned()
+}
+
+/// Encode a UTF-8 string into one or more RFC 2047 `=?UTF-8?B?...?=` encoded words,
+/// keeping each encoded word strictly under 75 octets and joining continuations with `\r\n `.
+pub fn encode_rfc2047_words(value: &str) -> String {
+    const MAX_CHUNK_BYTES: usize = 42; // 10 ("=?UTF-8?B?") + 56 (b64) + 2 ("?=") = 68 <= 75
+    if value.is_empty() {
+        return String::new();
+    }
+    let mut words = Vec::new();
+    let mut chunk_start = 0usize;
+    for (idx, ch) in value.char_indices() {
+        let next_end = idx + ch.len_utf8();
+        if next_end - chunk_start > MAX_CHUNK_BYTES && idx > chunk_start {
+            let b64 = base64::engine::general_purpose::STANDARD
+                .encode(&value.as_bytes()[chunk_start..idx]);
+            words.push(format!("=?UTF-8?B?{b64}?="));
+            chunk_start = idx;
+        }
+    }
+    if chunk_start < value.len() {
+        let b64 =
+            base64::engine::general_purpose::STANDARD.encode(&value.as_bytes()[chunk_start..]);
+        words.push(format!("=?UTF-8?B?{b64}?="));
+    }
+    words.join("\r\n ")
+}
+
+/// RFC 2047 encode a header value when it is not plain printable ASCII.
+fn encode_header(value: &str) -> String {
+    let cleaned = clean_header(value);
+    if cleaned
+        .bytes()
+        .all(|b| (0x20..=0x7e).contains(&b) || b == b'\t')
+    {
+        cleaned
+    } else {
+        encode_rfc2047_words(&cleaned)
+    }
+}
+
+/// Format an RFC 5322 mailbox (`"Display Name" <addr>` or `=?UTF-8?B?...?= <addr>` or bare `<addr>`).
+pub fn format_mailbox(display_name: Option<&str>, address: &str) -> String {
+    let addr = extract_envelope_address(address);
+    let name = display_name.map(clean_header).unwrap_or_default();
+    if name.is_empty() {
+        return addr;
+    }
+    if !name.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return format!("{} <{addr}>", encode_rfc2047_words(&name));
+    }
+    let needs_quotes = name.chars().any(|c| {
+        matches!(
+            c,
+            '"' | '\\' | '(' | ')' | '<' | '>' | '[' | ']' | ':' | ';' | '@' | ',' | '.'
+        )
+    });
+    if needs_quotes {
+        let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\" <{addr}>")
+    } else {
+        format!("{name} <{addr}>")
+    }
+}
+
+/// RFC 2045 quoted-printable encoder with 76-char soft wrapping, trailing whitespace
+/// protection (so MTAs never mutate whitespace and break DKIM), and leading-dot
+/// escaping on line start.
+pub fn encode_quoted_printable(input: &str) -> String {
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len() + normalized.len() / 8 + 16);
+    let logical_lines: Vec<&str> = normalized.split('\n').collect();
+    for (line_idx, line) in logical_lines.iter().enumerate() {
+        if line_idx > 0 {
+            out.push_str("\r\n");
+        }
+        let bytes = line.as_bytes();
+        let mut col = 0usize;
+        for (i, &b) in bytes.iter().enumerate() {
+            let is_line_end = i + 1 == bytes.len();
+            let must_encode = b == b'='
+                || b < 0x20 && b != b'\t'
+                || b >= 0x7f
+                || (is_line_end && matches!(b, b' ' | b'\t'))
+                || (col == 0 && b == b'.');
+            if must_encode {
+                if col + 3 > 75 {
+                    out.push_str("=\r\n");
+                    col = 0;
+                }
+                use std::fmt::Write;
+                let _ = write!(out, "={b:02X}");
+                col += 3;
+            } else {
+                if col + 1 > 75 {
+                    out.push_str("=\r\n");
+                    col = 0;
+                }
+                if col == 0 && b == b'.' {
+                    out.push_str("=2E");
+                    col = 3;
+                } else {
+                    out.push(b as char);
+                    col += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Ensure an HTML body is a complete standards-compliant HTML5 document.
+pub fn wrap_html_document(html: &str) -> String {
+    let trimmed = html.trim_start();
+    let lower_head: String = trimmed
+        .chars()
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if lower_head.starts_with("<!doctype") || lower_head.starts_with("<html") {
+        return html.to_owned();
+    }
+    format!(
+        "<!DOCTYPE html>\r\n<html><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\"></head>\
+         <body style=\"margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,\
+         'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;\
+         color:#1f2328;\">{html}</body></html>"
+    )
+}
+
+/// Derive a clean plain-text alternative from HTML (stripping `<style>`/`<script>`,
+/// inserting newlines on block boundaries, and decoding common HTML entities).
+pub fn html_to_plain_text(html: &str) -> String {
+    let mut s = html.to_owned();
+    for tag in ["style", "script"] {
+        loop {
+            let lower = s.to_ascii_lowercase();
+            let open = format!("<{tag}");
+            let close = format!("</{tag}>");
+            let Some(start) = lower.find(&open) else {
+                break;
+            };
+            if let Some(rel_end) = lower[start..].find(&close) {
+                s.replace_range(start..start + rel_end + close.len(), " ");
+            } else {
+                s.truncate(start);
+                break;
+            }
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+    for ch in s.chars() {
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                let t = tag_buf.trim().to_ascii_lowercase();
+                if t.starts_with("br")
+                    || matches!(
+                        t.split_whitespace().next(),
+                        Some(
+                            "/p" | "/div"
+                                | "/tr"
+                                | "/li"
+                                | "/h1"
+                                | "/h2"
+                                | "/h3"
+                                | "/h4"
+                                | "/h5"
+                                | "/h6"
+                                | "hr"
+                        )
+                    )
+                {
+                    out.push('\n');
+                }
+                tag_buf.clear();
+            } else if tag_buf.len() < 64 {
+                tag_buf.push(ch);
+            }
+        } else if ch == '<' {
+            in_tag = true;
+            tag_buf.clear();
+        } else {
+            out.push(ch);
+        }
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'");
+    let mut lines: Vec<String> = Vec::new();
+    let mut blank_run = 0usize;
+    for raw_line in decoded.lines() {
+        let trimmed = raw_line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !lines.is_empty() {
+                lines.push(String::new());
+            }
+        } else {
+            blank_run = 0;
+            lines.push(trimmed);
+        }
+    }
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn percent_encode_rfc2231(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(value.len());
+    for &b in value.as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+        if unreserved {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn format_attachment_headers(content_type: &str, name: &str) -> String {
+    let cleaned = clean_header(name);
+    let mut ascii_fallback = String::with_capacity(cleaned.len());
+    let mut needs_ext = false;
+    for ch in cleaned.chars() {
+        if ch.is_ascii() && !matches!(ch, '"' | '\\' | ';' | '/') && !ch.is_control() {
+            ascii_fallback.push(ch);
+        } else {
+            ascii_fallback.push('_');
+            needs_ext = true;
+        }
+    }
+    if ascii_fallback.is_empty() {
+        ascii_fallback = "attachment.bin".to_owned();
+    }
+    let mut hdr = format!(
+        "Content-Type: {}; name=\"{ascii_fallback}\"\r\n\
+         Content-Transfer-Encoding: base64\r\n",
+        clean_header(content_type)
+    );
+    if needs_ext {
+        hdr.push_str(&format!(
+            "Content-Disposition: attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{}\r\n\r\n",
+            percent_encode_rfc2231(&cleaned)
+        ));
+    } else {
+        hdr.push_str(&format!(
+            "Content-Disposition: attachment; filename=\"{ascii_fallback}\"\r\n\r\n"
+        ));
+    }
+    hdr
 }
 
 /// Build a MIME message (multipart/mixed when there are attachments).
@@ -718,19 +1310,21 @@ fn write_alternative_body(out: &mut String, body_text: &str, body_html: &str) {
     ));
     out.push_str(&format!("--{alt_bnd}\r\n"));
     out.push_str(
-        "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n",
     );
-    out.push_str(body_text);
-    if !body_text.ends_with('\n') {
-        out.push('\n');
+    let qp_plain = encode_quoted_printable(body_text);
+    out.push_str(&qp_plain);
+    if !qp_plain.ends_with("\r\n") {
+        out.push_str("\r\n");
     }
     out.push_str(&format!("\r\n--{alt_bnd}\r\n"));
     out.push_str(
-        "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n",
+        "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n",
     );
-    out.push_str(body_html);
-    if !body_html.ends_with('\n') {
-        out.push('\n');
+    let qp_html = encode_quoted_printable(body_html);
+    out.push_str(&qp_html);
+    if !qp_html.ends_with("\r\n") {
+        out.push_str("\r\n");
     }
     out.push_str(&format!("\r\n--{alt_bnd}--\r\n"));
 }
@@ -782,13 +1376,14 @@ fn write_related_or_alternative(
     }
 }
 
-/// Build a MIME message supporting `cc`, `body_html`, `In-Reply-To`, `References`,
-/// inline `cid:` parts, and regular attachments (`multipart/mixed` ->
-/// `multipart/related` -> `multipart/alternative`).
+/// Build a MIME message supporting `cc`, `reply_to`, `body_html`, `In-Reply-To`,
+/// `References`, inline `cid:` parts (with domain-aligned `Content-ID`s), and
+/// regular attachments (`multipart/mixed` -> `multipart/related` -> `multipart/alternative`).
 /// `Bcc` recipients are passed to `smtp_send` envelope `RCPT TO` and never written to headers.
 #[allow(clippy::too_many_arguments)]
-pub fn build_message_with_inline(
+pub fn build_message_with_options(
     from: &str,
+    reply_to: Option<&str>,
     to: &[String],
     cc: &[String],
     subject: &str,
@@ -806,6 +1401,11 @@ pub fn build_message_with_inline(
     }
     validate_recipient_list(to)?;
     validate_recipient_list(cc)?;
+    if let Some(rt) = reply_to.map(str::trim).filter(|s| !s.is_empty())
+        && !is_plausible_email(rt)
+    {
+        return Err(SeraError::Validation("invalid reply-to address".into()));
+    }
     if subject.chars().count() > MAX_SUBJECT_CHARS {
         return Err(SeraError::Validation("subject is too long".into()));
     }
@@ -857,12 +1457,69 @@ pub fn build_message_with_inline(
             "the whole message must stay under 25 MiB".into(),
         ));
     }
+
+    let env_from = extract_envelope_address(from);
+    let msg_domain = env_from
+        .split_once('@')
+        .map(|(_, d)| d.trim().trim_end_matches('.'))
+        .filter(|d| is_valid_fqdn(d))
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "serabot.invalid".to_owned());
+
+    // Rewrite `@serabot` content IDs to the sender's FQDN so spam filters do
+    // not penalize non-FQDN Content-ID headers, while preserving legacy `cid:` refs.
+    let mut domain_inline_parts: Vec<InlineAttachment> = inline_parts.to_vec();
+    let mut cid_rewrites: Vec<(String, String)> = Vec::new();
+    if msg_domain != "serabot.invalid" {
+        for part in &mut domain_inline_parts {
+            let trimmed = part
+                .content_id
+                .trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>');
+            if let Some(stem) = trimmed.strip_suffix("@serabot") {
+                let updated = format!("{stem}@{msg_domain}");
+                cid_rewrites.push((trimmed.to_owned(), updated.clone()));
+                part.content_id = updated;
+            }
+        }
+    }
+
+    let prepared_html = body_html.map(|raw_html| {
+        let mut h = raw_html.to_owned();
+        for (old_cid, new_cid) in &cid_rewrites {
+            h = h.replace(&format!("cid:{old_cid}"), &format!("cid:{new_cid}"));
+        }
+        wrap_html_document(&h)
+    });
+
+    // Keep text/plain populated and aligned whenever HTML is sent so
+    // `multipart/alternative` does not trip `MPART_ALT_DIFF`.
+    let effective_plain: String = match prepared_html.as_deref() {
+        Some(html) => {
+            let stripped = html_to_plain_text(html);
+            let stripped_chars = stripped.trim().chars().count();
+            let plain_chars = body.trim().chars().count();
+            if (plain_chars == 0 && stripped_chars > 0)
+                || (plain_chars < 12 && stripped_chars >= 40)
+            {
+                stripped
+            } else {
+                body.to_owned()
+            }
+        }
+        None => body.to_owned(),
+    };
+
     let mut out = String::new();
-    out.push_str(&format!("From: {}\r\n", clean_header(from)));
+    out.push_str(&format!("From: {}\r\n", clean_folded_header(from)));
+    if let Some(rt) = reply_to.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("Reply-To: {}\r\n", clean_header(rt)));
+    }
     out.push_str(&format!(
         "To: {}\r\n",
         to.iter()
-            .map(|a| clean_header(a))
+            .map(|a| clean_folded_header(a))
             .collect::<Vec<_>>()
             .join(", ")
     ));
@@ -870,7 +1527,7 @@ pub fn build_message_with_inline(
         out.push_str(&format!(
             "Cc: {}\r\n",
             cc.iter()
-                .map(|a| clean_header(a))
+                .map(|a| clean_folded_header(a))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -878,7 +1535,7 @@ pub fn build_message_with_inline(
     out.push_str(&format!("Subject: {}\r\n", encode_header(subject)));
     out.push_str(&format!("Date: {}\r\n", chrono::Utc::now().to_rfc2822()));
     out.push_str(&format!(
-        "Message-ID: <{}@serabot>\r\n",
+        "Message-ID: <{}@{msg_domain}>\r\n",
         uuid::Uuid::now_v7().simple()
     ));
     if let Some(irt) = in_reply_to.map(str::trim).filter(|s| !s.is_empty()) {
@@ -890,15 +1547,16 @@ pub fn build_message_with_inline(
     out.push_str("MIME-Version: 1.0\r\n");
 
     if attachments.is_empty() {
-        if let Some(html) = body_html {
-            write_related_or_alternative(&mut out, body, html, inline_parts);
+        if let Some(html) = &prepared_html {
+            write_related_or_alternative(&mut out, &effective_plain, html, &domain_inline_parts);
         } else {
             out.push_str(
-                "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n",
+                "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n",
             );
-            out.push_str(body);
-            if !body.ends_with('\n') {
-                out.push('\n');
+            let qp_plain = encode_quoted_printable(&effective_plain);
+            out.push_str(&qp_plain);
+            if !qp_plain.ends_with("\r\n") {
+                out.push_str("\r\n");
             }
         }
     } else {
@@ -907,26 +1565,22 @@ pub fn build_message_with_inline(
             "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n"
         ));
         out.push_str(&format!("--{boundary}\r\n"));
-        if let Some(html) = body_html {
-            write_related_or_alternative(&mut out, body, html, inline_parts);
+        if let Some(html) = &prepared_html {
+            write_related_or_alternative(&mut out, &effective_plain, html, &domain_inline_parts);
             out.push_str(&format!("\r\n--{boundary}\r\n"));
         } else {
             out.push_str(
-                "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n",
+                "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n",
             );
-            out.push_str(body);
-            if !body.ends_with('\n') {
-                out.push('\n');
+            let qp_plain = encode_quoted_printable(&effective_plain);
+            out.push_str(&qp_plain);
+            if !qp_plain.ends_with("\r\n") {
+                out.push_str("\r\n");
             }
             out.push_str(&format!("\r\n--{boundary}\r\n"));
         }
         for (idx, att) in attachments.iter().enumerate() {
-            out.push_str(&format!("Content-Type: {}\r\n", att.content_type));
-            out.push_str("Content-Transfer-Encoding: base64\r\n");
-            out.push_str(&format!(
-                "Content-Disposition: attachment; filename=\"{}\"\r\n\r\n",
-                clean_header(&att.name)
-            ));
+            out.push_str(&format_attachment_headers(&att.content_type, &att.name));
             let encoded = base64::engine::general_purpose::STANDARD.encode(&att.bytes);
             for chunk in encoded.as_bytes().chunks(76) {
                 out.push_str(std::str::from_utf8(chunk).unwrap_or(""));
@@ -939,6 +1593,38 @@ pub fn build_message_with_inline(
         out.push_str(&format!("--{boundary}--\r\n"));
     }
     Ok(out.into_bytes())
+}
+
+/// Build a MIME message supporting `cc`, `body_html`, `In-Reply-To`, `References`,
+/// inline `cid:` parts, and regular attachments (`multipart/mixed` ->
+/// `multipart/related` -> `multipart/alternative`).
+/// `Bcc` recipients are passed to `smtp_send` envelope `RCPT TO` and never written to headers.
+#[allow(clippy::too_many_arguments)]
+pub fn build_message_with_inline(
+    from: &str,
+    to: &[String],
+    cc: &[String],
+    subject: &str,
+    body: &str,
+    body_html: Option<&str>,
+    in_reply_to: Option<&str>,
+    references: Option<&str>,
+    inline_parts: &[InlineAttachment],
+    attachments: &[Attachment],
+) -> Result<Vec<u8>> {
+    build_message_with_options(
+        from,
+        None,
+        to,
+        cc,
+        subject,
+        body,
+        body_html,
+        in_reply_to,
+        references,
+        inline_parts,
+        attachments,
+    )
 }
 
 /// Build a MIME message supporting `cc`, `body_html`, inline `cid:signature-logo@serabot`,
@@ -1202,7 +1888,13 @@ pub async fn send_account_mail(
     let inline_logo = load_inline_logo_attachment(store, artifacts, params.user_id, &sig_cfg)?;
     let sig_images = load_inline_signature_images(store, artifacts, params.user_id, &sig_cfg)?;
 
-    let from = from_address(&creds);
+    let envelope_from = from_address(&creds);
+    let formatted_from = formatted_from_header(&creds);
+    let reply_to = creds
+        .reply_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let final_plain = body_with_signature(&creds, params.body.to_owned())?;
     scan_mail_text(store, policy, params.user_id, &final_plain)?;
     let mut final_html = html_with_signature(
@@ -1227,8 +1919,9 @@ pub async fn send_account_mail(
     }
     inline_parts.extend(sig_images);
 
-    let msg = build_message_with_inline(
-        &from,
+    let msg = build_message_with_options(
+        &formatted_from,
+        reply_to,
         params.to,
         params.cc,
         params.subject,
@@ -1243,7 +1936,7 @@ pub async fn send_account_mail(
     all_rcpts.extend(params.to.iter().cloned());
     all_rcpts.extend(params.cc.iter().cloned());
     all_rcpts.extend(params.bcc.iter().cloned());
-    smtp_send(&creds, &from, &all_rcpts, &msg).await?;
+    smtp_send(&creds, &envelope_from, &all_rcpts, &msg).await?;
     Ok(SendMailResult {
         to_count: all_rcpts.len(),
         attachments: attachments.len(),
@@ -1566,9 +2259,11 @@ fn ehlo_supports_auth_plain(ehlo_lines: &[String]) -> bool {
 
 async fn smtp_connect_and_ehlo(creds: &MailCredentials) -> Result<(Wire<MailStream>, Vec<String>)> {
     let host = creds.smtp_host.trim().to_owned();
+    let ehlo_domain = sender_domain(&from_address(creds), &host);
+    let ehlo_cmd = format!("EHLO {ehlo_domain}");
     let mut wire = connect(&host, creds.smtp_port, creds.smtp_security).await?;
     wire.read_smtp_reply("220").await?;
-    wire.send_line("EHLO serabot.local").await?;
+    wire.send_line(&ehlo_cmd).await?;
     let mut ehlo_lines = wire.read_smtp_reply("250").await?;
     if creds.smtp_security == Security::StartTls {
         wire.send_line("STARTTLS").await?;
@@ -1585,7 +2280,7 @@ async fn smtp_connect_and_ehlo(creds: &MailCredentials) -> Result<(Wire<MailStre
             .map_err(|_| SeraError::External("TLS handshake timed out".into()))?
             .map_err(|e| SeraError::External(format!("TLS handshake: {e}")))?;
         wire.stream = MailStream::Tls(Box::new(tls));
-        wire.send_line("EHLO serabot.local").await?;
+        wire.send_line(&ehlo_cmd).await?;
         ehlo_lines = wire.read_smtp_reply("250").await?;
     }
     Ok((wire, ehlo_lines))
@@ -1673,8 +2368,20 @@ pub async fn smtp_send(
     smtp_authenticate(&mut wire, creds, &ehlo_lines).await?;
     let auth_ms = auth_start.elapsed().as_millis() as u64;
 
-    wire.send_line(&format!("MAIL FROM:<{}>", extract_envelope_address(from)))
-        .await?;
+    let mut env_from = extract_envelope_address(from);
+    if !is_valid_smtp_addr(&env_from) {
+        let healed = from_address(creds);
+        if is_valid_smtp_addr(&healed) {
+            env_from = healed;
+        } else {
+            return Err(SeraError::Validation(
+                "invalid sender email address — set a valid email in From address and put your display name in Sender display name"
+                    .into(),
+            ));
+        }
+    }
+
+    wire.send_line(&format!("MAIL FROM:<{env_from}>")).await?;
     wire.read_smtp_reply("250").await?;
     for rcpt in to {
         wire.send_line(&format!("RCPT TO:<{}>", extract_envelope_address(rcpt)))
@@ -3001,7 +3708,7 @@ fn sanitize_element(
 }
 
 fn extract_envelope_address(raw: &str) -> String {
-    let cleaned = clean_header(raw);
+    let cleaned = clean_folded_header(raw);
     if let (Some(start), Some(end)) = (cleaned.rfind('<'), cleaned.rfind('>'))
         && start < end
     {
@@ -3085,7 +3792,9 @@ fn decode_rfc2047(value: &str) -> String {
                 let word_end = abs_start + 2 + payload_start + rel_end + 2;
                 let candidate = &value[abs_start..word_end];
                 if let Some(decoded) = decode_rfc2047_word(candidate) {
-                    if !(prev_was_encoded && gap.chars().all(|c| c == ' ' || c == '\t')) {
+                    if !(prev_was_encoded
+                        && gap.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n')))
+                    {
                         out.push_str(gap);
                     }
                     out.push_str(&decoded);
@@ -3631,13 +4340,38 @@ pub fn build_draft_message(
     body: &str,
     body_html: Option<&str>,
 ) -> Result<Vec<u8>> {
+    build_draft_message_with_reply_to(from, None, to, cc, subject, body, body_html)
+}
+
+/// Build the RFC 822 bytes of a draft including an optional `Reply-To` header.
+pub fn build_draft_message_with_reply_to(
+    from: &str,
+    reply_to: Option<&str>,
+    to: &[String],
+    cc: &[String],
+    subject: &str,
+    body: &str,
+    body_html: Option<&str>,
+) -> Result<Vec<u8>> {
     const PLACEHOLDER: &str = "draft-placeholder@serabot.invalid";
     let recipients: Vec<String> = if to.is_empty() {
         vec![PLACEHOLDER.to_owned()]
     } else {
         to.to_vec()
     };
-    let raw = build_message_full(from, &recipients, cc, subject, body, body_html, None, &[])?;
+    let raw = build_message_with_options(
+        from,
+        reply_to,
+        &recipients,
+        cc,
+        subject,
+        body,
+        body_html,
+        None,
+        None,
+        &[],
+        &[],
+    )?;
     if !to.is_empty() {
         return Ok(raw);
     }
@@ -3713,10 +4447,23 @@ pub async fn send_unsubscribe_mailto(
         scan_mail_text(store, policy, user_id, text)?;
     }
     let creds = require_creds(secrets, user_id, account)?;
-    let from = from_address(&creds);
+    let envelope_from = from_address(&creds);
+    let formatted_from = formatted_from_header(&creds);
     let rcpts = vec![addr];
-    let msg = build_message_full(&from, &rcpts, &[], &subject, &body, None, None, &[])?;
-    smtp_send(&creds, &from, &rcpts, &msg).await
+    let msg = build_message_with_options(
+        &formatted_from,
+        creds.reply_to.as_deref(),
+        &rcpts,
+        &[],
+        &subject,
+        &body,
+        None,
+        None,
+        None,
+        &[],
+        &[],
+    )?;
+    smtp_send(&creds, &envelope_from, &rcpts, &msg).await
 }
 
 /// Read one message by UID.
@@ -4089,9 +4836,30 @@ impl Tool for MailSendTool {
                 });
             }
         }
-        let from = from_address(&creds);
-        let message = build_message_with_inline(
-            &from,
+        let envelope_from = from_address(&creds);
+        let formatted_from = formatted_from_header(&creds);
+        let reply_to = creds
+            .reply_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let att_names: Vec<String> = attachments.iter().map(|a| a.name.clone()).collect();
+        let lint = analyze_for_creds(
+            &creds,
+            &subject,
+            &raw_body,
+            final_html.as_deref(),
+            &att_names,
+        );
+        let risk_notes: Vec<String> = lint
+            .issues
+            .iter()
+            .filter(|i| i.severity == "risk")
+            .map(|i| i.message.clone())
+            .collect();
+        let message = build_message_with_options(
+            &formatted_from,
+            reply_to,
             &to,
             &cc,
             &subject,
@@ -4105,19 +4873,27 @@ impl Tool for MailSendTool {
         let mut all_rcpts = Vec::with_capacity(to.len() + cc.len());
         all_rcpts.extend(to.iter().cloned());
         all_rcpts.extend(cc.iter().cloned());
-        smtp_send(&creds, &from, &all_rcpts, &message).await?;
+        smtp_send(&creds, &envelope_from, &all_rcpts, &message).await?;
+        let risk_suffix = if risk_notes.is_empty() {
+            String::new()
+        } else {
+            format!(" Deliverability warnings: {}", risk_notes.join("; "))
+        };
         Ok(ToolOutput {
             content: format!(
-                "Sent to {}: \"{}\" ({} attachment(s), {} bytes).",
+                "Sent to {}: \"{}\" ({} attachment(s), {} bytes).{}",
                 to.join(", "),
                 clip(&subject, 120),
                 attachments.len(),
-                message.len()
+                message.len(),
+                risk_suffix
             ),
             data: Some(json!({
                 "to": to,
                 "cc": cc,
                 "subject": subject,
+                "from": formatted_from,
+                "deliverability": lint,
                 "attachments": attachments.iter().map(|a| json!({"name": a.name, "bytes": a.bytes.len()})).collect::<Vec<_>>(),
             })),
             ..ToolOutput::default()
@@ -4189,8 +4965,14 @@ impl Tool for MailReplyTool {
             ));
         }
 
-        let from = from_address(&creds);
-        let self_addr = extract_envelope_address(&from).to_ascii_lowercase();
+        let envelope_from = from_address(&creds);
+        let formatted_from = formatted_from_header(&creds);
+        let reply_to = creds
+            .reply_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let self_addr = envelope_from.to_ascii_lowercase();
         let mut cc = Vec::new();
         if reply_all {
             for addr in split_header_addresses(&target.to)
@@ -4248,8 +5030,9 @@ impl Tool for MailReplyTool {
             body_html,
         )?;
 
-        let message = build_message_with_inline(
-            &from,
+        let message = build_message_with_options(
+            &formatted_from,
+            reply_to,
             &to,
             &cc,
             &subject,
@@ -4263,7 +5046,7 @@ impl Tool for MailReplyTool {
         let mut all_rcpts = Vec::with_capacity(to.len() + cc.len());
         all_rcpts.extend(to.iter().cloned());
         all_rcpts.extend(cc.iter().cloned());
-        smtp_send(&creds, &from, &all_rcpts, &message).await?;
+        smtp_send(&creds, &envelope_from, &all_rcpts, &message).await?;
         Ok(ToolOutput {
             content: format!(
                 "Replied to {}: \"{}\" ({} bytes).",
@@ -4343,15 +5126,22 @@ impl Tool for MailDraftTool {
             body_html,
         )?;
 
-        let from = from_address(&creds);
+        let formatted_from = formatted_from_header(&creds);
+        let reply_to = creds
+            .reply_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let lint = analyze_for_creds(&creds, &subject, &raw_body, final_html.as_deref(), &[]);
         const PLACEHOLDER: &str = "draft-placeholder@serabot.invalid";
         let recipients: Vec<String> = if to.is_empty() {
             vec![PLACEHOLDER.to_owned()]
         } else {
             to.clone()
         };
-        let raw = build_message_with_inline(
-            &from,
+        let raw = build_message_with_options(
+            &formatted_from,
+            reply_to,
             &recipients,
             &cc,
             &subject,
@@ -4384,6 +5174,8 @@ impl Tool for MailDraftTool {
                 "to": to,
                 "cc": cc,
                 "subject": subject,
+                "from": formatted_from,
+                "deliverability": lint,
             })),
             ..ToolOutput::default()
         })
@@ -4478,7 +5270,7 @@ impl Tool for MailTriageTool {
         let summary_text = format!(
             "Account: {} ({})\nSignature HTML: {}, Logo: {}\nFolders ({}): {}\nINBOX unread: {}\n{}",
             account_label,
-            from_address(&creds),
+            formatted_from_header(&creds),
             if has_signature_html {
                 "configured"
             } else {
@@ -4504,6 +5296,9 @@ impl Tool for MailTriageTool {
             data: Some(json!({
                 "account": account_label,
                 "from": from_address(&creds),
+                "from_name": creds.from_name,
+                "reply_to": creds.reply_to,
+                "formatted_from": formatted_from_header(&creds),
                 "username": creds.username,
                 "signature_html_configured": has_signature_html,
                 "signature_logo_configured": has_signature_logo,
@@ -4919,6 +5714,617 @@ impl Tool for MailDeleteTool {
     }
 }
 
+// ---------------------------------------------- deliverability diagnostics ----
+
+/// Convenience wrapper for pre-send deliverability linting against saved credentials.
+pub fn analyze_for_creds(
+    creds: &MailCredentials,
+    subject: &str,
+    body_plain: &str,
+    body_html: Option<&str>,
+    attachment_names: &[String],
+) -> mail_ux::DeliverabilityReport {
+    let from_email = from_address(creds);
+    let has_display_name = creds
+        .from_name
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || creds
+            .from
+            .as_deref()
+            .is_some_and(|s| s.contains('<') && s.contains('>'));
+    mail_ux::analyze_deliverability(&mail_ux::DeliverabilityCheckInput {
+        has_display_name,
+        from_email: &from_email,
+        reply_to: creds.reply_to.as_deref(),
+        subject,
+        body_plain,
+        body_html,
+        attachment_names,
+    })
+}
+
+/// DNS records gathered for read-only domain authentication diagnostics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DnsAuthRecords {
+    pub txt_root: Vec<String>,
+    pub txt_dmarc: Vec<String>,
+    pub dkim_found: Vec<(String, String)>,
+    pub mx_records: Vec<String>,
+    pub dns_available: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct DeliverabilityCheckItem {
+    pub id: String,
+    pub label: String,
+    /// `"pass"`, `"warn"`, `"fail"`, or `"unknown"`.
+    pub status: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct AccountDeliverabilityReport {
+    pub account: String,
+    pub domain: String,
+    pub formatted_from: String,
+    pub is_hostinger: bool,
+    pub score: u8,
+    pub grade: String,
+    pub checks: Vec<DeliverabilityCheckItem>,
+    pub recommendations: Vec<String>,
+}
+
+fn account_is_hostinger(creds: &MailCredentials) -> bool {
+    creds
+        .smtp_host
+        .trim()
+        .to_ascii_lowercase()
+        .contains("hostinger")
+        || creds
+            .imap_host
+            .trim()
+            .to_ascii_lowercase()
+            .contains("hostinger")
+}
+
+/// Pure evaluator for per-account identity, alignment, TLS, and SPF/DKIM/DMARC/MX DNS records.
+pub fn evaluate_dns_records(
+    account: &str,
+    creds: &MailCredentials,
+    dns: &DnsAuthRecords,
+) -> AccountDeliverabilityReport {
+    let from_addr = from_address(creds);
+    let formatted_from = formatted_from_header(creds);
+    let from_dom = from_addr
+        .split_once('@')
+        .map(|(_, d)| d.trim().trim_end_matches('.').to_ascii_lowercase())
+        .unwrap_or_default();
+    let user_dom = creds
+        .username
+        .trim()
+        .split_once('@')
+        .map(|(_, d)| d.trim().trim_end_matches('.').to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_hostinger = account_is_hostinger(creds);
+
+    let mut penalty: u8 = 0;
+    let mut checks = Vec::new();
+    let mut recommendations = Vec::new();
+
+    // 1. Display name
+    let has_name = creds
+        .from_name
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || creds
+            .from
+            .as_deref()
+            .is_some_and(|s| s.contains('<') && s.contains('>'));
+    if has_name {
+        checks.push(DeliverabilityCheckItem {
+            id: "from_name".into(),
+            label: "Sender display name".into(),
+            status: "pass".into(),
+            detail: format!("Recipients see {formatted_from}"),
+            fix: None,
+        });
+    } else {
+        penalty = penalty.saturating_add(12);
+        let tip = "Set a Sender display name (e.g. \"Your Name — Company\") so inboxes show your name instead of your raw email username.".to_owned();
+        recommendations.push(tip.clone());
+        checks.push(DeliverabilityCheckItem {
+            id: "from_name".into(),
+            label: "Sender display name".into(),
+            status: "warn".into(),
+            detail: format!("Not set (recipients only see bare {from_addr})."),
+            fix: Some(tip),
+        });
+    }
+
+    // 2. From vs SMTP username alignment
+    if !from_dom.is_empty() && from_dom == user_dom {
+        checks.push(DeliverabilityCheckItem {
+            id: "domain_alignment".into(),
+            label: "Sender / SMTP domain alignment".into(),
+            status: "pass".into(),
+            detail: format!("From domain ({from_dom}) matches SMTP login ({user_dom})."),
+            fix: None,
+        });
+    } else if !from_dom.is_empty() && !user_dom.is_empty() {
+        penalty = penalty.saturating_add(18);
+        let tip = format!(
+            "Keep your From address on @{user_dom} (or add an authenticated alias) so SPF and DMARC alignment pass."
+        );
+        recommendations.push(tip.clone());
+        checks.push(DeliverabilityCheckItem {
+            id: "domain_alignment".into(),
+            label: "Sender / SMTP domain alignment".into(),
+            status: "warn".into(),
+            detail: format!(
+                "From domain ({from_dom}) differs from SMTP login domain ({user_dom})."
+            ),
+            fix: Some(tip),
+        });
+    } else {
+        penalty = penalty.saturating_add(10);
+        checks.push(DeliverabilityCheckItem {
+            id: "domain_alignment".into(),
+            label: "Sender / SMTP domain alignment".into(),
+            status: "warn".into(),
+            detail: "Could not compare From and SMTP username domains.".into(),
+            fix: None,
+        });
+    }
+
+    // 3. Transport TLS
+    match creds.smtp_security {
+        Security::None => {
+            penalty = penalty.saturating_add(25);
+            let tip = "Switch SMTP security to SSL (port 465) or STARTTLS (port 587).".to_owned();
+            recommendations.push(tip.clone());
+            checks.push(DeliverabilityCheckItem {
+                id: "transport_tls".into(),
+                label: "SMTP encryption (TLS)".into(),
+                status: "fail".into(),
+                detail: "Plaintext SMTP (no TLS).".into(),
+                fix: Some(tip),
+            });
+        }
+        Security::Ssl | Security::StartTls => {
+            if matches!(creds.smtp_port, 465 | 587) {
+                checks.push(DeliverabilityCheckItem {
+                    id: "transport_tls".into(),
+                    label: "SMTP encryption (TLS)".into(),
+                    status: "pass".into(),
+                    detail: format!(
+                        "{:?} on standard submission port {}.",
+                        creds.smtp_security, creds.smtp_port
+                    ),
+                    fix: None,
+                });
+            } else {
+                penalty = penalty.saturating_add(5);
+                checks.push(DeliverabilityCheckItem {
+                    id: "transport_tls".into(),
+                    label: "SMTP encryption (TLS)".into(),
+                    status: "warn".into(),
+                    detail: format!(
+                        "TLS enabled on non-standard port {} (prefer 465 SSL or 587 STARTTLS).",
+                        creds.smtp_port
+                    ),
+                    fix: None,
+                });
+            }
+        }
+    }
+
+    // 4-7. DNS checks (SPF, DKIM, DMARC, MX)
+    if !is_valid_fqdn(&from_dom) {
+        for (id, label) in [
+            ("spf", "SPF record"),
+            ("dkim", "DKIM signing"),
+            ("dmarc", "DMARC policy"),
+            ("mx", "MX routing"),
+        ] {
+            checks.push(DeliverabilityCheckItem {
+                id: id.into(),
+                label: label.into(),
+                status: "unknown".into(),
+                detail: "Skipped: sender domain is not a public FQDN.".into(),
+                fix: None,
+            });
+        }
+    } else if !dns.dns_available {
+        for (id, label) in [
+            ("spf", "SPF record"),
+            ("dkim", "DKIM signing"),
+            ("dmarc", "DMARC policy"),
+            ("mx", "MX routing"),
+        ] {
+            checks.push(DeliverabilityCheckItem {
+                id: id.into(),
+                label: label.into(),
+                status: "unknown".into(),
+                detail: "DNS lookup unavailable from this server environment.".into(),
+                fix: None,
+            });
+        }
+    } else {
+        // 4. SPF
+        let spf_records: Vec<&String> = dns
+            .txt_root
+            .iter()
+            .filter(|r| {
+                let l = r.trim().to_ascii_lowercase();
+                l == "v=spf1" || l.starts_with("v=spf1 ")
+            })
+            .collect();
+        if spf_records.is_empty() {
+            penalty = penalty.saturating_add(20);
+            let tip = if is_hostinger {
+                format!(
+                    "Add a single TXT record on {from_dom}: v=spf1 include:_spf.mail.hostinger.com ~all"
+                )
+            } else {
+                format!("Publish one TXT record on {from_dom} starting with v=spf1 ... ~all")
+            };
+            recommendations.push(tip.clone());
+            checks.push(DeliverabilityCheckItem {
+                id: "spf".into(),
+                label: "SPF record".into(),
+                status: "fail".into(),
+                detail: format!("No v=spf1 TXT record found for {from_dom}."),
+                fix: Some(tip),
+            });
+        } else if spf_records.len() > 1 {
+            penalty = penalty.saturating_add(25);
+            let tip = format!(
+                "Merge the {} v=spf1 TXT records on {from_dom} into ONE record (multiple SPF records cause PermError).",
+                spf_records.len()
+            );
+            recommendations.push(tip.clone());
+            checks.push(DeliverabilityCheckItem {
+                id: "spf".into(),
+                label: "SPF record".into(),
+                status: "fail".into(),
+                detail: format!("{} competing v=spf1 records found.", spf_records.len()),
+                fix: Some(tip),
+            });
+        } else {
+            let rec = spf_records[0];
+            let lower = rec.to_ascii_lowercase();
+            if lower.contains("+all") {
+                penalty = penalty.saturating_add(20);
+                let tip = "Replace +all with ~all or -all in your SPF record.".to_owned();
+                recommendations.push(tip.clone());
+                checks.push(DeliverabilityCheckItem {
+                    id: "spf".into(),
+                    label: "SPF record".into(),
+                    status: "fail".into(),
+                    detail: format!("SPF allows any sender (+all): {rec}"),
+                    fix: Some(tip),
+                });
+            } else if is_hostinger && !lower.contains("hostinger") {
+                penalty = penalty.saturating_add(15);
+                let tip = format!(
+                    "Include Hostinger in your {from_dom} SPF record: include:_spf.mail.hostinger.com"
+                );
+                recommendations.push(tip.clone());
+                checks.push(DeliverabilityCheckItem {
+                    id: "spf".into(),
+                    label: "SPF record".into(),
+                    status: "warn".into(),
+                    detail: format!("SPF does not reference Hostinger: {rec}"),
+                    fix: Some(tip),
+                });
+            } else {
+                checks.push(DeliverabilityCheckItem {
+                    id: "spf".into(),
+                    label: "SPF record".into(),
+                    status: "pass".into(),
+                    detail: rec.clone(),
+                    fix: None,
+                });
+            }
+        }
+
+        // 5. DKIM
+        if dns.dkim_found.is_empty() {
+            penalty = penalty.saturating_add(15);
+            let tip = if is_hostinger {
+                "Enable DKIM in Hostinger hPanel → Emails → DNS Settings (adds hostingermail-a/b/c._domainkey CNAME records).".to_owned()
+            } else {
+                "Publish a DKIM public key TXT/CNAME record at <selector>._domainkey.<domain>."
+                    .to_owned()
+            };
+            recommendations.push(tip.clone());
+            checks.push(DeliverabilityCheckItem {
+                id: "dkim".into(),
+                label: "DKIM signing".into(),
+                status: "warn".into(),
+                detail: "No common DKIM selector records detected.".into(),
+                fix: Some(tip),
+            });
+        } else {
+            let selectors: Vec<&str> = dns.dkim_found.iter().map(|(s, _)| s.as_str()).collect();
+            checks.push(DeliverabilityCheckItem {
+                id: "dkim".into(),
+                label: "DKIM signing".into(),
+                status: "pass".into(),
+                detail: format!("Detected selector(s): {}", selectors.join(", ")),
+                fix: None,
+            });
+        }
+
+        // 6. DMARC
+        let dmarc_rec = dns
+            .txt_dmarc
+            .iter()
+            .find(|r| r.trim().to_ascii_lowercase().starts_with("v=dmarc1"));
+        match dmarc_rec {
+            None => {
+                penalty = penalty.saturating_add(15);
+                let tip = format!(
+                    "Add TXT record at _dmarc.{from_dom}: v=DMARC1; p=quarantine; adkim=r; aspf=r; pct=100"
+                );
+                recommendations.push(tip.clone());
+                checks.push(DeliverabilityCheckItem {
+                    id: "dmarc".into(),
+                    label: "DMARC policy".into(),
+                    status: "warn".into(),
+                    detail: format!("No DMARC record found at _dmarc.{from_dom}."),
+                    fix: Some(tip),
+                });
+            }
+            Some(rec) => {
+                let lower = rec.to_ascii_lowercase();
+                if lower.contains("p=none") {
+                    penalty = penalty.saturating_add(6);
+                    let tip = "Once SPF and DKIM pass cleanly, upgrade DMARC from p=none to p=quarantine or p=reject.".to_owned();
+                    recommendations.push(tip.clone());
+                    checks.push(DeliverabilityCheckItem {
+                        id: "dmarc".into(),
+                        label: "DMARC policy".into(),
+                        status: "warn".into(),
+                        detail: format!("Monitoring mode (p=none): {rec}"),
+                        fix: Some(tip),
+                    });
+                } else {
+                    checks.push(DeliverabilityCheckItem {
+                        id: "dmarc".into(),
+                        label: "DMARC policy".into(),
+                        status: "pass".into(),
+                        detail: rec.clone(),
+                        fix: None,
+                    });
+                }
+            }
+        }
+
+        // 7. MX
+        if dns.mx_records.is_empty() {
+            penalty = penalty.saturating_add(10);
+            let tip = if is_hostinger {
+                "Ensure Hostinger MX records (mx1.hostinger.com, mx2.hostinger.com) are present so bounce & reply routing work.".to_owned()
+            } else {
+                format!("No MX records found for {from_dom}.")
+            };
+            recommendations.push(tip.clone());
+            checks.push(DeliverabilityCheckItem {
+                id: "mx".into(),
+                label: "MX routing".into(),
+                status: "warn".into(),
+                detail: format!("No MX records returned for {from_dom}."),
+                fix: Some(tip),
+            });
+        } else {
+            checks.push(DeliverabilityCheckItem {
+                id: "mx".into(),
+                label: "MX routing".into(),
+                status: "pass".into(),
+                detail: dns.mx_records.join(", "),
+                fix: None,
+            });
+        }
+    }
+
+    let score = 100u8.saturating_sub(penalty);
+    let grade = if score >= 80 {
+        "good"
+    } else if score >= 55 {
+        "fair"
+    } else {
+        "risk"
+    };
+    AccountDeliverabilityReport {
+        account: account.to_owned(),
+        domain: from_dom,
+        formatted_from,
+        is_hostinger,
+        score,
+        grade: grade.to_owned(),
+        checks,
+        recommendations,
+    }
+}
+
+fn unquote_doh_txt(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('"') {
+        return trimmed.to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut in_quotes = false;
+    let mut escape = false;
+    for ch in trimmed.chars() {
+        if escape {
+            out.push(ch);
+            escape = false;
+        } else if ch == '\\' && in_quotes {
+            escape = true;
+        } else if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if in_quotes {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+async fn query_doh_answers(
+    client: &reqwest::Client,
+    qname: &str,
+    qtype: &str,
+) -> std::result::Result<Vec<(u16, String)>, ()> {
+    if !is_valid_fqdn(qname.trim_start_matches('_').trim_start_matches('.'))
+        && !qname.split('.').all(|lbl| {
+            let trimmed = lbl.trim_start_matches('_');
+            !trimmed.is_empty()
+                && trimmed.len() <= 63
+                && trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Ok(Vec::new());
+    }
+    let endpoints = [
+        ("https://dns.google/resolve", false),
+        ("https://cloudflare-dns.com/dns-query", true),
+    ];
+    for (base, accept_hdr) in endpoints {
+        let mut req = client.get(base).query(&[("name", qname), ("type", qtype)]);
+        if accept_hdr {
+            req = req.header("Accept", "application/dns-json");
+        }
+        let Ok(resp) = req.send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(json) = resp.json::<Value>().await else {
+            continue;
+        };
+        let status = json.get("Status").and_then(Value::as_u64).unwrap_or(0);
+        let answers = json
+            .get("Answer")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let rtype = item.get("type").and_then(Value::as_u64)? as u16;
+                        let data = item.get("data").and_then(Value::as_str)?;
+                        Some((rtype, data.to_owned()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        // Status 0 (NOERROR) or 3 (NXDOMAIN) means DNS resolver answered authoritatively.
+        if status == 0 || status == 3 {
+            return Ok(answers);
+        }
+    }
+    Err(())
+}
+
+/// Read-only DNS & configuration deliverability diagnostic for a connected mailbox.
+pub async fn check_account_deliverability(
+    account: &str,
+    creds: &MailCredentials,
+) -> AccountDeliverabilityReport {
+    let from_addr = from_address(creds);
+    let dom = from_addr
+        .split_once('@')
+        .map(|(_, d)| d.trim().trim_end_matches('.').to_ascii_lowercase())
+        .unwrap_or_default();
+    if !is_valid_fqdn(&dom) {
+        return evaluate_dns_records(account, creds, &DnsAuthRecords::default());
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+    else {
+        return evaluate_dns_records(account, creds, &DnsAuthRecords::default());
+    };
+
+    let dmarc_name = format!("_dmarc.{dom}");
+    let selectors: &[&str] = if account_is_hostinger(creds) {
+        &[
+            "hostingermail-a",
+            "hostingermail-b",
+            "hostingermail-c",
+            "default",
+        ]
+    } else {
+        &[
+            "default",
+            "mail",
+            "dkim",
+            "selector1",
+            "google",
+            "hostingermail-a",
+        ]
+    };
+
+    let (root_res, dmarc_res, mx_res) = tokio::join!(
+        query_doh_answers(&client, &dom, "TXT"),
+        query_doh_answers(&client, &dmarc_name, "TXT"),
+        query_doh_answers(&client, &dom, "MX"),
+    );
+
+    let dns_available = root_res.is_ok() || dmarc_res.is_ok() || mx_res.is_ok();
+    let txt_root = root_res
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(t, _)| *t == 16)
+        .map(|(_, d)| unquote_doh_txt(&d))
+        .collect();
+    let txt_dmarc = dmarc_res
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(t, _)| *t == 16)
+        .map(|(_, d)| unquote_doh_txt(&d))
+        .collect();
+    let mx_records = mx_res
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(t, _)| *t == 15)
+        .map(|(_, d)| d.trim().trim_end_matches('.').to_owned())
+        .collect();
+
+    let mut dkim_found = Vec::new();
+    if dns_available {
+        for sel in selectors {
+            let qname = format!("{sel}._domainkey.{dom}");
+            if let Ok(rows) = query_doh_answers(&client, &qname, "TXT").await
+                && let Some((_, val)) = rows.iter().find(|(t, d)| {
+                    (*t == 16 && d.to_ascii_lowercase().contains("v=dkim1"))
+                        || (*t == 5 && d.to_ascii_lowercase().contains("dkim"))
+                })
+            {
+                dkim_found.push(((*sel).to_owned(), unquote_doh_txt(val)));
+            }
+        }
+    }
+
+    evaluate_dns_records(
+        account,
+        creds,
+        &DnsAuthRecords {
+            txt_root,
+            txt_dmarc,
+            dkim_found,
+            mx_records,
+            dns_available,
+        },
+    )
+}
+
 // --------------------------------------------------------------- tests ----
 
 #[cfg(test)]
@@ -4938,6 +6344,8 @@ mod tests {
             imap_port: 1143,
             imap_security: Security::None,
             from: None,
+            from_name: None,
+            reply_to: None,
             signature: None,
         }
     }
@@ -5070,15 +6478,21 @@ mod tests {
         let data = server.await.unwrap();
         assert!(data.contains("line one"));
         assert!(
-            data.contains("..stuffed line"),
-            "dot-stuffing applied: {data:?}"
+            parse_message(1, vec![], &data.replace('\n', "\r\n"))
+                .body
+                .contains(".stuffed line"),
+            "quoted-printable protected leading dot: {data:?}"
+        );
+        assert_eq!(
+            String::from_utf8(dot_stuff_crlf(b"a\n.b\n")).unwrap(),
+            "a\r\n..b\r\n.\r\n"
         );
         assert!(data.contains("Subject: Hi"));
         assert!(!data.contains("\r"), "server saw CRLF-normalized lines");
     }
 
     #[tokio::test]
-    async fn smtp_send_handles_multiline_greeting_ehlo_serabot_local_and_auth_plain() {
+    async fn smtp_send_handles_multiline_greeting_ehlo_domain_and_auth_plain() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let expected_plain =
@@ -5148,7 +6562,7 @@ mod tests {
         .await
         .unwrap();
         let (saw_ehlo, saw_auth, data) = server.await.unwrap();
-        assert_eq!(saw_ehlo.as_deref(), Some("EHLO serabot.local"));
+        assert_eq!(saw_ehlo.as_deref(), Some("EHLO example.com"));
         assert_eq!(
             saw_auth.as_deref(),
             Some(format!("AUTH PLAIN {expected_plain}").as_str())
@@ -5171,7 +6585,7 @@ mod tests {
                 .await
                 .unwrap();
             let ehlo = lines.next_line().await.unwrap().unwrap();
-            assert_eq!(ehlo, "EHLO serabot.local");
+            assert_eq!(ehlo, "EHLO example.com");
             writer
                 .write_all(b"250-hello\r\n250 AUTH=LOGIN PLAIN\r\n")
                 .await
@@ -5703,8 +7117,11 @@ mod tests {
         assert!(!text.contains("Bcc:"));
         assert!(text.contains("multipart/related"));
         assert!(text.contains("multipart/alternative"));
-        assert!(text.contains("Content-ID: <signature-logo@serabot>"));
-        assert!(text.contains("<p>HTML body</p>"));
+        assert!(text.contains("Content-ID: <signature-logo@example.com>"));
+        let parsed = parse_message_detail(1, vec![], &text, false);
+        let parsed_html = parsed.body_html.as_deref().unwrap();
+        assert!(parsed_html.contains("<p>HTML body</p>"), "{parsed_html}");
+        assert!(parsed_html.contains("data:image/png;base64,"));
     }
 
     #[test]
@@ -5820,8 +7237,8 @@ mod tests {
         )
         .unwrap();
         let text = String::from_utf8(raw).unwrap();
-        assert!(text.contains("Content-ID: <inline-0@serabot>"));
-        assert!(text.contains("Content-ID: <inline-1@serabot>"));
+        assert!(text.contains("Content-ID: <inline-0@example.com>"));
+        assert!(text.contains("Content-ID: <inline-1@example.com>"));
         assert!(text.contains("multipart/related"));
     }
 
@@ -6005,7 +7422,10 @@ mod tests {
         )
         .unwrap();
         let text = String::from_utf8(raw).unwrap();
-        assert!(text.contains(&format!("Content-ID: <sig-img-{}@serabot>", stored_a.hash)));
+        assert!(text.contains(&format!(
+            "Content-ID: <sig-img-{}@example.example>",
+            stored_a.hash
+        )));
 
         // Cross-user reference must be rejected.
         let cfg_cross = MailSignatureConfig {
@@ -6019,5 +7439,368 @@ mod tests {
         let err =
             load_inline_signature_images(&store, &artifacts, &user_a.id, &cfg_cross).unwrap_err();
         assert!(matches!(err, SeraError::Forbidden(_)));
+    }
+
+    #[test]
+    fn format_mailbox_handles_ascii_specials_and_utf8_rfc2047_folding() {
+        assert_eq!(format_mailbox(None, "user@example.com"), "user@example.com");
+        assert_eq!(
+            format_mailbox(Some("Jane Doe"), "jane@example.com"),
+            "Jane Doe <jane@example.com>"
+        );
+        assert_eq!(
+            format_mailbox(Some("Doe, Jane (Acme)"), "jane@example.com"),
+            "\"Doe, Jane (Acme)\" <jane@example.com>"
+        );
+        let long_utf8 = "Abdelhalim — Société Générale d'Équipement & Stratégie Internationale";
+        let formatted = format_mailbox(Some(long_utf8), "contact@acme.ma");
+        assert!(formatted.ends_with(" <contact@acme.ma>"), "{formatted}");
+        assert!(formatted.contains("=?UTF-8?B?"), "{formatted}");
+        let folded_part = formatted.strip_suffix(" <contact@acme.ma>").unwrap();
+        for word in folded_part.split("\r\n ") {
+            assert!(
+                word.len() <= 75,
+                "RFC 2047 word exceeded 75 octets ({}): {word}",
+                word.len()
+            );
+        }
+        assert_eq!(decode_rfc2047(folded_part), long_utf8);
+        assert_eq!(extract_envelope_address(&formatted), "contact@acme.ma");
+    }
+
+    #[test]
+    fn encode_quoted_printable_wraps_at_76_and_protects_trailing_ws_and_leading_dot() {
+        let long_line = format!(
+            "Prefix {} tail   \n.dot-line\nLine=Equal Caf\u{e9}",
+            "a".repeat(120)
+        );
+        let encoded = encode_quoted_printable(&long_line);
+        for phys_line in encoded.split("\r\n") {
+            assert!(
+                phys_line.len() <= 76,
+                "QP physical line exceeded 76 bytes ({}): {phys_line}",
+                phys_line.len()
+            );
+            assert!(
+                !phys_line.starts_with('.'),
+                "leading dot must be escaped: {phys_line}"
+            );
+        }
+        assert!(encoded.contains("=3D"));
+        assert!(encoded.contains("=2Edot-line"));
+        assert!(encoded.contains("tail  =20\r\n"));
+    }
+
+    #[test]
+    fn build_message_sets_fqdn_msgid_reply_to_wrapped_html_plain_fallback_and_rfc2231_filename() {
+        let raw = build_message_with_options(
+            "\"Abdelhalim — Acme\" <sales@acme.example>",
+            Some("support@acme.example"),
+            &["client@example.org".into()],
+            &[],
+            "Devis Décembre",
+            "",
+            Some("<p>Bonjour,<br>Voici le devis pour décembre.</p>"),
+            None,
+            None,
+            &[],
+            &[Attachment {
+                name: "Devis Décembre 2026.pdf".into(),
+                content_type: "application/pdf".into(),
+                bytes: b"%PDF-1.4\n".to_vec(),
+            }],
+        )
+        .unwrap();
+        let text = String::from_utf8(raw).unwrap();
+        assert!(
+            text.contains("From: \"Abdelhalim — Acme\" <sales@acme.example>")
+                || text.contains("From: =?UTF-8?B?")
+        );
+        assert!(
+            text.contains("Reply-To: support@acme.example\r\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("@acme.example>\r\n"),
+            "FQDN Message-ID: {text}"
+        );
+        assert!(!text.contains("@serabot>\r\n"), "no bare @serabot msgid");
+        assert!(text.contains("Content-Transfer-Encoding: quoted-printable\r\n"));
+        assert!(!text.contains("Content-Transfer-Encoding: 8bit"));
+        assert!(
+            text.contains("filename*=3D")
+                || text.contains("filename*=UTF-8''Devis%20D%C3%A9cembre%202026.pdf"),
+            "{text}"
+        );
+
+        let detail = parse_message_detail(1, vec![], &text, false);
+        assert!(
+            detail.body_text.contains("Bonjour") && detail.body_text.contains("devis"),
+            "auto plain fallback derived from HTML: {:?}",
+            detail.body_text
+        );
+        let html = detail.body_html.as_deref().unwrap();
+        assert!(
+            html.contains("<!DOCTYPE html>") || html.to_ascii_lowercase().contains("<p>bonjour"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn store_identity_config_updates_without_password_reentry_and_validates() {
+        let store = crate::store::Store::open_in_memory(384).unwrap();
+        let user = store
+            .create_user("mail-id", "id@example.example", "Id")
+            .unwrap();
+        let secrets =
+            UserSecrets::with_master_key(store, [13u8; crate::user_secrets::KEY_BYTES]).unwrap();
+        let mut c = creds(Security::None);
+        c.username = "contact@acme.example".into();
+        store_credentials(&secrets, &user.id, None, &c).unwrap();
+
+        let updated = store_identity_config(
+            &secrets,
+            &user.id,
+            None,
+            &MailIdentityConfig {
+                from_name: Some("Abdelhalim — Acme".into()),
+                from: Some("hello@acme.example".into()),
+                reply_to: Some("support@acme.example".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.from_name.as_deref(), Some("Abdelhalim — Acme"));
+        assert_eq!(updated.from.as_deref(), Some("hello@acme.example"));
+        assert_eq!(updated.reply_to.as_deref(), Some("support@acme.example"));
+        assert!(formatted_from_header(&updated).ends_with(" <hello@acme.example>"));
+
+        let list = list_accounts(&secrets, &user.id).unwrap();
+        assert_eq!(list[0].from_name.as_deref(), Some("Abdelhalim — Acme"));
+        assert_eq!(list[0].reply_to.as_deref(), Some("support@acme.example"));
+
+        assert!(
+            store_identity_config(
+                &secrets,
+                &user.id,
+                None,
+                &MailIdentityConfig {
+                    from_name: Some("Bad\nHeader".into()),
+                    from: None,
+                    reply_to: None,
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn evaluate_dns_records_scores_spf_dkim_dmarc_mx_and_hostinger_guidance() {
+        let mut c = creds(Security::StartTls);
+        c.smtp_host = "smtp.hostinger.com".into();
+        c.smtp_port = 587;
+        c.username = "hello@acme.com".into();
+        c.from_name = Some("Acme Team".into());
+
+        let healthy = evaluate_dns_records(
+            "",
+            &c,
+            &DnsAuthRecords {
+                txt_root: vec!["v=spf1 include:_spf.mail.hostinger.com ~all".into()],
+                txt_dmarc: vec!["v=DMARC1; p=quarantine; adkim=r; aspf=r".into()],
+                dkim_found: vec![("hostingermail-a".into(), "v=DKIM1; k=rsa".into())],
+                mx_records: vec!["10 mx1.hostinger.com".into()],
+                dns_available: true,
+            },
+        );
+        assert!(healthy.is_hostinger);
+        assert_eq!(healthy.score, 100);
+        assert_eq!(healthy.grade, "good");
+        assert!(healthy.checks.iter().all(|item| item.status == "pass"));
+
+        // Missing DNS records + missing display name triggers Hostinger-specific fixes.
+        c.from_name = None;
+        let weak = evaluate_dns_records(
+            "",
+            &c,
+            &DnsAuthRecords {
+                txt_root: vec!["google-site-verification=xyz".into()],
+                txt_dmarc: vec![],
+                dkim_found: vec![],
+                mx_records: vec![],
+                dns_available: true,
+            },
+        );
+        assert_eq!(weak.grade, "risk");
+        assert!(
+            weak.recommendations
+                .iter()
+                .any(|r| r.contains("_spf.mail.hostinger.com"))
+        );
+        assert!(
+            weak.recommendations
+                .iter()
+                .any(|r| r.contains("hostingermail-a/b/c._domainkey"))
+        );
+
+        // Duplicate SPF PermError flagged cleanly.
+        let dup_spf = evaluate_dns_records(
+            "",
+            &c,
+            &DnsAuthRecords {
+                txt_root: vec![
+                    "v=spf1 include:_spf.mail.hostinger.com ~all".into(),
+                    "v=spf1 include:_spf.google.com ~all".into(),
+                ],
+                txt_dmarc: vec![],
+                dkim_found: vec![],
+                mx_records: vec![],
+                dns_available: true,
+            },
+        );
+        assert_eq!(
+            dup_spf
+                .checks
+                .iter()
+                .find(|x| x.id == "spf")
+                .unwrap()
+                .status,
+            "fail"
+        );
+
+        // Offline fallback gracefully reports `unknown`.
+        let offline = evaluate_dns_records("", &c, &DnsAuthRecords::default());
+        assert_eq!(
+            offline
+                .checks
+                .iter()
+                .find(|x| x.id == "spf")
+                .unwrap()
+                .status,
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn legacy_invalid_from_self_heals_envelope_and_display_name() {
+        let store = crate::store::Store::open_in_memory(384).unwrap();
+        let user = store
+            .create_user("mail-legacy", "leg@example.example", "Legacy")
+            .unwrap();
+        let secrets =
+            UserSecrets::with_master_key(store, [14u8; crate::user_secrets::KEY_BYTES]).unwrap();
+
+        // Case 1: bare display name saved in `from` previously.
+        let mut c = creds(Security::None);
+        c.username = "contact@acme.com".into();
+        c.from = Some("Abdelhalim — Acme".into());
+        store_credentials(&secrets, &user.id, None, &c).unwrap();
+        let loaded = load_credentials(&secrets, &user.id, None).unwrap().unwrap();
+        assert_eq!(from_address(&loaded), "contact@acme.com");
+        assert!(
+            formatted_from_header(&loaded).ends_with(" <contact@acme.com>"),
+            "{}",
+            formatted_from_header(&loaded)
+        );
+        assert!(
+            decode_rfc2047(
+                formatted_from_header(&loaded)
+                    .strip_suffix(" <contact@acme.com>")
+                    .unwrap()
+            ) == "Abdelhalim — Acme"
+        );
+
+        // Case 2: "Name address" without angle brackets.
+        c.from = Some("Abdelhalim contact@acme.com".into());
+        assert_eq!(from_address(&c), "contact@acme.com");
+        assert_eq!(formatted_from_header(&c), "Abdelhalim <contact@acme.com>");
+
+        // Case 3: quoted RFC 5322 string in `from`.
+        c.from = Some("\"Doe, Jane\" <jane@acme.com>".into());
+        assert_eq!(from_address(&c), "jane@acme.com");
+        assert_eq!(formatted_from_header(&c), "\"Doe, Jane\" <jane@acme.com>");
+
+        // Save-time validation rejects bare display names or bad localparts clearly.
+        assert!(validate_from_for_save(Some("Abdelhalim — Acme")).is_err());
+        assert!(validate_from_for_save(Some("bad localpart@acme.com")).is_err());
+        assert!(validate_from_for_save(Some("contact@acme.com")).is_ok());
+        assert!(validate_from_for_save(Some("Abdelhalim <contact@acme.com>")).is_ok());
+        assert!(validate_from_for_save(None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn smtp_send_heals_or_rejects_invalid_from_localpart() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = socket.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            let mut mail_from_line = None;
+            writer.write_all(b"220 fake ESMTP\r\n").await.unwrap();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.starts_with("EHLO") {
+                    writer
+                        .write_all(b"250-fake\r\n250 AUTH LOGIN\r\n")
+                        .await
+                        .unwrap();
+                } else if line == "AUTH LOGIN" {
+                    writer.write_all(b"334 VXNlcm5hbWU6\r\n").await.unwrap();
+                    let _ = lines.next_line().await;
+                    writer.write_all(b"334 UGFzc3dvcmQ6\r\n").await.unwrap();
+                    let _ = lines.next_line().await;
+                    writer.write_all(b"235 ok\r\n").await.unwrap();
+                } else if line.starts_with("MAIL FROM:") {
+                    mail_from_line = Some(line);
+                    writer.write_all(b"250 ok\r\n").await.unwrap();
+                } else if line.starts_with("RCPT TO:") {
+                    writer.write_all(b"250 ok\r\n").await.unwrap();
+                } else if line == "DATA" {
+                    writer.write_all(b"354 go\r\n").await.unwrap();
+                    while let Ok(Some(l)) = lines.next_line().await {
+                        if l == "." {
+                            break;
+                        }
+                    }
+                    writer.write_all(b"250 queued\r\n").await.unwrap();
+                } else if line == "QUIT" {
+                    writer.write_all(b"221 bye\r\n").await.unwrap();
+                    break;
+                }
+            }
+            mail_from_line
+        });
+
+        let mut c = creds(Security::None);
+        c.smtp_port = port;
+        c.username = "me@example.com".into();
+        c.from = Some("Abdelhalim — Old Name".into());
+        let msg = build_message(
+            &formatted_from_header(&c),
+            &["you@example.com".into()],
+            "Test",
+            "Body",
+            &[],
+        )
+        .unwrap();
+        // Passing the raw bad `creds.from` string to `smtp_send` still heals
+        // the SMTP envelope `MAIL FROM` using `from_address(&c)`.
+        smtp_send(
+            &c,
+            "Abdelhalim — Old Name",
+            &["you@example.com".into()],
+            &msg,
+        )
+        .await
+        .unwrap();
+        let saw_mail_from = server.await.unwrap();
+        assert_eq!(saw_mail_from.as_deref(), Some("MAIL FROM:<me@example.com>"));
+
+        assert!(is_permanent_smtp_error(&SeraError::External(
+            "mail server replied unexpectedly: 501 5.5.4 Invalid FROM: Invalid character in localpart"
+                .into()
+        )));
+        assert!(!is_permanent_smtp_error(&SeraError::External(
+            "mail server replied unexpectedly: 421 Service temporarily unavailable".into()
+        )));
     }
 }

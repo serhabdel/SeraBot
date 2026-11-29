@@ -1859,6 +1859,10 @@ pub struct MailAccountStatus {
     #[serde(default)]
     pub from: Option<String>,
     #[serde(default)]
+    pub from_name: Option<String>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
     pub signature: Option<String>,
     #[serde(default)]
     pub signature_html: Option<String>,
@@ -1883,6 +1887,12 @@ pub struct MailStatus {
     #[serde(default)]
     pub username: Option<String>,
     #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub from_name: Option<String>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
     pub accounts: Vec<MailAccountStatus>,
 }
 
@@ -1902,9 +1912,77 @@ pub struct MailConnectRequest {
     pub imap_security: MailSecurity,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
     /// Signature appended to every sent message (0.74.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+}
+
+/// Body of `PUT /v1/mail/identity` (0.74.42).
+#[derive(Clone, Debug, Serialize)]
+pub struct MailIdentityRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+}
+
+/// Reply of `PUT /v1/mail/identity` (0.74.42).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MailIdentityResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub from_name: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
+    pub formatted_from: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MailDeliverabilityCheckItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub fix: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MailDeliverabilityReport {
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub formatted_from: String,
+    #[serde(default)]
+    pub is_hostinger: bool,
+    #[serde(default)]
+    pub score: u8,
+    #[serde(default)]
+    pub grade: String,
+    #[serde(default)]
+    pub checks: Vec<MailDeliverabilityCheckItem>,
+    #[serde(default)]
+    pub recommendations: Vec<String>,
 }
 
 impl Drop for MailConnectRequest {
@@ -5996,6 +6074,26 @@ impl ApiClient {
         Ok(())
     }
 
+    /// `PUT /v1/mail/identity`: update sender display name, `From`, and `Reply-To` without re-entering credentials (0.74.42).
+    pub fn mail_update_identity(
+        &self,
+        req: &MailIdentityRequest,
+    ) -> Result<MailIdentityResponse, ApiError> {
+        self.request(Method::PUT, &["v1", "mail", "identity"], &[], Some(req))
+    }
+
+    /// `GET /v1/mail/deliverability?account=`: read-only DNS & configuration deliverability check (0.74.42).
+    pub fn mail_deliverability(
+        &self,
+        account: Option<&str>,
+    ) -> Result<MailDeliverabilityReport, ApiError> {
+        let query: &[(&str, &str)] = match account.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(label) => &[("account", label)],
+            None => &[],
+        };
+        self.get(&["v1", "mail", "deliverability"], query)
+    }
+
     /// `POST /v1/mail/schedule`: schedule an email for future delivery (0.74.13).
     #[allow(clippy::too_many_arguments)]
     pub fn mail_schedule(
@@ -10080,6 +10178,8 @@ mod mail_and_search_tests {
             imap_port: 993,
             imap_security: MailSecurity::Ssl,
             from: None,
+            from_name: None,
+            reply_to: None,
             signature: None,
         };
         assert!(matches!(

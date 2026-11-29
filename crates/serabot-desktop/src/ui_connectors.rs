@@ -1096,14 +1096,18 @@ pub(crate) fn MailConnectorCard(
     on_status: EventHandler<serabot_desktop::MailStatus>,
 ) -> Element {
     use serabot_desktop::{
-        MailAccountStatus, MailConnectRequest, MailConnectResponse, MailProbeOutcome, MailSecurity,
-        MailStatus, validate_mail_connect_with_mode,
+        MailAccountStatus, MailConnectRequest, MailConnectResponse, MailDeliverabilityReport,
+        MailProbeOutcome, MailSecurity, MailStatus, mail_view::format_sender_preview,
+        validate_mail_connect_with_mode,
     };
     let mut status = use_signal(|| Option::<MailStatus>::None);
     let mut loading = use_signal(|| true);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| Option::<String>::None);
     let mut test_result = use_signal(|| Option::<MailConnectResponse>::None);
+    let mut health_report = use_signal(|| Option::<(String, MailDeliverabilityReport)>::None);
+    let mut health_busy = use_signal(|| false);
+    let mut health_error = use_signal(|| Option::<String>::None);
     let mut confirm_disconnect_account = use_signal(|| Option::<String>::None);
     let mut form_open = use_signal(|| false);
     let mut editing_existing = use_signal(|| false);
@@ -1117,6 +1121,8 @@ pub(crate) fn MailConnectorCard(
     let mut username = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut from_addr = use_signal(String::new);
+    let mut from_name = use_signal(String::new);
+    let mut reply_to = use_signal(String::new);
     let mut account_name = use_signal(String::new);
     let mut signature = use_signal(String::new);
     let mut mail_window = use_signal(|| false);
@@ -1177,6 +1183,8 @@ pub(crate) fn MailConnectorCard(
             return;
         };
         let from_val = from_addr().trim().to_owned();
+        let from_name_val = from_name().trim().to_owned();
+        let reply_to_val = reply_to().trim().to_owned();
         let account_val = account_name().trim().to_owned();
         let sig_val = signature().trim().to_owned();
         let is_update = editing_existing();
@@ -1212,7 +1220,21 @@ pub(crate) fn MailConnectorCard(
             imap_host: imap_host().trim().to_owned(),
             imap_port: ip,
             imap_security: imap_security(),
-            from: (!from_val.is_empty()).then_some(from_val),
+            from: if is_update {
+                Some(from_val)
+            } else {
+                (!from_val.is_empty()).then_some(from_val)
+            },
+            from_name: if is_update {
+                Some(from_name_val)
+            } else {
+                (!from_name_val.is_empty()).then_some(from_name_val)
+            },
+            reply_to: if is_update {
+                Some(reply_to_val)
+            } else {
+                (!reply_to_val.is_empty()).then_some(reply_to_val)
+            },
         };
         if let Err(err) = validate_mail_connect_with_mode(&req, is_update) {
             error.set(Some(err.to_string()));
@@ -1265,11 +1287,15 @@ pub(crate) fn MailConnectorCard(
         username.set(String::new());
         password.set(String::new());
         from_addr.set(String::new());
+        from_name.set(String::new());
+        reply_to.set(String::new());
         signature.set(String::new());
         editing_existing.set(false);
         form_open.set(true);
         error.set(None);
         test_result.set(None);
+        health_report.set(None);
+        health_error.set(None);
         confirm_disconnect_account.set(None);
     };
 
@@ -1332,10 +1358,16 @@ pub(crate) fn MailConnectorCard(
                             let acct_user = acct.username.clone().unwrap_or_default();
                             let acct_smtp = acct.smtp_host.clone().unwrap_or_default();
                             let acct_imap = acct.imap_host.clone().unwrap_or_default();
+                            let (sender_preview, has_display_name) = format_sender_preview(
+                                acct.from_name.as_deref(),
+                                acct.from.as_deref(),
+                                acct.username.as_deref(),
+                            );
                             let confirming = confirm_disconnect_account().as_deref()
                                 == Some(acct_key.as_str());
                             let acct_for_edit = acct.clone();
                             let test_key = acct_key.clone();
+                            let health_key = acct_key.clone();
                             let open_key = acct_key.clone();
                             let ask_disc_key = acct_key.clone();
                             let do_disc_key = acct_key.clone();
@@ -1349,9 +1381,15 @@ pub(crate) fn MailConnectorCard(
                                             style: "display: flex; flex-direction: column; gap: 2px; min-width: 0;",
                                             p { class: "tiny",
                                                 strong { class: "mono", "{display_label}" }
-                                                if !acct_user.is_empty() {
+                                                if !sender_preview.is_empty() {
+                                                    span { class: "muted", " · " }
+                                                    span { class: "mono", "{sender_preview}" }
+                                                } else if !acct_user.is_empty() {
                                                     span { class: "muted", " · " }
                                                     span { class: "mono", "{acct_user}" }
+                                                }
+                                                if !has_display_name {
+                                                    span { class: "mail-health-tag warn", "No display name" }
                                                 }
                                             }
                                             if !acct_smtp.is_empty() || !acct_imap.is_empty() {
@@ -1380,6 +1418,8 @@ pub(crate) fn MailConnectorCard(
                                                     username.set(acct_for_edit.username.clone().unwrap_or_default());
                                                     password.set(String::new());
                                                     from_addr.set(acct_for_edit.from.clone().unwrap_or_default());
+                                                    from_name.set(acct_for_edit.from_name.clone().unwrap_or_default());
+                                                    reply_to.set(acct_for_edit.reply_to.clone().unwrap_or_default());
                                                     signature.set(acct_for_edit.signature.clone().unwrap_or_default());
                                                     editing_existing.set(true);
                                                     form_open.set(true);
@@ -1388,6 +1428,32 @@ pub(crate) fn MailConnectorCard(
                                                     confirm_disconnect_account.set(None);
                                                 },
                                                 "Edit"
+                                            }
+                                            button {
+                                                class: "btn ghost sm",
+                                                r#type: "button",
+                                                disabled: busy() || health_busy(),
+                                                onclick: move |_| {
+                                                    if health_busy() {
+                                                        return;
+                                                    }
+                                                    let acct_label = health_key.clone();
+                                                    let acct_opt = (!acct_label.is_empty()).then(|| acct_label.clone());
+                                                    health_busy.set(true);
+                                                    health_error.set(None);
+                                                    spawn(async move {
+                                                        let res = run_mail_job(session, move |c| {
+                                                            c.mail_deliverability(acct_opt.as_deref())
+                                                        })
+                                                        .await;
+                                                        health_busy.set(false);
+                                                        match res {
+                                                            Ok(rep) => health_report.set(Some((acct_label, rep))),
+                                                            Err(msg) => health_error.set(Some(msg)),
+                                                        }
+                                                    });
+                                                },
+                                                if health_busy() { "Checking\u{2026}" } else { "Deliverability" }
                                             }
                                             button {
                                                 class: "btn ghost sm",
@@ -1550,6 +1616,51 @@ pub(crate) fn MailConnectorCard(
                         disabled: busy(),
                         onclick: start_add_mailbox,
                         "+ Add another mailbox"
+                    }
+                }
+            }
+
+            if let Some(msg) = health_error() {
+                div { class: "banner err", role: "alert", span { class: "grow", "{msg}" } }
+            }
+
+            if let Some((h_acct, rep)) = health_report() {
+                div { class: "mail-health-card", role: "region", "aria-label": "Mailbox deliverability report",
+                    div { class: "mail-health-head",
+                        div {
+                            strong {
+                                "Deliverability · "
+                                span { class: "mono", if h_acct.is_empty() { "default" } else { "{h_acct}" } }
+                            }
+                            p { class: "tiny muted",
+                                "From: "
+                                span { class: "mono", "{rep.formatted_from}" }
+                            }
+                        }
+                        div { class: "row",
+                            span { class: "mail-health-badge {rep.grade}", "{rep.score}/100 ({rep.grade})" }
+                            button {
+                                class: "icon-btn sm",
+                                r#type: "button",
+                                title: "Close report",
+                                onclick: move |_| health_report.set(None),
+                                Icon { name: "x", size: 14 }
+                            }
+                        }
+                    }
+                    for chk in rep.checks.iter() {
+                        div { key: "{chk.id}", class: "mail-health-row",
+                            span { class: "mail-health-badge {chk.status}", "{chk.status}" }
+                            div { class: "grow",
+                                p { class: "tiny",
+                                    strong { "{chk.label}: " }
+                                    span { "{chk.detail}" }
+                                }
+                                if let Some(ref fix) = chk.fix {
+                                    p { class: "tiny muted", "Fix: {fix}" }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1741,15 +1852,40 @@ pub(crate) fn MailConnectorCard(
                         }
                     }
                     div { class: "field mail-from-field",
+                        label { class: "field-label", r#for: "mail-from-name", "Sender display name (shown to recipients)" }
+                        input {
+                            id: "mail-from-name",
+                            class: "input",
+                            r#type: "text",
+                            placeholder: "e.g. Abdelhalim — Acme",
+                            disabled: busy(),
+                            value: "{from_name}",
+                            oninput: move |e| from_name.set(e.value()),
+                        }
+                        span { class: "tiny muted", "Shown in inboxes instead of your raw email username." }
+                    }
+                    div { class: "field mail-from-field",
                         label { class: "field-label", r#for: "mail-from", "From address (optional)" }
                         input {
                             id: "mail-from",
                             class: "input",
                             r#type: "text",
-                            placeholder: "Defaults to username",
+                            placeholder: "Defaults to username (match domain for SPF/DMARC)",
                             disabled: busy(),
                             value: "{from_addr}",
                             oninput: move |e| from_addr.set(e.value()),
+                        }
+                    }
+                    div { class: "field mail-from-field",
+                        label { class: "field-label", r#for: "mail-reply-to", "Reply-To address (optional)" }
+                        input {
+                            id: "mail-reply-to",
+                            class: "input",
+                            r#type: "text",
+                            placeholder: "Optional address for replies",
+                            disabled: busy(),
+                            value: "{reply_to}",
+                            oninput: move |e| reply_to.set(e.value()),
                         }
                     }
                     div { class: "field mail-from-field",
@@ -1797,6 +1933,8 @@ pub(crate) fn MailConnectorCard(
                                 form_open.set(false);
                                 editing_existing.set(false);
                                 password.set(String::new());
+                                from_name.set(String::new());
+                                reply_to.set(String::new());
                                 error.set(None);
                             },
                             "Cancel"

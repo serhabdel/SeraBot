@@ -695,6 +695,134 @@ pub fn clamp_panes(sidebar: i32, list: i32, total: i32) -> (i32, i32) {
     (sidebar, list)
 }
 
+/// Format an account's visible `From:` preview and whether a display name is configured.
+pub fn format_sender_preview(
+    from_name: Option<&str>,
+    from_addr: Option<&str>,
+    username: Option<&str>,
+) -> (String, bool) {
+    let raw_from = from_addr.map(str::trim).filter(|s| !s.is_empty());
+    let addr = match raw_from {
+        Some(f) => {
+            if let (Some(o), Some(c)) = (f.rfind('<'), f.rfind('>'))
+                && o < c
+            {
+                f[o + 1..c].trim()
+            } else {
+                f
+            }
+        }
+        None => username
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(""),
+    };
+    let explicit_name = from_name.map(str::trim).filter(|s| !s.is_empty());
+    let embedded_name = raw_from.and_then(|f| {
+        f.rfind('<')
+            .map(|o| f[..o].trim().trim_matches('"').trim())
+            .filter(|s| !s.is_empty())
+    });
+    match explicit_name.or(embedded_name) {
+        Some(name) if !addr.is_empty() => (format!("{name} <{addr}>"), true),
+        Some(name) => (name.to_owned(), true),
+        None => (addr.to_owned(), false),
+    }
+}
+
+/// Fast client-side spam-risk & deliverability warnings shown non-blockingly in Compose.
+pub fn compose_deliverability_warnings(
+    has_display_name: bool,
+    subject: &str,
+    body_plain: &str,
+    body_html: Option<&str>,
+    attachment_names: &[String],
+) -> Vec<(&'static str, String)> {
+    const SHORTENERS: &[&str] = &[
+        "bit.ly/",
+        "tinyurl.com/",
+        "t.co/",
+        "goo.gl/",
+        "rb.gy/",
+        "cutt.ly/",
+        "is.gd/",
+        "ow.ly/",
+        "shorturl.at/",
+    ];
+    const RISKY_EXTS: &[&str] = &[
+        ".exe", ".bat", ".cmd", ".scr", ".js", ".vbs", ".ps1", ".msi", ".jar", ".hta", ".com",
+        ".pif", ".lnk", ".iso", ".cab",
+    ];
+    const SPAM_PHRASES: &[&str] = &[
+        "act now",
+        "100% free",
+        "free money",
+        "guaranteed winner",
+        "click here immediately",
+        "limited time offer",
+        "no obligation",
+        "urgent wire transfer",
+        "verify your account immediately",
+        "congratulations you won",
+    ];
+    let mut warnings = Vec::new();
+    if !has_display_name {
+        warnings.push((
+            "warn",
+            "No sender display name set — recipients only see your login username.".to_owned(),
+        ));
+    }
+    let subj = subject.trim();
+    if !subj.is_empty() {
+        let letters: Vec<char> = subj.chars().filter(|c| c.is_alphabetic()).collect();
+        let uppers = letters.iter().filter(|c| c.is_uppercase()).count();
+        if letters.len() >= 8 && uppers * 4 >= letters.len() * 3 {
+            warnings.push((
+                "warn",
+                "Subject is mostly ALL CAPS, which triggers spam filters.".to_owned(),
+            ));
+        }
+        if subj.contains("!!") || subj.contains("???") || subj.contains("$$") {
+            warnings.push((
+                "warn",
+                "Subject uses repeated punctuation (!!, ???, $$).".to_owned(),
+            ));
+        }
+    }
+    let combined = format!(
+        "{}\n{}\n{}",
+        subj.to_ascii_lowercase(),
+        body_plain.to_ascii_lowercase(),
+        body_html.unwrap_or("").to_ascii_lowercase()
+    );
+    if let Some(short) = SHORTENERS.iter().copied().find(|s| combined.contains(s)) {
+        warnings.push((
+            "risk",
+            format!(
+                "Contains URL shortener ({}) — use full https:// links for better inbox delivery.",
+                short.trim_end_matches('/')
+            ),
+        ));
+    }
+    if let Some(phrase) = SPAM_PHRASES.iter().copied().find(|p| combined.contains(p)) {
+        warnings.push((
+            "warn",
+            format!("Contains promotional trigger phrase (\"{phrase}\")."),
+        ));
+    }
+    for name in attachment_names {
+        let lower = name.trim().to_ascii_lowercase();
+        if RISKY_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+            warnings.push((
+                "risk",
+                format!("Executable attachment ({name}) may be blocked or quarantined."),
+            ));
+            break;
+        }
+    }
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1013,5 +1141,44 @@ mod tests {
         assert_eq!(s, 220);
         assert!(s + l + READER_MIN <= 1000 || l == LIST_RANGE.0);
         assert_eq!(l, 420);
+    }
+
+    #[test]
+    fn sender_preview_and_deliverability_warnings_work() {
+        assert_eq!(
+            format_sender_preview(
+                Some("Abdelhalim — Acme"),
+                Some("hello@acme.com"),
+                Some("u123@acme.com")
+            ),
+            ("Abdelhalim — Acme <hello@acme.com>".to_owned(), true)
+        );
+        assert_eq!(
+            format_sender_preview(None, None, Some("u123@acme.com")),
+            ("u123@acme.com".to_owned(), false)
+        );
+        assert_eq!(
+            format_sender_preview(None, Some("\"Sales\" <sales@acme.com>"), None),
+            ("Sales <sales@acme.com>".to_owned(), true)
+        );
+
+        let ok = compose_deliverability_warnings(
+            true,
+            "Meeting notes",
+            "Hi, here are the notes.",
+            None,
+            &["notes.pdf".to_owned()],
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+
+        let flagged = compose_deliverability_warnings(
+            false,
+            "URGENT REPLY NOW!!",
+            "See bit.ly/abc",
+            None,
+            &["setup.exe".to_owned()],
+        );
+        assert!(flagged.len() >= 4, "{flagged:?}");
+        assert!(flagged.iter().any(|(sev, _)| *sev == "risk"));
     }
 }

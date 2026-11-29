@@ -908,3 +908,30 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
       `bots/maker.toml` and `prompts/maker.txt`.
 - [x] Version bump 0.74.41 (Cargo.toml), mobile 0.74.41+115, `docs/release-0.74.41.md`,
       README, AGENTS.md.
+
+## Release 0.74.42 — SMTP/IMAP sender display name & deliverability hardening
+
+- [x] Add per-account `from_name` and `reply_to` to `MailCredentials` / `MailAccountInfo`
+      (`mail.rs`), `PUT /v1/mail/identity` (`api/mail.rs`), and RFC 5322 / RFC 2047
+      `format_mailbox` + `formatted_from_header` across `send_account_mail`, tools, drafts,
+      and unsubscribe sends.
+- [x] Harden SMTP & MIME deliverability (`mail.rs`): FQDN `EHLO`, `Message-ID`, and
+      rewritten `Content-ID`s, 76-char RFC 2045 `quoted-printable`, 75-octet RFC 2047
+      header folding, standards HTML document wrapper + auto `text/plain` sync, and RFC 2231
+      attachment filenames.
+- [x] Add pre-send spam-risk analyzer (`mail_ux::analyze_deliverability`,
+      `POST /v1/mail/deliverability/check`) and read-only DNS/config deliverability health
+      check (`mail::check_account_deliverability`, `GET /v1/mail/deliverability`) with
+      Hostinger DNS guidance.
+- [x] Upgrade Integrations Mail connector (`ui_connectors.rs`) and Desktop Mail UI
+      (`ui_mail.rs`, `mail_view.rs`, `mail.css`) with Sender display name / Reply-To fields,
+      live `From:` preview bar, `MailSenderModal`, DNS health card, and live Compose hints.
+- [x] Fix `501 5.5.4 Invalid FROM: Invalid character in localpart` on direct &
+      scheduled sends (`mail.rs`, `api/mail.rs`, `scheduler.rs`): strict RFC 5321
+      `is_valid_smtp_addr` envelope guard + `parse_from_field` self-healing for legacy
+      `from` values, save-time `validate_from_for_save`, and stop retrying permanent `5xx`
+      SMTP rejections in `process_due_scheduled_mail`.
+- [x] Version bump 0.74.42 (Cargo.toml), mobile 0.74.42+116, `docs/release-0.74.42.md`,
+      README, AGENTS.md.
+- [ ] Owner: set your Sender display name in Mail -> Sender & Delivery (or Integrations ->
+      Mail) and run a Deliverability check against your live Hostinger domain.

@@ -356,8 +356,9 @@ async fn save_draft(
                 .ok_or_else(|| SeraError::Validation("this mailbox has no Drafts folder".into()))?
         }
     };
-    let raw = mail::build_draft_message(
-        &mail::from_address(&creds),
+    let raw = mail::build_draft_message_with_reply_to(
+        &mail::formatted_from_header(&creds),
+        creds.reply_to.as_deref(),
         &to,
         &cc,
         &req.subject,

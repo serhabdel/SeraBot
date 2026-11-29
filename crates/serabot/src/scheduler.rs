@@ -381,9 +381,10 @@ pub async fn process_due_scheduled_mail(
             }
             Err(error) => {
                 let msg = error.to_string();
-                // Network and SMTP trouble is worth retrying; a blocklist or validation
-                // refusal will fail the same way again.
-                let transient = matches!(error, crate::error::SeraError::External(_));
+                // Network and temporary 4xx SMTP trouble is worth retrying; permanent
+                // 5xx SMTP rejections, blocklist hits, or validation errors will fail the same way.
+                let transient = matches!(error, crate::error::SeraError::External(_))
+                    && !crate::mail::is_permanent_smtp_error(&error);
                 let status = store
                     .retry_or_fail_scheduled_mail(&row.id, &msg, transient, Utc::now().timestamp())
                     .unwrap_or("failed");

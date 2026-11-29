@@ -13,13 +13,13 @@ use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use serabot_desktop::bot_library::LibraryItem;
 use serabot_desktop::mail_view::{
-    DayBucket, MailKey, Selection, day_bucket, full_date_label, group_threads, map_key,
-    parse_mail_date, sender_name,
+    DayBucket, MailKey, Selection, compose_deliverability_warnings, day_bucket,
+    format_sender_preview, full_date_label, group_threads, map_key, parse_mail_date, sender_name,
 };
 use serabot_desktop::session::{Section, Session};
 use serabot_desktop::{
-    MailAccountStatus, MailDraftRequest, MailMessageInfo, MailSnoozeItem, MailStatus,
-    SavedMailSearch, ScheduledMailItem,
+    MailAccountStatus, MailDeliverabilityReport, MailDraftRequest, MailIdentityRequest,
+    MailMessageInfo, MailSnoozeItem, MailStatus, SavedMailSearch, ScheduledMailItem,
 };
 use serde::Deserialize;
 
@@ -1499,6 +1499,7 @@ pub fn MailView(session: Signal<Session>) -> Element {
     let mut expanded = use_signal(BTreeSet::<String>::new);
     let mut tz_offset = use_signal(|| 0i64);
     let mut signature_modal_open = use_signal(|| false);
+    let mut sender_modal_open = use_signal(|| false);
 
     let ctx = MailCtx {
         session,
@@ -1853,6 +1854,13 @@ pub fn MailView(session: Signal<Session>) -> Element {
                         },
                         Icon { name: "list", size: 14 }
                         "Density"
+                    }
+                    button {
+                        class: "btn ghost sm mail-manage-link",
+                        r#type: "button",
+                        onclick: move |_| sender_modal_open.set(true),
+                        Icon { name: "shield", size: 14 }
+                        "Sender & Delivery"
                     }
                     button {
                         class: "btn ghost sm mail-manage-link",
@@ -2440,6 +2448,7 @@ pub fn MailView(session: Signal<Session>) -> Element {
                 account: account(),
                 account_status: active_account_status.clone(),
                 initial: draft,
+                on_open_sender: move |_| sender_modal_open.set(true),
                 on_close: move |_| {
                     let mut compose = compose;
                     compose.set(None);
@@ -2476,6 +2485,32 @@ pub fn MailView(session: Signal<Session>) -> Element {
                                 a.signature = sig.clone();
                                 a.signature_html = sig_html.clone();
                                 a.signature_logo_hash = sig_logo.clone();
+                            }
+                        }
+                    }
+                },
+            }
+        }
+
+        if sender_modal_open() {
+            MailSenderModal {
+                session,
+                account: account(),
+                account_status: active_account_status.clone(),
+                on_close: move |_| sender_modal_open.set(false),
+                on_saved: move |(from_name, from_addr, reply_to): (Option<String>, Option<String>, Option<String>)| {
+                    let acct_key = account().unwrap_or_default();
+                    if let Some(ref mut st) = *mail_status.write() {
+                        if acct_key.is_empty() {
+                            st.from_name = from_name.clone();
+                            st.from = from_addr.clone();
+                            st.reply_to = reply_to.clone();
+                        }
+                        for a in st.accounts.iter_mut() {
+                            if a.account == acct_key {
+                                a.from_name = from_name.clone();
+                                a.from = from_addr.clone();
+                                a.reply_to = reply_to.clone();
                             }
                         }
                     }
@@ -2726,6 +2761,7 @@ fn MailComposeModal(
     account: Option<String>,
     account_status: Option<MailAccountStatus>,
     initial: ComposeState,
+    on_open_sender: EventHandler<()>,
     on_close: EventHandler<()>,
     on_sent: EventHandler<()>,
 ) -> Element {
@@ -3051,6 +3087,28 @@ fn MailComposeModal(
         wrap_email_html_srcdoc_with_remote(preview_html_opt.as_deref().unwrap_or(""), true);
     let has_signature = sig_html.as_deref().is_some_and(|s| !s.trim().is_empty())
         || sig_plain.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let (from_preview, has_display_name) = format_sender_preview(
+        account_status.as_ref().and_then(|a| a.from_name.as_deref()),
+        account_status.as_ref().and_then(|a| a.from.as_deref()),
+        account_status.as_ref().and_then(|a| a.username.as_deref()),
+    );
+    let (deliver_plain, deliver_html) = compose_to_body_and_html(&body(), html_mode());
+    let att_names: Vec<String> = attached().iter().map(|a| a.name.clone()).collect();
+    let deliverability_warnings =
+        if !has_display_name || !subject().trim().is_empty() || !deliver_plain.trim().is_empty() {
+            compose_deliverability_warnings(
+                has_display_name,
+                &subject(),
+                &deliver_plain,
+                deliver_html.as_deref(),
+                &att_names,
+            )
+        } else {
+            Vec::new()
+        };
+    let has_risk_warning = deliverability_warnings
+        .iter()
+        .any(|(sev, _)| *sev == "risk");
 
     rsx! {
         div { class: "mp-sheet-scrim", onclick: move |_| on_close.call(()) }
@@ -3145,6 +3203,23 @@ fn MailComposeModal(
                 }
             }
             div { class: "mp-sheet-body mail-compose-body",
+                if !from_preview.is_empty() {
+                    div { class: "mail-from-bar",
+                        div { class: "mail-from-bar-text",
+                            span { class: "muted", "From:" }
+                            span { class: "mono", "{from_preview}" }
+                            if !has_display_name {
+                                span { class: "mail-health-tag warn", "No display name" }
+                            }
+                        }
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| on_open_sender.call(()),
+                            if has_display_name { "Sender settings" } else { "Set display name" }
+                        }
+                    }
+                }
                 div { class: "rcpt-head",
                     RecipientField {
                         session,
@@ -3564,6 +3639,19 @@ fn MailComposeModal(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if !deliverability_warnings.is_empty() {
+                    div {
+                        class: if has_risk_warning { "mail-deliverability-strip risk" } else { "mail-deliverability-strip" },
+                        role: "status",
+                        for (sev, msg) in deliverability_warnings.iter() {
+                            div { class: "row",
+                                span { class: "mail-health-badge {sev}", "{sev}" }
+                                span { class: "tiny", "{msg}" }
                             }
                         }
                     }
@@ -4233,6 +4321,250 @@ fn MailSignatureModal(
                         onclick: save_signature,
                         Icon { name: "check", size: 14 }
                         if saving() { "Saving\u{2026}" } else { "Save signature" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn MailSenderModal(
+    session: Signal<Session>,
+    account: Option<String>,
+    account_status: Option<MailAccountStatus>,
+    on_close: EventHandler<()>,
+    on_saved: EventHandler<(Option<String>, Option<String>, Option<String>)>,
+) -> Element {
+    let initial_name = account_status
+        .as_ref()
+        .and_then(|a| a.from_name.clone())
+        .unwrap_or_default();
+    let initial_from = account_status
+        .as_ref()
+        .and_then(|a| a.from.clone())
+        .unwrap_or_default();
+    let initial_reply_to = account_status
+        .as_ref()
+        .and_then(|a| a.reply_to.clone())
+        .unwrap_or_default();
+    let username = account_status
+        .as_ref()
+        .and_then(|a| a.username.clone())
+        .unwrap_or_default();
+
+    let mut from_name = use_signal(|| initial_name);
+    let mut from_addr = use_signal(|| initial_from);
+    let mut reply_to = use_signal(|| initial_reply_to);
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| Option::<String>::None);
+    let mut health = use_signal(|| Option::<MailDeliverabilityReport>::None);
+    let mut checking_health = use_signal(|| false);
+    let mut health_error = use_signal(|| Option::<String>::None);
+
+    let mut run_health_check = {
+        let acct = account.clone();
+        move || {
+            if *checking_health.peek() {
+                return;
+            }
+            checking_health.set(true);
+            health_error.set(None);
+            let acct_arg = acct.clone();
+            spawn(async move {
+                let res =
+                    run_mail_job(session, move |c| c.mail_deliverability(acct_arg.as_deref()))
+                        .await;
+                checking_health.set(false);
+                match res {
+                    Ok(rep) => health.set(Some(rep)),
+                    Err(err) => health_error.set(Some(err)),
+                }
+            });
+        }
+    };
+
+    let mut run_health_on_open = run_health_check.clone();
+    use_hook(move || {
+        run_health_on_open();
+    });
+
+    let (live_preview, _) = format_sender_preview(
+        (!from_name().trim().is_empty()).then_some(from_name().trim()),
+        (!from_addr().trim().is_empty()).then_some(from_addr().trim()),
+        (!username.trim().is_empty()).then_some(username.trim()),
+    );
+
+    let acct_save = account.clone();
+    let run_health_after_save = run_health_check.clone();
+    let save_identity = move |_| {
+        if saving() {
+            return;
+        }
+        saving.set(true);
+        error.set(None);
+        let name_val = from_name().trim().to_owned();
+        let addr_val = from_addr().trim().to_owned();
+        let rt_val = reply_to().trim().to_owned();
+        let req = MailIdentityRequest {
+            account: acct_save.clone(),
+            from_name: Some(name_val),
+            from: Some(addr_val),
+            reply_to: Some(rt_val),
+        };
+        let mut recheck = run_health_after_save.clone();
+        spawn(async move {
+            let res = run_mail_job(session, move |c| c.mail_update_identity(&req)).await;
+            saving.set(false);
+            match res {
+                Ok(resp) => {
+                    session.write().toast = Some("Sender settings saved.".to_owned());
+                    on_saved.call((resp.from_name, resp.from, resp.reply_to));
+                    recheck();
+                }
+                Err(err) => error.set(Some(err)),
+            }
+        });
+    };
+
+    rsx! {
+        div { class: "mp-sheet-scrim", onclick: move |_| on_close.call(()) }
+        aside {
+            class: "mp-sheet mail-sender-modal",
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-label": "Sender identity and deliverability",
+            div { class: "mp-sheet-head",
+                h2 { class: "mp-sheet-title", "Sender & Deliverability" }
+                button {
+                    class: "icon-btn",
+                    r#type: "button",
+                    title: "Close",
+                    "aria-label": "Close",
+                    onclick: move |_| on_close.call(()),
+                    Icon { name: "x", size: 16 }
+                }
+            }
+            div { class: "mp-sheet-body mail-compose-body",
+                p { class: "tiny muted",
+                    "Account: "
+                    strong { "{account.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(\"Default\")}" }
+                    if !live_preview.is_empty() {
+                        " · Recipients see "
+                        span { class: "mono", "{live_preview}" }
+                    }
+                }
+                div { class: "field",
+                    label { class: "field-label", r#for: "mail-sender-name", "Sender display name" }
+                    input {
+                        id: "mail-sender-name",
+                        class: "input",
+                        r#type: "text",
+                        placeholder: "e.g. Abdelhalim — Acme",
+                        disabled: saving(),
+                        value: "{from_name}",
+                        oninput: move |e| from_name.set(e.value()),
+                    }
+                    span { class: "tiny muted", "Shown in recipients' inboxes instead of the raw login username." }
+                }
+                div { class: "form-grid mail-form-grid",
+                    div { class: "field",
+                        label { class: "field-label", r#for: "mail-sender-from", "From email address (optional)" }
+                        input {
+                            id: "mail-sender-from",
+                            class: "input",
+                            r#type: "text",
+                            placeholder: "Defaults to {username}",
+                            disabled: saving(),
+                            value: "{from_addr}",
+                            oninput: move |e| from_addr.set(e.value()),
+                        }
+                    }
+                    div { class: "field",
+                        label { class: "field-label", r#for: "mail-sender-reply-to", "Reply-To address (optional)" }
+                        input {
+                            id: "mail-sender-reply-to",
+                            class: "input",
+                            r#type: "text",
+                            placeholder: "Optional address for replies",
+                            disabled: saving(),
+                            value: "{reply_to}",
+                            oninput: move |e| reply_to.set(e.value()),
+                        }
+                    }
+                }
+                if let Some(err) = error() {
+                    div { class: "banner err", role: "alert", span { class: "grow", "{err}" } }
+                }
+                div { class: "card-actions",
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        disabled: saving(),
+                        onclick: save_identity,
+                        Icon { name: "check", size: 14 }
+                        if saving() { "Saving\u{2026}" } else { "Save sender settings" }
+                    }
+                }
+
+                div { class: "mail-health-card", role: "region", "aria-label": "Domain deliverability checks",
+                    div { class: "mail-health-head",
+                        div {
+                            strong { "Inbox Delivery & DNS Health" }
+                            if let Some(rep) = health() {
+                                p { class: "tiny muted",
+                                    "Domain: "
+                                    span { class: "mono", "{rep.domain}" }
+                                    if rep.is_hostinger {
+                                        " · Hostinger presets applied"
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "row",
+                            if let Some(rep) = health() {
+                                span { class: "mail-health-badge {rep.grade}", "{rep.score}/100 ({rep.grade})" }
+                            }
+                            button {
+                                class: "btn ghost sm",
+                                r#type: "button",
+                                disabled: checking_health(),
+                                onclick: move |_| run_health_check(),
+                                Icon { name: "refresh", size: 13 }
+                                if checking_health() { "Checking\u{2026}" } else { "Re-check DNS" }
+                            }
+                        }
+                    }
+                    if checking_health() && health().is_none() {
+                        p { class: "tiny muted", "Checking SPF, DKIM, DMARC, MX, and alignment\u{2026}" }
+                    }
+                    if let Some(err) = health_error() {
+                        div { class: "banner err", role: "alert", span { class: "grow", "{err}" } }
+                    }
+                    if let Some(rep) = health() {
+                        for chk in rep.checks.iter() {
+                            div { key: "{chk.id}", class: "mail-health-row",
+                                span { class: "mail-health-badge {chk.status}", "{chk.status}" }
+                                div { class: "grow",
+                                    p { class: "tiny",
+                                        strong { "{chk.label}: " }
+                                        span { "{chk.detail}" }
+                                    }
+                                    if let Some(ref fix) = chk.fix {
+                                        p { class: "tiny muted", "Fix: {fix}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                div { class: "card-actions",
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| on_close.call(()),
+                        "Close"
                     }
                 }
             }

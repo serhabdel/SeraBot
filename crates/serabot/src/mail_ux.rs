@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 
+use serde::Serialize;
+
 /// Longest search string the API accepts.
 pub const MAX_QUERY_CHARS: usize = 256;
 /// A scheduled send is attempted at most this many times.
@@ -579,6 +581,341 @@ pub fn is_stale_sending(claimed_at: Option<i64>, now: i64) -> bool {
     }
 }
 
+// ------------------------------------------------------ deliverability ----
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DeliverabilityIssue {
+    pub code: &'static str,
+    /// `"warn"` or `"risk"`.
+    pub severity: &'static str,
+    pub message: String,
+    pub tip: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DeliverabilityCheckInput<'a> {
+    pub has_display_name: bool,
+    pub from_email: &'a str,
+    pub reply_to: Option<&'a str>,
+    pub subject: &'a str,
+    pub body_plain: &'a str,
+    pub body_html: Option<&'a str>,
+    pub attachment_names: &'a [String],
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DeliverabilityReport {
+    pub score: u8,
+    /// `"good"` (>=80), `"fair"` (>=55), or `"risk"` (<55).
+    pub grade: &'static str,
+    pub issues: Vec<DeliverabilityIssue>,
+}
+
+const SPAM_TRIGGER_PHRASES: &[&str] = &[
+    "act now",
+    "100% free",
+    "free money",
+    "guaranteed winner",
+    "click here immediately",
+    "limited time offer",
+    "no obligation",
+    "urgent wire transfer",
+    "verify your account immediately",
+    "congratulations you won",
+];
+
+const URL_SHORTENERS: &[&str] = &[
+    "bit.ly/",
+    "tinyurl.com/",
+    "t.co/",
+    "goo.gl/",
+    "rb.gy/",
+    "cutt.ly/",
+    "is.gd/",
+    "ow.ly/",
+    "shorturl.at/",
+];
+
+const RISKY_EXTS: &[&str] = &[
+    ".exe", ".bat", ".cmd", ".scr", ".js", ".vbs", ".ps1", ".msi", ".jar", ".hta", ".com", ".pif",
+    ".lnk", ".iso", ".cab",
+];
+
+fn extract_host_from_url(url: &str) -> Option<String> {
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))?;
+    let host_port = rest.split(['/', '?', '#']).next()?;
+    let host = host_port
+        .split('@')
+        .next_back()?
+        .split(':')
+        .next()?
+        .trim_end_matches('.');
+    if host.is_empty() || !host.contains('.') {
+        None
+    } else {
+        Some(host.to_owned())
+    }
+}
+
+fn strip_html_tags_basic(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        if c == '<' {
+            in_tag = true;
+            out.push(' ');
+        } else if c == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn extract_anchor_links(html: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(rel_a) = lower[pos..].find("<a") {
+        let a_start = pos + rel_a;
+        let Some(after_char) = lower.as_bytes().get(a_start + 2).copied() else {
+            break;
+        };
+        if !after_char.is_ascii_whitespace() && after_char != b'>' {
+            pos = a_start + 2;
+            continue;
+        }
+        let Some(rel_gt) = lower[a_start..].find('>') else {
+            break;
+        };
+        let open_end = a_start + rel_gt + 1;
+        let attrs = &html[a_start + 2..open_end - 1];
+        let attrs_lower = &lower[a_start + 2..open_end - 1];
+        let Some(rel_close) = lower[open_end..].find("</a>") else {
+            pos = open_end;
+            continue;
+        };
+        let inner = strip_html_tags_basic(&html[open_end..open_end + rel_close]);
+        if let Some(href_pos) = attrs_lower.find("href=") {
+            let after_eq = attrs[href_pos + 5..].trim_start();
+            let href = if let Some(q) = after_eq.chars().next().filter(|c| *c == '"' || *c == '\'')
+            {
+                let inner_href = &after_eq[q.len_utf8()..];
+                inner_href.split(q).next().unwrap_or("").trim().to_owned()
+            } else {
+                after_eq
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned()
+            };
+            if !href.is_empty() {
+                out.push((href, inner.trim().to_owned()));
+            }
+        }
+        pos = open_end + rel_close + 4;
+    }
+    out
+}
+
+/// Pure-Rust pre-send spam-risk & deliverability analyzer (no network I/O).
+pub fn analyze_deliverability(input: &DeliverabilityCheckInput<'_>) -> DeliverabilityReport {
+    let mut penalty: u8 = 0;
+    let mut issues = Vec::new();
+    let mut add =
+        |code: &'static str, severity: &'static str, cost: u8, message: String, tip: String| {
+            penalty = penalty.saturating_add(cost);
+            issues.push(DeliverabilityIssue {
+                code,
+                severity,
+                message,
+                tip,
+            });
+        };
+
+    if !input.has_display_name {
+        add(
+            "missing_display_name",
+            "warn",
+            12,
+            "No sender display name is set.".into(),
+            "Set a recognizable From name (e.g. \"Your Name — Company\") in Sender & Delivery so recipients do not see your raw login username.".into(),
+        );
+    }
+
+    if let (Some(rt), Some((_, from_dom))) = (
+        input.reply_to.map(str::trim).filter(|s| !s.is_empty()),
+        input.from_email.trim().split_once('@'),
+    ) && let Some((_, rt_dom)) = rt.split_once('@')
+        && !from_dom.eq_ignore_ascii_case(rt_dom)
+    {
+        add(
+            "reply_to_domain_mismatch",
+            "warn",
+            10,
+            format!("Reply-To domain ({rt_dom}) differs from From domain ({from_dom})."),
+            "Match your Reply-To domain to your sending domain when possible.".into(),
+        );
+    }
+
+    let subj = input.subject.trim();
+    if subj.is_empty() {
+        add(
+            "subject_empty",
+            "risk",
+            25,
+            "Subject line is empty.".into(),
+            "Add a concise, descriptive subject line.".into(),
+        );
+    } else {
+        let letters: Vec<char> = subj.chars().filter(|c| c.is_alphabetic()).collect();
+        let upper_count = letters.iter().filter(|c| c.is_uppercase()).count();
+        if letters.len() >= 8 && upper_count * 4 >= letters.len() * 3 {
+            add(
+                "subject_all_caps",
+                "warn",
+                15,
+                "Subject uses mostly ALL CAPS.".into(),
+                "Use normal sentence capitalization to avoid spam-filter capitalization rules."
+                    .into(),
+            );
+        }
+        if subj.contains("!!") || subj.contains("???") || subj.contains("$$") {
+            add(
+                "subject_excessive_punct",
+                "warn",
+                10,
+                "Subject contains repeated punctuation (!!, ???, $$).".into(),
+                "Avoid multiple exclamation/question/currency marks in subjects.".into(),
+            );
+        }
+    }
+
+    let html_plain = input
+        .body_html
+        .map(strip_html_tags_basic)
+        .unwrap_or_default();
+    let combined_text = format!("{subj}\n{}\n{html_plain}", input.body_plain);
+    let combined_lower = combined_text.to_ascii_lowercase();
+    let matched_phrases: Vec<&str> = SPAM_TRIGGER_PHRASES
+        .iter()
+        .copied()
+        .filter(|p| combined_lower.contains(p))
+        .collect();
+    if !matched_phrases.is_empty() {
+        add(
+            "spam_trigger_phrases",
+            "warn",
+            15,
+            format!(
+                "Promotional spam-trigger wording detected ({}).",
+                matched_phrases.join(", ")
+            ),
+            "Rewrite promotional urgency phrases in plain, conversational language.".into(),
+        );
+    }
+
+    let full_raw_lower = format!(
+        "{}\n{}",
+        input.body_plain.to_ascii_lowercase(),
+        input.body_html.unwrap_or("").to_ascii_lowercase()
+    );
+    if let Some(shortener) = URL_SHORTENERS
+        .iter()
+        .copied()
+        .find(|s| full_raw_lower.contains(s))
+    {
+        add(
+            "url_shortener",
+            "risk",
+            20,
+            format!("Link shortener detected ({}).", shortener.trim_end_matches('/')),
+            "Use full destination https:// URLs instead of link shorteners, which many spam filters block.".into(),
+        );
+    }
+
+    if let Some(html) = input.body_html {
+        let links = extract_anchor_links(html);
+        for (href, text) in &links {
+            if let (Some(href_host), Some(text_host)) =
+                (extract_host_from_url(href), extract_host_from_url(text))
+                && !href_host.eq_ignore_ascii_case(&text_host)
+            {
+                add(
+                    "mismatched_link_text",
+                    "risk",
+                    25,
+                    format!("Visible link text ({text_host}) points to a different domain ({href_host})."),
+                    "Keep visible URL text matching the actual href domain (or use descriptive words instead of a raw URL).".into(),
+                );
+                break;
+            }
+        }
+        let has_img = html.to_ascii_lowercase().contains("<img");
+        let text_non_ws = html_plain.chars().filter(|c| !c.is_whitespace()).count();
+        if has_img && text_non_ws < 40 {
+            add(
+                "image_heavy_html",
+                "warn",
+                15,
+                "Email is mostly images with very little text.".into(),
+                "Include at least a short paragraph of real text alongside images.".into(),
+            );
+        }
+    }
+
+    let total_links =
+        full_raw_lower.matches("http://").count() + full_raw_lower.matches("https://").count();
+    let effective_words =
+        if html_plain.split_whitespace().count() > input.body_plain.split_whitespace().count() {
+            html_plain.split_whitespace().count()
+        } else {
+            input.body_plain.split_whitespace().count()
+        };
+    if total_links > 8 || (total_links > 3 && effective_words < 40) {
+        add(
+            "high_link_density",
+            "warn",
+            12,
+            format!("High link density ({total_links} links across {effective_words} words)."),
+            "Keep the number of external links low compared to body text.".into(),
+        );
+    }
+
+    for name in input.attachment_names {
+        let lower = name.trim().to_ascii_lowercase();
+        if RISKY_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+            add(
+                "risky_attachment",
+                "risk",
+                30,
+                format!("Executable/script attachment detected: {name}"),
+                "Executable and script attachments are almost always quarantined or rejected by mail servers.".into(),
+            );
+            break;
+        }
+    }
+
+    let score = 100u8.saturating_sub(penalty);
+    let grade = if score >= 80 {
+        "good"
+    } else if score >= 55 {
+        "fair"
+    } else {
+        "risk"
+    };
+    DeliverabilityReport {
+        score,
+        grade,
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,5 +1182,49 @@ mod tests {
         assert!(is_stale_sending(None, 1000));
         assert!(!is_stale_sending(Some(900), 1000));
         assert!(is_stale_sending(Some(100), 1000));
+    }
+
+    #[test]
+    fn analyze_deliverability_flags_spam_triggers_shorteners_mismatch_and_risky_attachments() {
+        let clean = analyze_deliverability(&DeliverabilityCheckInput {
+            has_display_name: true,
+            from_email: "hello@acme.example",
+            reply_to: Some("support@acme.example"),
+            subject: "Q4 proposal summary",
+            body_plain: "Hi Sara, please find attached the updated Q4 proposal for your review.",
+            body_html: Some("<p>Hi Sara, please find attached the updated Q4 proposal.</p>"),
+            attachment_names: &["Q4-Proposal.pdf".to_owned()],
+        });
+        assert_eq!(clean.score, 100);
+        assert_eq!(clean.grade, "good");
+        assert!(clean.issues.is_empty());
+
+        let risky = analyze_deliverability(&DeliverabilityCheckInput {
+            has_display_name: false,
+            from_email: "hello@acme.example",
+            reply_to: Some("other@gmail.com"),
+            subject: "ACT NOW CLAIM FREE PRIZE!!",
+            body_plain: "Click bit.ly/deal now!",
+            body_html: Some(
+                "<a href=\"https://evil.test/steal\">https://paypal.com/verify</a><img src=\"cid:1\">",
+            ),
+            attachment_names: &["invoice.exe".to_owned()],
+        });
+        assert_eq!(risky.grade, "risk");
+        assert!(risky.score < 55);
+        let codes: Vec<&str> = risky.issues.iter().map(|i| i.code).collect();
+        for expected in [
+            "missing_display_name",
+            "reply_to_domain_mismatch",
+            "subject_all_caps",
+            "subject_excessive_punct",
+            "spam_trigger_phrases",
+            "url_shortener",
+            "mismatched_link_text",
+            "image_heavy_html",
+            "risky_attachment",
+        ] {
+            assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
+        }
     }
 }
