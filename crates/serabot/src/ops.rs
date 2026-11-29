@@ -1748,6 +1748,8 @@ mod tests {
                 imap_port: 1143,
                 imap_security: crate::mail::Security::None,
                 from: None,
+                from_name: None,
+                reply_to: None,
                 signature: None,
             },
         )

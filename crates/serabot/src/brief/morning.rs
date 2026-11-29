@@ -896,6 +896,8 @@ mod tests {
             imap_port: port,
             imap_security: crate::mail::Security::None,
             from: None,
+            from_name: None,
+            reply_to: None,
             signature: None,
         };
         crate::mail::store_credentials(

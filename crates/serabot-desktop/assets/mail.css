@@ -896,3 +896,113 @@
   margin: 0;
 }
 
+/* ---- 0.74.42 sender identity & deliverability ---- */
+
+.mail-from-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: var(--fs-caption);
+}
+
+.mail-from-bar-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mail-deliverability-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--hairline));
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface-2));
+  font-size: var(--fs-caption);
+}
+
+.mail-deliverability-strip.risk {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--hairline));
+  background: color-mix(in srgb, var(--err) 8%, var(--surface-2));
+}
+
+.mail-health-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
+.mail-health-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mail-health-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
+
+.mail-health-badge,
+.mail-health-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.mail-health-tag {
+  margin-left: 6px;
+}
+
+.mail-health-badge.pass,
+.mail-health-badge.good {
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
+
+.mail-health-badge.warn,
+.mail-health-tag.warn,
+.mail-health-badge.fair {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
+.mail-health-badge.fail,
+.mail-health-badge.risk {
+  background: color-mix(in srgb, var(--err) 18%, transparent);
+  color: var(--err);
+}
+
+.mail-health-badge.unknown {
+  background: var(--hover);
+  color: var(--label-2);
+}
+
+.mail-sender-modal {
+  max-width: 640px;
+}
+
+

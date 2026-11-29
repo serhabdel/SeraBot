@@ -10,6 +10,13 @@ async fn post_json(app: &Router, token: &str, uri: &str, body: Value) -> Respons
         .unwrap()
 }
 
+async fn put_json(app: &Router, token: &str, uri: &str, body: Value) -> Response {
+    app.clone()
+        .oneshot(request_with_token("PUT", uri, token, Some(body)))
+        .await
+        .unwrap()
+}
+
 async fn get(app: &Router, token: &str, uri: &str) -> Response {
     app.clone()
         .oneshot(request_with_token("GET", uri, token, None))
@@ -566,7 +573,7 @@ async fn mail_signature_update_and_scheduled_mail_crud_and_delivery() {
     let sent_payloads = smtp_server.await.unwrap();
     assert_eq!(sent_payloads.len(), 1);
     assert!(sent_payloads[0].contains("Subject: Scheduled updated"));
-    assert!(sent_payloads[0].contains("Content-ID: <signature-logo@serabot>"));
+    assert!(sent_payloads[0].contains("Content-ID: <signature-logo@example.example>"));
     imap_server.await.unwrap();
 }
 
@@ -709,6 +716,8 @@ async fn mail_workspace_threads_snooze_contacts_searches_drafts_and_undo() {
             imap_port,
             imap_security: crate::mail::Security::None,
             from: None,
+            from_name: None,
+            reply_to: None,
             signature: None,
         },
     )
@@ -1003,6 +1012,8 @@ async fn scheduled_and_undo_mail_keep_owned_attachments_and_refuse_foreign_ones(
             imap_port: 1,
             imap_security: crate::mail::Security::None,
             from: None,
+            from_name: None,
+            reply_to: None,
             signature: None,
         },
     )
@@ -1460,4 +1471,107 @@ async fn mail_test_endpoint_checks_saved_default_and_named_accounts() {
 
     smtp_server.await.unwrap();
     imap_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn mail_identity_and_deliverability_endpoints() {
+    let root = temp_base();
+    let (app, _, store) = app_with_root(true, Policy::from_text("forbidden-brand-token"), root);
+    let secrets =
+        crate::user_secrets::UserSecrets::with_master_key(store.clone(), [9u8; 32]).unwrap();
+    let alice = store
+        .create_user("id-a", "ia@example.example", "ID Alice")
+        .unwrap();
+    let bob = store
+        .create_user("id-b", "ib@example.example", "ID Bob")
+        .unwrap();
+    let alice_token = mint_for(&store, &alice.id, "id-a-tok");
+    let bob_token = mint_for(&store, &bob.id, "id-b-tok");
+
+    crate::mail::store_credentials(
+        &secrets,
+        &alice.id,
+        Some("work"),
+        &crate::mail::MailCredentials {
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: 2525,
+            smtp_security: crate::mail::Security::None,
+            username: "work@example.example".into(),
+            password: "pw".into(),
+            imap_host: "127.0.0.1".into(),
+            imap_port: 1143,
+            imap_security: crate::mail::Security::None,
+            from: None,
+            from_name: None,
+            reply_to: None,
+            signature: None,
+        },
+    )
+    .unwrap();
+
+    // Update display name, from, and reply-to without password re-entry.
+    let res = put_json(
+        &app,
+        &alice_token,
+        "/v1/mail/identity",
+        json!({
+            "account": "work",
+            "from_name": "Alice — Acme",
+            "from": "alice@example.example",
+            "reply_to": "replies@example.example"
+        }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = read_json(res).await;
+    assert_eq!(body["from_name"], "Alice — Acme");
+    assert_eq!(body["from"], "alice@example.example");
+    assert_eq!(body["reply_to"], "replies@example.example");
+
+    let st_res = get(&app, &alice_token, "/v1/mail").await;
+    assert_eq!(st_res.status(), StatusCode::OK);
+    let st_body = read_json(st_res).await;
+    let work = st_body["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["account"] == "work")
+        .unwrap();
+    assert_eq!(work["from_name"], "Alice — Acme");
+    assert_eq!(work["reply_to"], "replies@example.example");
+
+    // Policy blocklist applies to from_name.
+    let blocked = put_json(
+        &app,
+        &alice_token,
+        "/v1/mail/identity",
+        json!({ "account": "work", "from_name": "Contains forbidden-brand-token" }),
+    )
+    .await;
+    assert_ne!(blocked.status(), StatusCode::OK);
+
+    // Pre-send content deliverability check works.
+    let chk = post_json(
+        &app,
+        &alice_token,
+        "/v1/mail/deliverability/check",
+        json!({
+            "account": "work",
+            "subject": "Quarterly review",
+            "body": "Hello team, please review the slides."
+        }),
+    )
+    .await;
+    assert_eq!(chk.status(), StatusCode::OK);
+    assert_eq!(read_json(chk).await["grade"], "good");
+
+    // UID isolation: Bob cannot read or mutate Alice's identity.
+    let bob_res = put_json(
+        &app,
+        &bob_token,
+        "/v1/mail/identity",
+        json!({ "account": "work", "from_name": "Hijack" }),
+    )
+    .await;
+    assert_ne!(bob_res.status(), StatusCode::OK);
 }

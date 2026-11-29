@@ -15,6 +15,12 @@ pub(super) fn routes() -> Router<Arc<ApiState>> {
         .route("/v1/mail/connect", post(connect))
         .route("/v1/mail/test", post(test_mailbox))
         .route("/v1/mail/signature", put(update_signature))
+        .route("/v1/mail/identity", put(update_identity))
+        .route("/v1/mail/deliverability", get(deliverability))
+        .route(
+            "/v1/mail/deliverability/check",
+            post(check_draft_deliverability),
+        )
         .route("/v1/mail/folders", get(folders))
         .route("/v1/mail/messages", get(messages))
         .route("/v1/mail/search", get(search))
@@ -62,6 +68,10 @@ struct ConnectRequest {
     imap_security: Security,
     #[serde(default)]
     from: Option<String>,
+    #[serde(default)]
+    from_name: Option<String>,
+    #[serde(default)]
+    reply_to: Option<String>,
     /// Signature appended to every sent message (0.74.5).
     #[serde(default)]
     signature: Option<String>,
@@ -151,6 +161,37 @@ async fn connect(
             None => existing_creds.as_ref().and_then(|c| c.signature.clone()),
         }
     };
+    let clean_or_preserve = |incoming: Option<&str>, existing: Option<&String>| -> Option<String> {
+        match incoming {
+            Some(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_owned())
+                }
+            }
+            None => existing.cloned(),
+        }
+    };
+    let clean_from = clean_or_preserve(
+        body.from.as_deref(),
+        existing_creds.as_ref().and_then(|c| c.from.as_ref()),
+    );
+    let clean_from_name = clean_or_preserve(
+        body.from_name.as_deref(),
+        existing_creds.as_ref().and_then(|c| c.from_name.as_ref()),
+    );
+    let clean_reply_to = clean_or_preserve(
+        body.reply_to.as_deref(),
+        existing_creds.as_ref().and_then(|c| c.reply_to.as_ref()),
+    );
+    for text in [&clean_from, &clean_from_name, &clean_reply_to]
+        .into_iter()
+        .flatten()
+    {
+        state.runtime.scan_owner_output(&user.id, text)?;
+    }
     let creds = MailCredentials {
         smtp_host: body.smtp_host,
         smtp_port: body.smtp_port,
@@ -160,10 +201,13 @@ async fn connect(
         imap_host: body.imap_host,
         imap_port: body.imap_port,
         imap_security: body.imap_security,
-        from: body.from,
+        from: clean_from,
+        from_name: clean_from_name,
+        reply_to: clean_reply_to,
         signature: creds_signature,
     };
     mail::validate_credentials(&creds)?;
+    mail::validate_from_for_save(creds.from.as_deref())?;
     mail::store_credentials(&state.users, &user.id, account_label, &creds)?;
     if let Some(cfg) = &sig_cfg {
         mail::store_signature_config(&state.users, &user.id, account_label, cfg)?;
@@ -241,6 +285,9 @@ async fn status(
         "smtp_host": connected.as_ref().map(|c| c.smtp_host.clone()),
         "imap_host": connected.as_ref().map(|c| c.imap_host.clone()),
         "username": connected.as_ref().map(|c| c.username.clone()),
+        "from": connected.as_ref().and_then(|c| c.from.clone()),
+        "from_name": connected.as_ref().and_then(|c| c.from_name.clone()),
+        "reply_to": connected.as_ref().and_then(|c| c.reply_to.clone()),
         "signature": sig_cfg.as_ref().map(|s| s.signature.clone()),
         "signature_html": sig_cfg.as_ref().and_then(|s| s.signature_html.clone()),
         "signature_logo_hash": sig_cfg.as_ref().and_then(|s| s.signature_logo_hash.clone()),
@@ -654,6 +701,109 @@ async fn update_signature(
         "signature_html": cfg.signature_html,
         "signature_logo_hash": cfg.signature_logo_hash,
     })))
+}
+
+#[derive(Deserialize)]
+struct IdentityUpdateRequest {
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    from_name: Option<String>,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    reply_to: Option<String>,
+}
+
+/// `PUT /v1/mail/identity`: update sender display name, `From`, and `Reply-To`
+/// on a saved mailbox without requiring password re-entry (0.74.42).
+async fn update_identity(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Json(req): Json<IdentityUpdateRequest>,
+) -> Result<Json<Value>> {
+    let account = normalize_account(req.account.as_deref())?;
+    for text in [&req.from_name, &req.from, &req.reply_to]
+        .into_iter()
+        .flatten()
+    {
+        if !text.trim().is_empty() {
+            state.runtime.scan_owner_output(&user.id, text)?;
+        }
+    }
+    let cfg = mail::MailIdentityConfig {
+        from_name: req.from_name,
+        from: req.from,
+        reply_to: req.reply_to,
+    };
+    let updated = mail::store_identity_config(&state.users, &user.id, account, &cfg)?;
+    let _ = state.store.record_audit(
+        &user.id,
+        "mail.identity_updated",
+        Some("mail"),
+        None,
+        None,
+        None,
+        None,
+        Some(&json!({
+            "account": account,
+            "has_from_name": updated.from_name.is_some(),
+            "has_reply_to": updated.reply_to.is_some(),
+        })),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "account": account,
+        "from_name": updated.from_name,
+        "from": updated.from,
+        "reply_to": updated.reply_to,
+        "formatted_from": mail::formatted_from_header(&updated),
+    })))
+}
+
+/// `GET /v1/mail/deliverability?account=`: read-only DNS & configuration
+/// deliverability diagnostic (SPF, DKIM, DMARC, MX, alignment, TLS, sender name).
+async fn deliverability(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Query(query): Query<DisconnectQuery>,
+) -> Result<Json<mail::AccountDeliverabilityReport>> {
+    let account = normalize_account(query.account.as_deref())?;
+    let creds = require_mail_creds(&state, &user.id, account)?;
+    let report = mail::check_account_deliverability(account.unwrap_or(""), &creds).await;
+    Ok(Json(report))
+}
+
+#[derive(Deserialize)]
+struct DraftDeliverabilityRequest {
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    body_html: Option<String>,
+    #[serde(default)]
+    attachment_names: Vec<String>,
+}
+
+/// `POST /v1/mail/deliverability/check`: run the pre-send content spam-risk analyzer.
+async fn check_draft_deliverability(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Json(req): Json<DraftDeliverabilityRequest>,
+) -> Result<Json<crate::mail_ux::DeliverabilityReport>> {
+    let account = normalize_account(req.account.as_deref())?;
+    let creds = require_mail_creds(&state, &user.id, account)?;
+    let report = mail::analyze_for_creds(
+        &creds,
+        &req.subject,
+        &req.body,
+        req.body_html.as_deref(),
+        &req.attachment_names,
+    );
+    Ok(Json(report))
 }
 
 #[derive(Deserialize)]
