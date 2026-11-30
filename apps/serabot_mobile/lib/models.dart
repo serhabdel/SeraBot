@@ -131,6 +131,7 @@ class ChatMessage {
     required this.role,
     required this.content,
     required this.createdAt,
+    this.turnId,
     this.name,
     this.bot,
     this.attachments = const [],
@@ -143,6 +144,7 @@ class ChatMessage {
       role: parseRole(json['role'] as String),
       content: json['content'] as String,
       createdAt: json['created_at'] as String,
+      turnId: json['turn_id'] as String?,
       name: json['name'] as String?,
       bot: json['bot'] as String?,
       attachments: att is List
@@ -158,6 +160,9 @@ class ChatMessage {
   final MessageRole role;
   final String content;
   final String createdAt;
+
+  /// Opaque turn id: folds a finished turn's trace/memory into the reply it produced.
+  final String? turnId;
 
   /// Bot id on a room or handoff reply; null on ordinary assistant text.
   final String? name;

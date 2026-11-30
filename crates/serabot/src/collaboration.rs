@@ -224,7 +224,8 @@ pub const SHARED_TOOLS: &[&str] = &[
     "browser_select_text",
     "browser_copy",
     "browser_dialog",
-    "browser_autofill",
+    "browser_fill_credentials",
+    "browser_account_status",
     "watch_now",
     "firecrawl_crawl",
     "timesheet_analyze",
@@ -451,5 +452,17 @@ mod tests {
         let mut off = std::collections::HashSet::new();
         scope_whatsapp_tools(&mut off, true, false, |_| false);
         assert!(off.is_empty());
+    }
+
+    #[test]
+    fn shared_tools_are_all_known_tools() {
+        let known: std::collections::HashSet<&'static str> =
+            crate::tools::known_tool_names().into_iter().collect();
+        for tool in SHARED_TOOLS {
+            assert!(
+                known.contains(tool),
+                "SHARED_TOOLS entry '{tool}' is missing from tools::known_tool_names()"
+            );
+        }
     }
 }

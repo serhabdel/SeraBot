@@ -761,6 +761,15 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                         }
                     }
                     }
+                    if sel == SettingsSection::Safety {
+                        super::approvals::ApprovalsView { session }
+                    }
+                    if sel == SettingsSection::Members && can_admin {
+                        crate::ui_members::MembersView { session }
+                    }
+                    if sel == SettingsSection::Audit && can_admin {
+                        crate::ui_members::AuditView { session }
+                    }
                     if sel == SettingsSection::About {
                     div { class: "card",
                         div { class: "settings-card-head",

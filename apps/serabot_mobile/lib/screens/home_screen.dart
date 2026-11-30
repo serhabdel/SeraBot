@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../device.dart';
+import '../quick_jump.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -149,16 +150,33 @@ class _HomeScreenState extends State<HomeScreen>
     super.dispose();
   }
 
+  void _openQuickJump() {
+    showQuickJumpSheet(
+      context,
+      app: _app,
+      device: _device,
+      theme: widget.theme,
+      onSelectTab: _selectTab,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return ListenableBuilder(
-      listenable: _app,
-      builder: (context, _) {
-        final unread = _app.unread;
-        final pending = _app.pendingApprovals;
-        final reconnecting = _app.seenLive && !_app.live && _app.foreground;
-        return Scaffold(
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+            _openQuickJump,
+        const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+            _openQuickJump,
+      },
+      child: ListenableBuilder(
+        listenable: _app,
+        builder: (context, _) {
+          final unread = _app.unread;
+          final pending = _app.pendingApprovals;
+          final reconnecting = _app.seenLive && !_app.live && _app.foreground;
+          return Scaffold(
           body: ListenableBuilder(
             listenable: widget.session,
             builder: (context, _) {
@@ -206,14 +224,29 @@ class _HomeScreenState extends State<HomeScreen>
                                 device: _device,
                                 onSelectTab: _selectTab,
                               ),
-                              TasksScreen(app: _app),
-                              WorkflowsScreen(app: _app),
-                              LibraryScreen(app: _app, device: _device),
-                              BotsScreen(app: _app, device: _device),
+                              TasksScreen(
+                                app: _app,
+                                onQuickJump: _openQuickJump,
+                              ),
+                              WorkflowsScreen(
+                                app: _app,
+                                onQuickJump: _openQuickJump,
+                              ),
+                              LibraryScreen(
+                                app: _app,
+                                device: _device,
+                                onQuickJump: _openQuickJump,
+                              ),
+                              BotsScreen(
+                                app: _app,
+                                device: _device,
+                                onQuickJump: _openQuickJump,
+                              ),
                               SettingsScreen(
                                 session: widget.session,
                                 app: _app,
                                 theme: widget.theme,
+                                onQuickJump: _openQuickJump,
                               ),
                             ],
                           ),
@@ -324,6 +357,7 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         );
       },
+      ),
     );
   }
 }

@@ -25,6 +25,7 @@ class SettingsScreen extends StatefulWidget {
     required this.theme,
     this.versionLoader,
     this.onCheckUpdates,
+    this.onQuickJump,
   });
 
   final OwnerSession session;
@@ -36,6 +37,7 @@ class SettingsScreen extends StatefulWidget {
 
   /// Test hook; defaults to the GitHub release check.
   final void Function(BuildContext)? onCheckUpdates;
+  final VoidCallback? onQuickJump;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -154,7 +156,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final user = widget.session.user;
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(
+        title: const Text('Settings'),
+        actions: [
+          if (widget.onQuickJump != null)
+            IconButton(
+              tooltip: 'Quick Jump',
+              onPressed: widget.onQuickJump,
+              icon: const Icon(Icons.bolt_rounded),
+            ),
+        ],
+      ),
       body: ListView(
         children: [
           ListTile(

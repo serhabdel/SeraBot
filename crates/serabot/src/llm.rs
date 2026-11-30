@@ -130,6 +130,22 @@ fn current_conversation() -> String {
     CONVERSATION.try_with(Clone::clone).unwrap_or_default()
 }
 
+tokio::task_local! {
+    static STREAM_DELTA: tokio::sync::mpsc::UnboundedSender<String>;
+}
+
+/// Run `future` while forwarding incremental SSE text deltas to `sender`.
+pub async fn with_stream_deltas<F: std::future::Future>(
+    sender: tokio::sync::mpsc::UnboundedSender<String>,
+    future: F,
+) -> F::Output {
+    STREAM_DELTA.scope(sender, future).await
+}
+
+pub(crate) fn current_stream_delta() -> Option<tokio::sync::mpsc::UnboundedSender<String>> {
+    STREAM_DELTA.try_with(Clone::clone).ok()
+}
+
 /// Where a member account's discovered Cloud Code project is remembered.
 pub trait ProjectMemo: Send + Sync {
     /// Record what discovery found (and that it ran).

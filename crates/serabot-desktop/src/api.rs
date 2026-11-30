@@ -13,10 +13,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod browser;
 mod composio;
+mod extra;
 mod panel;
 mod profiles;
 pub use browser::*;
 pub use composio::*;
+pub use extra::*;
 pub use panel::*;
 pub use profiles::*;
 
@@ -313,24 +315,42 @@ pub const SPECIALIST_TOOLS: &[&str] = &[
     "skill_search",
     "skill_load",
     "rag_search",
+    "project_list",
+    "project_create",
+    "project_file",
+    "project_check",
+    "mail_send",
+    "mail_list",
+    "mail_read",
+    "mail_folders",
+    "mail_search",
+    "mail_flag",
+    "mail_move",
+    "mail_delete",
+    "mail_reply",
+    "mail_draft",
+    "mail_triage",
+    "social_extract",
+    "whatsapp_link_send",
+    "whatsapp_link_reply_file",
+    "whatsapp_link_chats",
+    "telegram_reply_file",
     "xlsx_analyze",
     "timesheet_analyze",
     "document_index",
+    "plan_update",
+    "ask_user",
     "fetch_url",
     "watch_now",
     "audio_transcribe",
     "audio_understand",
+    "openrouter_generate_image",
     "firecrawl_scrape",
     "firecrawl_map",
     "firecrawl_search",
     "firecrawl_crawl",
     "firecrawl_extract",
-    "elevenlabs_key_list_voices",
-    "elevenlabs_key_text_to_speech",
-    "elevenlabs_key_sound_effect",
-    "elevenlabs_key_transcribe",
-    "elevenlabs_key_generate_image",
-    "elevenlabs_key_generate_video",
+    "tavily_search",
     "elevenlabs_mcp_search_tools",
     "elevenlabs_mcp_describe_tool",
     "elevenlabs_mcp_call",
@@ -341,6 +361,7 @@ pub const SPECIALIST_TOOLS: &[&str] = &[
     "docx_inspect",
     "docx_read",
     "docx_edit",
+    "research_report_build",
     "xlsx_build",
     "xlsx_import",
     "xlsx_inspect",
@@ -362,6 +383,12 @@ pub const SPECIALIST_TOOLS: &[&str] = &[
     "image_inspect",
     "image_resize",
     "image_convert",
+    "image_crop",
+    "image_rotate",
+    "image_adjust",
+    "image_compress",
+    "images_to_pdf",
+    "pdf_to_images",
     "telegram_send_document",
     "onedrive_upload",
     "onedrive_list",
@@ -373,26 +400,57 @@ pub const SPECIALIST_TOOLS: &[&str] = &[
     "browser_snapshot",
     "browser_click",
     "browser_type",
+    "browser_fill_credentials",
+    "browser_account_status",
     "browser_press",
     "browser_screenshot",
     "browser_close",
     "browser_tabs",
     "browser_new_tab",
+    "browser_find",
+    "browser_wait",
+    "browser_select",
+    "browser_check",
+    "browser_scroll",
+    "browser_hover",
+    "browser_upload",
+    "browser_download",
+    "browser_pdf",
+    "browser_dismiss_banners",
+    "browser_forget_logins",
     "browser_mouse",
     "browser_drag",
     "browser_select_text",
     "browser_copy",
     "browser_dialog",
     "vault_list",
+    "vault_request_secret",
     "google_drive_list",
     "google_sheets_read",
     "google_calendar_list_events",
+    "calendar_events",
+    "tasks_list",
+    "tasks_create",
+    "job_search",
+    "job_dossier_checklist",
+    "job_profile_get",
+    "job_profile_set",
+    "job_watch_now",
+    "job_sources_list",
+    "job_sources_set",
+    "job_application_add",
+    "job_application_update",
+    "job_applications_list",
     "gmail_list_messages",
     "outlook_list_messages",
     "outlook_calendar_list_events",
     "notion_query_database",
+    "composio_search_tools",
+    "composio_connect",
+    "composio_execute",
     "agentmail_inboxes_list",
     "agentmail_send",
+    "suggest_marketplace_app",
     "github_search_repos",
     "github_list_issues",
     "github_get_issue",
@@ -416,6 +474,10 @@ pub const SPECIALIST_TOOLS: &[&str] = &[
     "memory_search",
     "memory_update",
     "memory_delete",
+    "ask_teammate",
+    "team_ask",
+    "team_reply",
+    "conversation_library",
     "local_list",
     "local_search",
     "local_stat",
@@ -423,6 +485,9 @@ pub const SPECIALIST_TOOLS: &[&str] = &[
     "local_write",
     "local_import",
     "local_export",
+    "local_read_many",
+    "local_extract",
+    "local_brief",
 ];
 
 pub const DEFAULT_SPECIALIST_TOOLS: &[&str] = &["skill_list", "skill_search", "skill_load"];
@@ -434,10 +499,10 @@ pub const MAX_SKILL_DESCRIPTION_CHARS: usize = 500;
 pub const MAX_SKILL_BODY_BYTES: usize = 96_000;
 const MAX_SKILL_LIST: usize = 256;
 const MAX_BOT_LIST: usize = 64;
-/// Matches the server's 128-tool bot cap (every ability on is ~96 tools).
-const MAX_BOT_SUMMARY_ITEMS: usize = 128;
+/// Matches the server's 256-tool bot cap.
+const MAX_BOT_SUMMARY_ITEMS: usize = 256;
 /// Cap for every string array on a bot detail or bot config update.
-pub const MAX_BOT_CONFIG_ITEMS: usize = 128;
+pub const MAX_BOT_CONFIG_ITEMS: usize = 256;
 /// Bounds for the optional instructions blob of a bot detail.
 const MAX_BOT_INSTRUCTIONS_CHARS: usize = 96_000;
 const MAX_BOT_INSTRUCTIONS_BYTES: usize = 512_000;
@@ -1210,6 +1275,10 @@ pub struct ConversationSummary {
     /// Version stamp of the group image, when it has one.
     #[serde(default)]
     pub avatar_version: Option<String>,
+    #[serde(default)]
+    pub branched_from: Option<String>,
+    #[serde(default)]
+    pub branch_count: i64,
 }
 
 /// List preview of the newest message (`role`: user or assistant, `text`:
@@ -9309,6 +9378,8 @@ mod tests {
             accepts_turns,
             last_message: None,
             avatar_version: None,
+            branched_from: None,
+            branch_count: 0,
         }
     }
 
@@ -9600,8 +9671,11 @@ mod tests {
         assert!(parse(approval_outside).is_err());
 
         let mut too_many = base.clone();
-        too_many["tools"] =
-            serde_json::json!((0..129).map(|i| format!("tool{i}")).collect::<Vec<_>>());
+        too_many["tools"] = serde_json::json!(
+            (0..=MAX_BOT_CONFIG_ITEMS)
+                .map(|i| format!("tool{i}"))
+                .collect::<Vec<_>>()
+        );
         assert!(parse(too_many).is_err());
 
         let mut negative = base.clone();
@@ -9652,7 +9726,11 @@ mod tests {
         assert!(validate_bot_config_update(&duplicate).is_err());
 
         let too_many = BotConfigUpdate {
-            skills: Some((0..129).map(|i| format!("skill-{i}")).collect()),
+            skills: Some(
+                (0..=MAX_BOT_CONFIG_ITEMS)
+                    .map(|i| format!("skill-{i}"))
+                    .collect(),
+            ),
             ..BotConfigUpdate::default()
         };
         assert!(validate_bot_config_update(&too_many).is_err());

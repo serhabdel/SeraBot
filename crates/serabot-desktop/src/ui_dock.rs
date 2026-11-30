@@ -13,7 +13,7 @@ use crate::ui_files::{CONFIRM_RESET_JS, copy_script};
 use crate::ui_live_view::{LiveView, use_live_view_bridge};
 use dioxus::prelude::*;
 use serabot_desktop::session::{Section, Session};
-use serabot_desktop::{BrowserController, BrowserHistory, BrowserInput};
+use serabot_desktop::{BrowserController, BrowserHistory};
 
 /// The browser dock.
 #[component]
@@ -105,24 +105,6 @@ pub fn BrowserDock(session: Signal<Session>) -> Element {
                     strong { class: "dock-title", "Browser" }
                     span { class: "{pill_class}", role: "status", "{pill_label}" }
                     div { class: "dock-head-actions",
-                        if in_control && !url.is_empty() {
-                            button {
-                                class: "btn icon ghost sm",
-                                r#type: "button",
-                                title: "Reload page",
-                                "aria-label": "Reload page",
-                                onclick: {
-                                    let reload_url = url.clone();
-                                    move |_| {
-                                        session
-                                            .write()
-                                            .panel
-                                            .send_input(BrowserInput::Navigate { url: reload_url.clone() });
-                                    }
-                                },
-                                Icon { name: "refresh", size: 14 }
-                            }
-                        }
                         if !url.is_empty() {
                             button {
                                 class: "btn icon ghost sm",

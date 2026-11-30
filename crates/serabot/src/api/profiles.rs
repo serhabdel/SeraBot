@@ -660,6 +660,7 @@ pub(super) async fn onboarding_confirm(
         description: None,
         model: None,
         thinking: None,
+        temperature: None,
         browser_profile: None,
     };
     let _saved = update_bot(

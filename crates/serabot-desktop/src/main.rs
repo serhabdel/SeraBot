@@ -19,6 +19,8 @@ mod ui_dock;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_files;
 #[cfg(any(windows, feature = "ui-check"))]
+mod ui_home;
+#[cfg(any(windows, feature = "ui-check"))]
 mod ui_integrations;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_job_search;
@@ -44,6 +46,8 @@ mod ui_mail_reader;
 mod ui_marketplace;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_mcp_accounts;
+#[cfg(any(windows, feature = "ui-check"))]
+mod ui_members;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_memory_review;
 #[cfg(any(windows, feature = "ui-check"))]

@@ -139,7 +139,9 @@ class _BotLibraryScreenState extends State<BotLibraryScreen> {
       _showDetails(item);
       return;
     }
-    if (item.isPdf) {
+    if (item.isArtifactHash &&
+        const {'pdf', 'docx', 'md', 'markdown', 'csv', 'txt'}
+            .contains(item.extension.toLowerCase())) {
       _openPdf(item);
       return;
     }
@@ -239,13 +241,48 @@ class _BotLibraryScreenState extends State<BotLibraryScreen> {
                 _DetailRow(label: 'Date', value: item.day),
                 _DetailRow(label: 'From', value: item.origin),
                 const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    await _shareItem(item);
-                  },
-                  icon: const Icon(Icons.share_outlined),
-                  label: const Text('Download / share'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        await _shareItem(item);
+                      },
+                      icon: const Icon(Icons.share_outlined),
+                      label: const Text('Download / share'),
+                    ),
+                    if (item.isArtifactHash)
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          Navigator.of(ctx).pop();
+                          final messenger = ScaffoldMessenger.of(context);
+                          try {
+                            final pdf = await widget.app.client
+                                .artifactPreviewPdf(item.id);
+                            if (!mounted) return;
+                            if (pdf == null || pdf.isEmpty) {
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('No PDF preview available.'),
+                                ),
+                              );
+                            } else {
+                              await _device.shareFile('${item.label}.pdf', pdf);
+                            }
+                          } on ApiException catch (e) {
+                            if (mounted) {
+                              messenger.showSnackBar(
+                                SnackBar(content: Text(e.messageForUser())),
+                              );
+                            }
+                          }
+                        },
+                        icon: const Icon(Icons.picture_as_pdf_outlined),
+                        label: const Text('PDF preview'),
+                      ),
+                  ],
                 ),
               ],
             ),

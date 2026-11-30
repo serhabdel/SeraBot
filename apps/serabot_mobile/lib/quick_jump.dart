@@ -1,16 +1,21 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
 import 'chat_models.dart';
 import 'device.dart';
 import 'screens/alerts_screen.dart';
+import 'screens/approvals_screen.dart';
 import 'screens/bots_screen.dart';
+import 'screens/browser_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/chats_screen.dart';
 import 'screens/costs_screen.dart';
 import 'screens/jobs_screen.dart';
 import 'screens/mail_screen.dart';
 import 'screens/usage_insights_screen.dart';
+import 'theme.dart';
 
 bool _isWordChar(int codeUnit) {
   return (codeUnit >= 0x30 && codeUnit <= 0x39) ||
@@ -177,9 +182,11 @@ Future<void> showQuickJumpSheet(
   BuildContext context, {
   required AppState app,
   required DeviceActions device,
+  ThemeController? theme,
   ValueChanged<int>? onSelectTab,
   ValueChanged<BotSummary>? onOpenBot,
   ValueChanged<ConversationSummary>? onOpenConversation,
+  VoidCallback? onNewChat,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -189,30 +196,37 @@ Future<void> showQuickJumpSheet(
     builder: (_) => QuickJumpSheet(
       app: app,
       device: device,
+      theme: theme,
       onSelectTab: onSelectTab,
       onOpenBot: onOpenBot,
       onOpenConversation: onOpenConversation,
+      onNewChat: onNewChat,
     ),
   );
 }
 
 /// Spotlight-style Quick Jump modal bottom sheet indexing main tabs,
-/// sub-screens, active bots, and recent conversations.
+/// sub-screens, quick actions, active bots, recent conversations, and live
+/// message search hits.
 class QuickJumpSheet extends StatefulWidget {
   const QuickJumpSheet({
     super.key,
     required this.app,
     required this.device,
+    this.theme,
     this.onSelectTab,
     this.onOpenBot,
     this.onOpenConversation,
+    this.onNewChat,
   });
 
   final AppState app;
   final DeviceActions device;
+  final ThemeController? theme;
   final ValueChanged<int>? onSelectTab;
   final ValueChanged<BotSummary>? onOpenBot;
   final ValueChanged<ConversationSummary>? onOpenConversation;
+  final VoidCallback? onNewChat;
 
   @override
   State<QuickJumpSheet> createState() => _QuickJumpSheetState();
@@ -220,11 +234,36 @@ class QuickJumpSheet extends StatefulWidget {
 
 class _QuickJumpSheetState extends State<QuickJumpSheet> {
   final _query = TextEditingController();
+  Timer? _searchTimer;
+  List<ConversationSearchHit> _searchHits = const [];
 
   @override
   void dispose() {
+    _searchTimer?.cancel();
     _query.dispose();
     super.dispose();
+  }
+
+  void _onQueryChanged(String q) {
+    setState(() {});
+    _searchTimer?.cancel();
+    final trimmed = q.trim();
+    if (trimmed.length < 2) {
+      if (_searchHits.isNotEmpty) {
+        setState(() => _searchHits = const []);
+      }
+      return;
+    }
+    _searchTimer = Timer(const Duration(milliseconds: 300), () async {
+      try {
+        final hits = await widget.app.client.searchConversations(trimmed);
+        if (mounted && _query.text.trim() == trimmed) {
+          setState(() => _searchHits = hits);
+        }
+      } catch (_) {
+        // Optional live search.
+      }
+    });
   }
 
   void _pushScreen(Widget screen) {
@@ -260,6 +299,73 @@ class _QuickJumpSheetState extends State<QuickJumpSheet> {
     }
 
     entries.addAll([
+      _JumpEntry(
+        id: 'action-new-chat',
+        title: 'New chat',
+        subtitle: 'Quick Action',
+        searchText: 'new chat start conversation action',
+        icon: Icons.add_comment_outlined,
+        onSelect: () {
+          Navigator.of(context).pop();
+          if (widget.onNewChat != null) {
+            widget.onNewChat!();
+          } else {
+            widget.onSelectTab?.call(0);
+          }
+        },
+      ),
+      _JumpEntry(
+        id: 'action-compose-mail',
+        title: 'Compose mail',
+        subtitle: 'Quick Action · Open Mail',
+        searchText: 'compose mail send email action',
+        icon: Icons.edit_outlined,
+        onSelect: () => _pushScreen(MailScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'action-approvals',
+        title: 'Approvals',
+        subtitle: 'Quick Action · Review pending approvals',
+        searchText: 'approvals pending review action',
+        icon: Icons.gavel_rounded,
+        onSelect: () => _pushScreen(ApprovalsScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'action-browser',
+        title: 'Browser Live View',
+        subtitle: 'Quick Action · Watch or take over browser',
+        searchText: 'browser live view takeover action',
+        icon: Icons.web_outlined,
+        onSelect: () => _pushScreen(BrowserScreen(app: widget.app)),
+      ),
+      if (widget.theme != null)
+        _JumpEntry(
+          id: 'action-theme',
+          title: 'Toggle theme',
+          subtitle: 'Quick Action · Switch light / dark / system',
+          searchText: 'toggle theme dark light appearance action',
+          icon: Icons.brightness_6_outlined,
+          onSelect: () {
+            final next = switch (widget.theme!.mode) {
+              ThemeMode.system => ThemeMode.light,
+              ThemeMode.light => ThemeMode.dark,
+              ThemeMode.dark => ThemeMode.system,
+            };
+            widget.theme!.set(next);
+            Navigator.of(context).pop();
+          },
+        ),
+      _JumpEntry(
+        id: 'action-reconnect',
+        title: 'Reconnect SSE',
+        subtitle: 'Quick Action · Refresh live event stream',
+        searchText: 'reconnect sse stream live refresh action',
+        icon: Icons.sync_rounded,
+        onSelect: () {
+          widget.app.reconnectNow();
+          Navigator.of(context).pop();
+        },
+      ),
       _JumpEntry(
         id: 'screen-mail',
         title: 'Mail',
@@ -347,6 +453,36 @@ class _QuickJumpSheetState extends State<QuickJumpSheet> {
       ));
     }
 
+    for (final hit in _searchHits) {
+      final conv = widget.app.conversations
+          .where((c) => c.id == hit.conversationId)
+          .firstOrNull;
+      final title = hit.title.isNotEmpty
+          ? hit.title
+          : (conv != null ? smartConversationTitle(conv) : hit.conversationId);
+      entries.add(_JumpEntry(
+        id: 'search-${hit.conversationId}-${hit.createdAt}',
+        title: title,
+        subtitle: hit.snippet.isNotEmpty ? hit.snippet : 'Message match',
+        searchText: '$title ${hit.snippet} ${_query.text}',
+        icon: Icons.manage_search_rounded,
+        onSelect: () {
+          if (conv != null) {
+            if (widget.onOpenConversation != null) {
+              Navigator.of(context).pop();
+              widget.onOpenConversation!(conv);
+            } else {
+              _pushScreen(ChatScreen(
+                app: widget.app,
+                conversation: conv,
+                device: widget.device,
+              ));
+            }
+          }
+        },
+      ));
+    }
+
     return entries;
   }
 
@@ -426,7 +562,7 @@ class _QuickJumpSheetState extends State<QuickJumpSheet> {
                 ),
                 isDense: true,
               ),
-              onChanged: (_) => setState(() {}),
+              onChanged: _onQueryChanged,
             ),
           ),
           Expanded(

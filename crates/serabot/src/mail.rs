@@ -13,8 +13,10 @@
 //! fixtures; nothing here ran against a real mailbox.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -65,7 +67,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const DATA_IO_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LINE: usize = 16 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Security {
     #[default]
@@ -2529,6 +2531,105 @@ async fn imap_connect(creds: &MailCredentials) -> Result<Wire<MailStream>> {
     Ok(wire)
 }
 
+const IMAP_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
+const IMAP_POOL_MAX_PER_KEY: usize = 2;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ImapPoolKey {
+    host: String,
+    port: u16,
+    security: Security,
+    username: String,
+    password_hash: String,
+}
+
+impl ImapPoolKey {
+    fn from_creds(creds: &MailCredentials) -> Self {
+        Self {
+            host: creds.imap_host.trim().to_ascii_lowercase(),
+            port: creds.imap_port,
+            security: creds.imap_security,
+            username: creds.username.trim().to_owned(),
+            password_hash: crate::util::sha256_hex(creds.password.as_bytes()),
+        }
+    }
+}
+
+struct PooledImap {
+    wire: Wire<MailStream>,
+    last_used: Instant,
+}
+
+type ImapPoolMap = HashMap<ImapPoolKey, Vec<PooledImap>>;
+
+fn imap_pool() -> &'static tokio::sync::Mutex<ImapPoolMap> {
+    static POOL: OnceLock<tokio::sync::Mutex<ImapPoolMap>> = OnceLock::new();
+    POOL.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+async fn imap_checkout(creds: &MailCredentials) -> Result<(Wire<MailStream>, bool)> {
+    let key = ImapPoolKey::from_creds(creds);
+    let now = Instant::now();
+    let reused = {
+        let mut pool = imap_pool().lock().await;
+        if let Some(entries) = pool.get_mut(&key) {
+            entries.retain(|entry| now.duration_since(entry.last_used) < IMAP_POOL_IDLE_TTL);
+            let popped = entries.pop().map(|entry| entry.wire);
+            if entries.is_empty() {
+                pool.remove(&key);
+            }
+            popped
+        } else {
+            None
+        }
+    };
+    if let Some(wire) = reused {
+        return Ok((wire, true));
+    }
+    Ok((imap_connect(creds).await?, false))
+}
+
+async fn imap_checkin(creds: &MailCredentials, wire: Wire<MailStream>) {
+    let key = ImapPoolKey::from_creds(creds);
+    let now = Instant::now();
+    let mut pool = imap_pool().lock().await;
+    let entries = pool.entry(key).or_default();
+    entries.retain(|entry| now.duration_since(entry.last_used) < IMAP_POOL_IDLE_TTL);
+    if entries.len() < IMAP_POOL_MAX_PER_KEY {
+        entries.push(PooledImap {
+            wire,
+            last_used: now,
+        });
+    }
+}
+
+fn is_imap_disconnect(error: &SeraError) -> bool {
+    matches!(error, SeraError::External(_) | SeraError::Io(_))
+}
+
+async fn with_imap<T, F>(creds: &MailCredentials, mut op: F) -> Result<T>
+where
+    F: for<'a> FnMut(
+        &'a mut Wire<MailStream>,
+    ) -> Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>,
+{
+    let (mut wire, reused) = imap_checkout(creds).await?;
+    match op(&mut wire).await {
+        Ok(value) => {
+            imap_checkin(creds, wire).await;
+            Ok(value)
+        }
+        Err(err) if reused && is_imap_disconnect(&err) => {
+            drop(wire);
+            let mut fresh = imap_connect(creds).await?;
+            let value = op(&mut fresh).await?;
+            imap_checkin(creds, fresh).await;
+            Ok(value)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn unfold_headers(head: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in head.replace("\r\n", "\n").split('\n') {
@@ -3968,6 +4069,67 @@ async fn fetch_list_rows<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(out)
 }
 
+/// Fetch several full messages with one `UID FETCH` command, falling back to
+/// per-UID fetches if the server rejects or returns empty for non-empty `uids`.
+async fn fetch_full_batch<S: AsyncRead + AsyncWrite + Unpin>(
+    wire: &mut Wire<S>,
+    uids: &[u32],
+) -> Result<Vec<MailMessage>> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let set = uids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    wire.send_line(&format!("a5 UID FETCH {set} (UID FLAGS BODY.PEEK[])"))
+        .await?;
+    let (_, untagged) = wire.expect_tagged("a5").await?;
+    let mut by_uid: HashMap<u32, MailMessage> = HashMap::new();
+    for block in untagged {
+        let Some(uid) = fetch_response_uid(&block) else {
+            continue;
+        };
+        let (flags, body) = parse_fetch_block(&block);
+        let Some(raw) = body.filter(|b| !b.is_empty()) else {
+            continue;
+        };
+        by_uid.insert(uid, parse_message(uid, flags, &raw));
+    }
+    Ok(uids.iter().filter_map(|u| by_uid.remove(u)).collect())
+}
+
+/// Fetch several message headers with one `UID FETCH` command.
+async fn fetch_headers_batch<S: AsyncRead + AsyncWrite + Unpin>(
+    wire: &mut Wire<S>,
+    uids: &[u32],
+) -> Result<Vec<MailMessage>> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let set = uids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    wire.send_line(&format!("a5 UID FETCH {set} (UID FLAGS BODY.PEEK[HEADER])"))
+        .await?;
+    let (_, untagged) = wire.expect_tagged("a5").await?;
+    let mut by_uid: HashMap<u32, MailMessage> = HashMap::new();
+    for block in untagged {
+        let Some(uid) = fetch_response_uid(&block) else {
+            continue;
+        };
+        let (flags, body) = parse_fetch_block(&block);
+        let Some(raw) = body.filter(|b| !b.is_empty()) else {
+            continue;
+        };
+        by_uid.insert(uid, parse_message(uid, flags, &raw));
+    }
+    Ok(uids.iter().filter_map(|u| by_uid.remove(u)).collect())
+}
+
 /// Fetch the newest `limit` matching messages of a folder after a SEARCH.
 async fn fetch_search_results<S: AsyncRead + AsyncWrite + Unpin>(
     wire: &mut Wire<S>,
@@ -3979,6 +4141,11 @@ async fn fetch_search_results<S: AsyncRead + AsyncWrite + Unpin>(
         .rev()
         .take(limit as usize)
         .collect();
+    if let Ok(rows) = fetch_full_batch(wire, &uids).await
+        && (!rows.is_empty() || uids.is_empty())
+    {
+        return Ok(rows);
+    }
     let mut out = Vec::new();
     for uid in uids {
         if let Ok(msg) = imap_fetch(wire, uid).await {
@@ -3995,15 +4162,19 @@ pub async fn imap_list(
     limit: u32,
 ) -> Result<Vec<MailMessage>> {
     let limit = limit.clamp(1, MAX_LIST);
-    let mut wire = imap_connect(creds).await?;
     let folder = normalize_folder(folder)?;
-    select_folder(&mut wire, &folder).await?;
-    wire.send_line("a3 UID SEARCH ALL").await?;
-    let (_, untagged) = wire.expect_tagged("a3").await?;
-    let mut out = fetch_search_results(&mut wire, untagged, limit).await?;
-    assign_thread_keys(&mut out);
-    let _ = wire.send_line("a9 LOGOUT").await;
-    Ok(out)
+    with_imap(creds, |wire| {
+        let folder = folder.clone();
+        Box::pin(async move {
+            select_folder(wire, &folder).await?;
+            wire.send_line("a3 UID SEARCH ALL").await?;
+            let (_, untagged) = wire.expect_tagged("a3").await?;
+            let mut out = fetch_search_results(wire, untagged, limit).await?;
+            assign_thread_keys(&mut out);
+            Ok(out)
+        })
+    })
+    .await
 }
 
 /// List the newest `limit` messages for list rows: one batched fetch of the start of
@@ -4014,15 +4185,19 @@ pub async fn imap_list_preview(
     limit: u32,
 ) -> Result<Vec<MailMessage>> {
     let limit = limit.clamp(1, MAX_LIST);
-    let mut wire = imap_connect(creds).await?;
     let folder = normalize_folder(folder)?;
-    select_folder(&mut wire, &folder).await?;
-    wire.send_line("a3 UID SEARCH ALL").await?;
-    let (_, untagged) = wire.expect_tagged("a3").await?;
-    let mut out = fetch_list_rows(&mut wire, untagged, limit).await?;
-    assign_thread_keys(&mut out);
-    let _ = wire.send_line("a9 LOGOUT").await;
-    Ok(out)
+    with_imap(creds, |wire| {
+        let folder = folder.clone();
+        Box::pin(async move {
+            select_folder(wire, &folder).await?;
+            wire.send_line("a3 UID SEARCH ALL").await?;
+            let (_, untagged) = wire.expect_tagged("a3").await?;
+            let mut out = fetch_list_rows(wire, untagged, limit).await?;
+            assign_thread_keys(&mut out);
+            Ok(out)
+        })
+    })
+    .await
 }
 
 /// List the newest `limit` message headers (subject, from, date, flags; empty
@@ -4033,41 +4208,55 @@ pub async fn imap_list_headers(
     limit: u32,
 ) -> Result<Vec<MailMessage>> {
     let limit = limit.clamp(1, MAX_LIST);
-    let mut wire = imap_connect(creds).await?;
     let folder = normalize_folder(folder)?;
-    wire.send_line(&format!("a2 EXAMINE {}", imap_quote(&folder)))
-        .await?;
-    wire.expect_tagged("a2").await?;
-    wire.send_line("a3 UID SEARCH ALL").await?;
-    let (_, untagged) = wire.expect_tagged("a3").await?;
-    let uids: Vec<u32> = parse_search_uids(&untagged)
-        .into_iter()
-        .rev()
-        .take(limit as usize)
-        .collect();
-    let mut out = Vec::new();
-    for uid in uids {
-        if let Ok(msg) = imap_fetch_headers(&mut wire, uid).await {
-            out.push(msg);
-        }
-    }
-    assign_thread_keys(&mut out);
-    let _ = wire.send_line("a9 LOGOUT").await;
-    Ok(out)
+    with_imap(creds, |wire| {
+        let folder = folder.clone();
+        Box::pin(async move {
+            wire.send_line(&format!("a2 EXAMINE {}", imap_quote(&folder)))
+                .await?;
+            wire.expect_tagged("a2").await?;
+            wire.send_line("a3 UID SEARCH ALL").await?;
+            let (_, untagged) = wire.expect_tagged("a3").await?;
+            let uids: Vec<u32> = parse_search_uids(&untagged)
+                .into_iter()
+                .rev()
+                .take(limit as usize)
+                .collect();
+            let mut out = match fetch_headers_batch(wire, &uids).await {
+                Ok(rows) if !rows.is_empty() || uids.is_empty() => rows,
+                _ => {
+                    let mut fallback = Vec::new();
+                    for uid in uids {
+                        if let Ok(msg) = imap_fetch_headers(wire, uid).await {
+                            fallback.push(msg);
+                        }
+                    }
+                    fallback
+                }
+            };
+            assign_thread_keys(&mut out);
+            Ok(out)
+        })
+    })
+    .await
 }
 
 /// UIDs of the unread messages of a folder. One `SEARCH UNSEEN` on a read-only
 /// `EXAMINE`; nothing is fetched or flagged, so it is cheap enough to poll.
 pub async fn imap_unread_uids(creds: &MailCredentials, folder: &str) -> Result<Vec<u32>> {
-    let mut wire = imap_connect(creds).await?;
     let folder = normalize_folder(folder)?;
-    wire.send_line(&format!("a2 EXAMINE {}", imap_quote(&folder)))
-        .await?;
-    wire.expect_tagged("a2").await?;
-    wire.send_line("a3 UID SEARCH UNSEEN").await?;
-    let (_, untagged) = wire.expect_tagged("a3").await?;
-    let _ = wire.send_line("a9 LOGOUT").await;
-    Ok(parse_search_uids(&untagged))
+    with_imap(creds, |wire| {
+        let folder = folder.clone();
+        Box::pin(async move {
+            wire.send_line(&format!("a2 EXAMINE {}", imap_quote(&folder)))
+                .await?;
+            wire.expect_tagged("a2").await?;
+            wire.send_line("a3 UID SEARCH UNSEEN").await?;
+            let (_, untagged) = wire.expect_tagged("a3").await?;
+            Ok(parse_search_uids(&untagged))
+        })
+    })
+    .await
 }
 
 /// Search a folder; returns the newest `limit` matches. A bare word searches
@@ -4103,45 +4292,53 @@ async fn search_rows(
 ) -> Result<Vec<MailMessage>> {
     let limit = limit.clamp(1, MAX_LIST);
     let parsed = mail_ux::parse_query(query).map_err(SeraError::Validation)?;
-    let mut wire = imap_connect(creds).await?;
     let folder = normalize_folder(folder)?;
-    select_folder(&mut wire, &folder).await?;
     let criteria = parsed.imap_criteria(&imap_quote);
-    wire.send_line(&format!("a3 UID SEARCH {criteria}")).await?;
-    let (_, untagged) = wire.expect_tagged("a3").await?;
-    // `has:attachment` is checked after the fetch, so look at more candidates.
-    let fetch_limit = if parsed.needs_attachment_filter() {
+    let needs_attachment_filter = parsed.needs_attachment_filter();
+    let fetch_limit = if needs_attachment_filter {
         MAX_LIST
     } else {
         limit
     };
-    let mut out = if preview {
-        fetch_list_rows(&mut wire, untagged, fetch_limit).await?
-    } else {
-        fetch_search_results(&mut wire, untagged, fetch_limit).await?
-    };
-    if parsed.needs_attachment_filter() {
-        out.retain(|m| m.has_attachments);
-        out.truncate(limit as usize);
-    }
-    assign_thread_keys(&mut out);
-    let _ = wire.send_line("a9 LOGOUT").await;
-    Ok(out)
+    with_imap(creds, |wire| {
+        let folder = folder.clone();
+        let criteria = criteria.clone();
+        Box::pin(async move {
+            select_folder(wire, &folder).await?;
+            wire.send_line(&format!("a3 UID SEARCH {criteria}")).await?;
+            let (_, untagged) = wire.expect_tagged("a3").await?;
+            let mut out = if preview {
+                fetch_list_rows(wire, untagged, fetch_limit).await?
+            } else {
+                fetch_search_results(wire, untagged, fetch_limit).await?
+            };
+            if needs_attachment_filter {
+                out.retain(|m| m.has_attachments);
+                out.truncate(limit as usize);
+            }
+            assign_thread_keys(&mut out);
+            Ok(out)
+        })
+    })
+    .await
 }
 
 /// List all folder names (`LIST "" "*"`).
 pub async fn imap_folders(creds: &MailCredentials) -> Result<Vec<String>> {
-    let mut wire = imap_connect(creds).await?;
-    wire.send_line("a2 LIST \"\" \"*\"").await?;
-    let (_, untagged) = wire.expect_tagged("a2").await?;
-    let mut folders = Vec::new();
-    for line in &untagged {
-        if let Some(name) = parse_list_name(line) {
-            folders.push(name);
-        }
-    }
-    let _ = wire.send_line("a9 LOGOUT").await;
-    Ok(folders)
+    with_imap(creds, |wire| {
+        Box::pin(async move {
+            wire.send_line("a2 LIST \"\" \"*\"").await?;
+            let (_, untagged) = wire.expect_tagged("a2").await?;
+            let mut folders = Vec::new();
+            for line in &untagged {
+                if let Some(name) = parse_list_name(line) {
+                    folders.push(name);
+                }
+            }
+            Ok(folders)
+        })
+    })
+    .await
 }
 
 /// Extract the folder name after the hierarchy delimiter from an untagged
@@ -6743,20 +6940,17 @@ mod tests {
                 .write_all(b"* SEARCH 1 2\r\na3 OK SEARCH completed\r\n")
                 .await
                 .unwrap();
+            let fetch_cmd = lines.next_line().await.unwrap().unwrap();
+            assert!(
+                fetch_cmd.starts_with("a5 UID FETCH 2,1 "),
+                "expected batched UID FETCH, got: {fetch_cmd}"
+            );
             for uid in [2u32, 1] {
-                assert!(
-                    lines
-                        .next_line()
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .starts_with("a4 UID FETCH")
-                );
                 let body = format!("Subject: Msg {uid}\r\nFrom: a@b.example\r\n\r\nbody {uid}\r\n");
                 writer
                     .write_all(
                         format!(
-                            "* {uid} FETCH (FLAGS (\\Seen) UID {uid} BODY[] {{{}}}\r\n{}\r\n)\r\na4 OK FETCH completed\r\n",
+                            "* {uid} FETCH (FLAGS (\\Seen) UID {uid} BODY[] {{{}}}\r\n{}\r\n)\r\n",
                             body.len(),
                             body
                         )
@@ -6765,7 +6959,10 @@ mod tests {
                     .await
                     .unwrap();
             }
-            let _ = lines.next_line().await; // a9 LOGOUT
+            writer
+                .write_all(b"a5 OK FETCH completed\r\n")
+                .await
+                .unwrap();
         });
         let mut c = creds(Security::None);
         c.imap_port = port;
@@ -6894,77 +7091,78 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
-            // Five connections: folders, search, store, move, delete.
-            for _ in 0..5 {
-                let (socket, _) = listener.accept().await.unwrap();
-                let (reader, mut writer) = socket.into_split();
-                let mut lines = BufReader::new(reader).lines();
-                writer
-                    .write_all(b"* OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE AUTH=LOGIN] ready.\r\n")
-                    .await
-                    .unwrap();
-                let login = lines.next_line().await.unwrap().unwrap();
-                assert!(login.starts_with("a1 LOGIN"), "{login}");
-                writer
-                    .write_all(
-                        b"* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\na1 OK ok\r\n",
-                    )
-                    .await
-                    .unwrap();
-                let cmd = lines.next_line().await.unwrap().unwrap();
-                if cmd.starts_with("a2 LIST") {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let (reader, mut writer) = socket.into_split();
+                    let mut lines = BufReader::new(reader).lines();
                     writer
-                        .write_all(b"* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren) \"/\" \"Archive\"\r\na2 OK done\r\n")
+                        .write_all(
+                            b"* OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE AUTH=LOGIN] ready.\r\n",
+                        )
                         .await
                         .unwrap();
-                } else {
-                    assert!(cmd.starts_with("a2 SELECT"), "{cmd}");
-                    writer
-                        .write_all(b"* 2 EXISTS\r\na2 OK [READ-WRITE] selected\r\n")
-                        .await
-                        .unwrap();
-                    let cmd = lines.next_line().await.unwrap().unwrap();
-                    if cmd.starts_with("a3 UID SEARCH OR") {
-                        writer
-                            .write_all(b"* SEARCH 5 9\r\na3 OK done\r\n")
-                            .await
-                            .unwrap();
-                        for uid in [9u32, 5] {
-                            let fetch = lines.next_line().await.unwrap().unwrap();
-                            assert!(fetch.starts_with(&format!("a4 UID FETCH {uid}")), "{fetch}");
-                            let body = format!("Subject: Hit {uid}\r\n\r\nbody\r\n");
+                    while let Ok(Some(cmd)) = lines.next_line().await {
+                        if cmd.starts_with("a1 LOGIN") {
                             writer
                                 .write_all(
-                                    format!(
-                                        "* {uid} FETCH (FLAGS (\\Seen) UID {uid} BODY[] {{{}}}\r\n{}\r\n)\r\na4 OK done\r\n",
-                                        body.len(),
-                                        body
-                                    )
-                                    .as_bytes(),
+                                    b"* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\na1 OK ok\r\n",
                                 )
                                 .await
                                 .unwrap();
-                        }
-                    } else if cmd.starts_with("a4 UID STORE") {
-                        writer.write_all(b"a4 OK stored\r\n").await.unwrap();
-                        if cmd.contains("\\Deleted") {
-                            let exp = lines.next_line().await.unwrap().unwrap();
-                            assert!(exp.starts_with("a5 UID EXPUNGE"), "{exp}");
+                        } else if cmd.starts_with("a2 LIST") {
+                            writer
+                                .write_all(b"* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren) \"/\" \"Archive\"\r\na2 OK done\r\n")
+                                .await
+                                .unwrap();
+                        } else if cmd.starts_with("a2 SELECT") {
+                            writer
+                                .write_all(b"* 2 EXISTS\r\na2 OK [READ-WRITE] selected\r\n")
+                                .await
+                                .unwrap();
+                        } else if cmd.starts_with("a3 UID SEARCH OR") {
+                            writer
+                                .write_all(b"* SEARCH 5 9\r\na3 OK done\r\n")
+                                .await
+                                .unwrap();
+                        } else if cmd.starts_with("a5 UID FETCH 9,5 ") {
+                            for uid in [9u32, 5] {
+                                let body = format!("Subject: Hit {uid}\r\n\r\nbody\r\n");
+                                writer
+                                    .write_all(
+                                        format!(
+                                            "* {uid} FETCH (FLAGS (\\Seen) UID {uid} BODY[] {{{}}}\r\n{}\r\n)\r\n",
+                                            body.len(),
+                                            body
+                                        )
+                                        .as_bytes(),
+                                    )
+                                    .await
+                                    .unwrap();
+                            }
+                            writer.write_all(b"a5 OK done\r\n").await.unwrap();
+                        } else if cmd.starts_with("a4 UID STORE") {
+                            writer.write_all(b"a4 OK stored\r\n").await.unwrap();
+                        } else if cmd.starts_with("a5 UID EXPUNGE") {
                             writer
                                 .write_all(b"* 1 EXPUNGE\r\na5 OK expunged\r\n")
                                 .await
                                 .unwrap();
+                        } else if cmd.starts_with("a4 UID MOVE") {
+                            writer
+                                .write_all(b"* 1 EXPUNGE\r\na4 OK moved\r\n")
+                                .await
+                                .unwrap();
+                        } else if cmd.starts_with("a9 LOGOUT") {
+                            let _ = writer.write_all(b"a9 OK bye\r\n").await;
+                            break;
+                        } else {
+                            panic!("unexpected command: {cmd}");
                         }
-                    } else if cmd.starts_with("a4 UID MOVE") {
-                        writer
-                            .write_all(b"* 1 EXPUNGE\r\na4 OK moved\r\n")
-                            .await
-                            .unwrap();
-                    } else {
-                        panic!("unexpected command: {cmd}");
                     }
-                }
-                let _ = lines.next_line().await; // a9 LOGOUT
+                });
             }
         });
         let mut c = creds(Security::None);
@@ -6988,7 +7186,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        server.await.unwrap();
+        server.abort();
     }
 
     #[test]
@@ -7802,5 +8000,62 @@ mod tests {
         assert!(!is_permanent_smtp_error(&SeraError::External(
             "mail server replied unexpectedly: 421 Service temporarily unavailable".into()
         )));
+    }
+
+    #[tokio::test]
+    async fn imap_pool_reuses_connection_and_reconnects_on_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accept_count_srv = Arc::clone(&accept_count);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let n = accept_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let (reader, mut writer) = socket.into_split();
+                    let mut lines = BufReader::new(reader).lines();
+                    writer.write_all(b"* OK ready\r\n").await.unwrap();
+                    let mut list_calls = 0usize;
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let tag = line.split_whitespace().next().unwrap_or("a1");
+                        if line.contains("LOGIN ") {
+                            writer
+                                .write_all(format!("{tag} OK logged in\r\n").as_bytes())
+                                .await
+                                .unwrap();
+                        } else if line.contains("LIST ") {
+                            list_calls += 1;
+                            if n == 0 && list_calls == 2 {
+                                // Simulate abrupt EOF on reused connection.
+                                break;
+                            }
+                            writer
+                                .write_all(b"* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
+                                .await
+                                .unwrap();
+                            writer
+                                .write_all(format!("{tag} OK list\r\n").as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut c = creds(Security::None);
+        c.imap_port = port;
+        c.username = "pool-test@example.com".into();
+        let f1 = imap_folders(&c).await.unwrap();
+        assert_eq!(f1, vec!["INBOX"]);
+        // Second call reuses connection #0, hits EOF on LIST, and transparently
+        // reconnects (#1) and succeeds.
+        let f2 = imap_folders(&c).await.unwrap();
+        assert_eq!(f2, vec!["INBOX"]);
+        assert_eq!(accept_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+        server.abort();
     }
 }

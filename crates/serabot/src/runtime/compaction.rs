@@ -288,7 +288,25 @@ impl Runtime {
         let (summary, by_model) = self
             .summarize_folded(task, turn, state, conversation_id, &folded)
             .await;
-        let compacted = compact_messages(&state.messages, head_end, keep_from, &summary);
+        let mut compacted = compact_messages(&state.messages, head_end, keep_from, &summary);
+        let has_pinned_in_head = compacted[..head_end].iter().any(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.contains(prompts::PINNED_CONTEXT_HEADER))
+        });
+        if !has_pinned_in_head {
+            let pinned_block = self.pinned_context_block(&user, conversation_id);
+            if !pinned_block.is_empty()
+                && !compacted.iter().any(|m| {
+                    m.content
+                        .as_deref()
+                        .is_some_and(|c| c.contains(prompts::PINNED_CONTEXT_HEADER))
+                })
+            {
+                let insert_at = (head_end + 1).min(compacted.len());
+                compacted.insert(insert_at, LlmMessage::user(pinned_block));
+            }
+        }
         let after = estimate_prompt_chars(&compacted);
         if after >= before {
             // Folding shrank nothing: retrying the model call cannot help.

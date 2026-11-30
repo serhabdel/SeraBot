@@ -1138,7 +1138,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   border-radius: 5px;
   background: var(--surface);
   border: 1px solid var(--hairline);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -2839,7 +2839,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   border-radius: 50%;
   background: transparent;
   color: var(--label-3);
-  font-size: 14px;
+  font-size: var(--fs-body-2);
   line-height: 1;
   cursor: pointer;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
@@ -3370,7 +3370,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   border-left: 3px solid var(--accent);
   box-shadow: var(--shadow-lg, 0 12px 28px rgba(0, 0, 0, 0.22));
   color: var(--label-1);
-  font-size: 13px;
+  font-size: var(--fs-caption);
   line-height: 1.35;
 }
 

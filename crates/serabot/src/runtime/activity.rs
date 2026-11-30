@@ -538,6 +538,7 @@ pub(super) fn describe_step(tool: &str, args: &Value, bot_label: Option<&str>) -
         "browser_click" => ("pointer", "Clicking on the page".into()),
         "browser_type" => ("pointer", "Filling in a form".into()),
         "browser_fill_credentials" => ("key", "Autofilling login credentials".into()),
+        "browser_account_status" => ("key", "Checking saved browser logins".into()),
         "job_search" => ("search", "Searching job boards".into()),
         "job_dossier_checklist" => ("list", "Preparing application checklist".into()),
         "job_profile_get" => ("list", "Reading your job profile".into()),

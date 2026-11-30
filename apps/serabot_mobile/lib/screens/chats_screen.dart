@@ -23,9 +23,15 @@ String smartConversationTitle(ConversationSummary c) {
   if (!looksRaw) {
     return raw;
   }
-  final preview = c.lastMessage?.text.trim() ?? '';
+  var preview = c.lastMessage?.text.trim() ?? '';
+  preview = preview
+      .replaceAll(RegExp(r'\[The user attached[^\]]*\]', caseSensitive: false), '')
+      .trim();
   if (preview.isNotEmpty) {
-    final firstLine = preview.split('\n').first.trim();
+    final firstLine = preview
+        .split('\n')
+        .map((l) => l.trim())
+        .firstWhere((l) => l.isNotEmpty, orElse: () => '');
     if (firstLine.isNotEmpty) {
       return firstLine.length > 36
           ? '${firstLine.substring(0, 35)}\u2026'

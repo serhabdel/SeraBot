@@ -9,9 +9,10 @@ import 'trace_sheet.dart';
 
 /// Read-only Workflows parity with desktop (routines, source health, active plans).
 class WorkflowsScreen extends StatefulWidget {
-  const WorkflowsScreen({super.key, required this.app});
+  const WorkflowsScreen({super.key, required this.app, this.onQuickJump});
 
   final AppState app;
+  final VoidCallback? onQuickJump;
 
   @override
   State<WorkflowsScreen> createState() => _WorkflowsScreenState();
@@ -66,6 +67,12 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
       appBar: AppBar(
         title: const Text('Workflows'),
         actions: [
+          if (widget.onQuickJump != null)
+            IconButton(
+              tooltip: 'Quick Jump',
+              onPressed: widget.onQuickJump,
+              icon: const Icon(Icons.bolt_rounded),
+            ),
           IconButton(
             tooltip: 'Refresh',
             onPressed: _loading ? null : _load,

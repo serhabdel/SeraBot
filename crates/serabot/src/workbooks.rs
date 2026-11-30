@@ -936,6 +936,72 @@ pub fn plain_text(bytes: &[u8], max_chars: usize) -> Result<String> {
     Ok(out)
 }
 
+/// Extract per-sheet text pages as `(1-based sheet index, text)` for indexing.
+///
+/// Every stored cell is emitted as `Sheet!A1: value`, bounded by `max_chars`
+/// and `PLAIN_TEXT_MAX_CELLS` across the whole workbook.
+pub fn extract_sheet_pages(bytes: &[u8], max_chars: usize) -> Result<Vec<(usize, String)>> {
+    let (workbook, _) = load(bytes)?;
+    if max_chars == 0 {
+        return Ok(Vec::new());
+    }
+    let mut pages = Vec::new();
+    let mut written = 0usize;
+    let mut visited = 0usize;
+    for (sheet_idx, sheet) in workbook.sheets.iter().enumerate() {
+        if written >= max_chars || visited >= PLAIN_TEXT_MAX_CELLS {
+            break;
+        }
+        let Some(used) = sheet.cells.used_range() else {
+            continue;
+        };
+        let mut sheet_out = String::new();
+        let header = format!("# {}\n", sheet.name);
+        let header_chars = header.chars().count();
+        if written + header_chars > max_chars {
+            break;
+        }
+        written += header_chars;
+        sheet_out.push_str(&header);
+        for (cell_ref, cell) in sheet.cells.iter_range(used) {
+            if written >= max_chars || visited >= PLAIN_TEXT_MAX_CELLS {
+                break;
+            }
+            visited += 1;
+            let record = cell_record(&workbook, sheet, cell_ref, cell);
+            let value = match (&record.formula, &record.cached, &record.value) {
+                (Some(formula), cached, _) => match cached {
+                    Some(cached) => format!("={formula} (cached {cached})"),
+                    None => format!("={formula}"),
+                },
+                (None, _, Some(value)) => value.to_string(),
+                (None, _, None) => continue,
+            };
+            if value.trim().is_empty() {
+                continue;
+            }
+            let line = format!("{}!{}: {value}\n", sheet.name, cell_ref.a1());
+            let line_chars = line.chars().count();
+            let remaining = max_chars.saturating_sub(written);
+            if line_chars > remaining {
+                if remaining > 2 {
+                    let clipped = crate::util::truncate_chars(&line, remaining - 2);
+                    sheet_out.push_str(&clipped);
+                    sheet_out.push_str("…\n");
+                }
+                written = max_chars;
+                break;
+            }
+            written += line_chars;
+            sheet_out.push_str(&line);
+        }
+        if !sheet_out.trim().is_empty() {
+            pages.push((sheet_idx + 1, sheet_out));
+        }
+    }
+    Ok(pages)
+}
+
 /// Cells one [`plain_text`] pass visits, empty ones included.
 const PLAIN_TEXT_MAX_CELLS: usize = 200_000;
 
@@ -2660,6 +2726,11 @@ impl Tool for XlsxEditTool {
                 .ok_or_else(|| SeraError::Validation("edits is required".into()))?,
         )
         .map_err(|error| SeraError::Validation(format!("invalid edits: {error}")))?;
+        if !self.store.user_owns_artifact(&context.user_id, hash)? {
+            return Err(SeraError::Forbidden(
+                "that artifact does not belong to this account".into(),
+            ));
+        }
         let source = self.artifacts.load(hash)?;
         if !source.filename.to_ascii_lowercase().ends_with(".xlsx") {
             return Err(SeraError::Validation(
@@ -2724,13 +2795,98 @@ impl Tool for XlsxEditTool {
     }
 }
 
+fn resolve_xlsx_source(
+    artifacts: &ArtifactStore,
+    store: &Store,
+    inbox: &std::path::Path,
+    args: &JsonValue,
+    user_id: &str,
+) -> Result<(Vec<u8>, String, Option<String>)> {
+    let path = args
+        .get("path")
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let artifact = args
+        .get("source_artifact")
+        .or_else(|| args.get("artifact"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (path, artifact) {
+        (Some(path), None) => {
+            let resolved = crate::user_inbox::resolve(inbox, user_id, path)?;
+            let is_xlsx = resolved
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
+            if !is_xlsx {
+                return Err(SeraError::Validation(
+                    "unsupported workbook type; use .xlsx".into(),
+                ));
+            }
+            let meta = std::fs::metadata(&resolved)?;
+            if meta.len() > MAX_INPUT_BYTES as u64 {
+                return Err(SeraError::Validation(
+                    "workbook exceeds the 32 MiB limit".into(),
+                ));
+            }
+            let bytes = std::fs::read(&resolved)?;
+            let filename = resolved
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("workbook.xlsx")
+                .to_owned();
+            Ok((bytes, filename, None))
+        }
+        (None, Some(hash)) => {
+            if !store.user_owns_artifact(user_id, hash)? {
+                return Err(SeraError::Forbidden(
+                    "that artifact does not belong to this account".into(),
+                ));
+            }
+            let source = artifacts.load(hash)?;
+            if !source.filename.to_ascii_lowercase().ends_with(".xlsx") {
+                return Err(SeraError::Validation(
+                    "source_artifact is not an .xlsx workbook".into(),
+                ));
+            }
+            if source.bytes.len() > MAX_INPUT_BYTES {
+                return Err(SeraError::Validation(
+                    "workbook exceeds the 32 MiB limit".into(),
+                ));
+            }
+            Ok((source.bytes, source.filename, Some(source.hash)))
+        }
+        (Some(_), Some(_)) => Err(SeraError::Validation(
+            "provide either path or source_artifact, not both".into(),
+        )),
+        (None, None) => Err(SeraError::Validation(
+            "path or source_artifact is required".into(),
+        )),
+    }
+}
+
 pub struct XlsxInspectTool {
     artifacts: Arc<ArtifactStore>,
+    store: Store,
+    inbox: PathBuf,
 }
 
 impl XlsxInspectTool {
-    pub fn new(artifacts: Arc<ArtifactStore>) -> Self {
-        Self { artifacts }
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        let inbox = inbox.into();
+        std::fs::create_dir_all(&inbox)?;
+        let inbox = inbox.canonicalize()?;
+        Ok(Self {
+            artifacts,
+            store,
+            inbox,
+        })
     }
 }
 
@@ -2740,35 +2896,31 @@ impl Tool for XlsxInspectTool {
         ToolSpec {
             name: "xlsx_inspect".into(),
             description:
-                "Read-only summary of a workbook artifact: sheet names, used ranges, cell and \
-                 formula counts, image and chart counts, and merged ranges — enough to reason \
-                 about the file without reading every cell. Macros, external links, and embedded \
-                 objects are rejected."
+                "Read-only summary of a workbook by inbox path or artifact hash: sheet names, \
+                 used ranges, cell and formula counts, image and chart counts, and merged ranges — \
+                 enough to reason about the file without reading every cell. Macros, external \
+                 links, and embedded objects are rejected."
                     .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
                     "source_artifact": {"type": "string", "description": "Artifact hash of the workbook to inspect"}
                 },
-                "required": ["source_artifact"],
                 "additionalProperties": false
             }),
             external_effect: false,
         }
     }
 
-    async fn execute(&self, args: JsonValue, _context: &ToolContext) -> Result<ToolOutput> {
-        let hash = args
-            .get("source_artifact")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| SeraError::Validation("source_artifact is required".into()))?;
-        let source = self.artifacts.load(hash)?;
-        if !source.filename.to_ascii_lowercase().ends_with(".xlsx") {
-            return Err(SeraError::Validation(
-                "source_artifact is not an .xlsx workbook".into(),
-            ));
-        }
-        let bytes = source.bytes.clone();
+    async fn execute(&self, args: JsonValue, context: &ToolContext) -> Result<ToolOutput> {
+        let (bytes, filename, artifact_hash) = resolve_xlsx_source(
+            &self.artifacts,
+            &self.store,
+            &self.inbox,
+            &args,
+            &context.user_id,
+        )?;
         let summary = tokio::task::spawn_blocking(move || import(&bytes))
             .await
             .map_err(|error| SeraError::Internal(format!("workbook task failed: {error}")))??;
@@ -2776,8 +2928,8 @@ impl Tool for XlsxInspectTool {
         Ok(ToolOutput {
             content: serde_json::to_string_pretty(&summary)?,
             data: Some(data),
-            artifact_hash: Some(source.hash),
-            filename: Some(source.filename),
+            artifact_hash,
+            filename: Some(filename),
             ..ToolOutput::default()
         })
     }
@@ -2865,6 +3017,11 @@ impl Tool for XlsxImportTool {
                 (stored.hash, stored.filename, summary, None)
             }
             (None, Some(hash)) => {
+                if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+                    return Err(SeraError::Forbidden(
+                        "that artifact does not belong to this account".into(),
+                    ));
+                }
                 let stored = self.artifacts.load(&hash)?;
                 if !stored.filename.to_ascii_lowercase().ends_with(".xlsx") {
                     return Err(SeraError::Validation(
@@ -2942,11 +3099,24 @@ impl Tool for XlsxImportTool {
 /// Read-only: shows what is in the cells of a range so an edit is not a blind overwrite.
 pub struct XlsxReadTool {
     artifacts: Arc<ArtifactStore>,
+    store: Store,
+    inbox: PathBuf,
 }
 
 impl XlsxReadTool {
-    pub fn new(artifacts: Arc<ArtifactStore>) -> Self {
-        Self { artifacts }
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        let inbox = inbox.into();
+        std::fs::create_dir_all(&inbox)?;
+        let inbox = inbox.canonicalize()?;
+        Ok(Self {
+            artifacts,
+            store,
+            inbox,
+        })
     }
 }
 
@@ -2956,43 +3126,40 @@ impl Tool for XlsxReadTool {
         ToolSpec {
             name: "xlsx_read".into(),
             description:
-                "Read the values of one worksheet range of a workbook artifact. Returns, for each \
-                 stored cell, its address, kind (text, number, date, boolean, error, formula, \
-                 blank) and value. A formula cell returns its text and the result Excel last \
-                 cached, labelled separately; nothing is ever evaluated. The range must sit \
-                 inside the sheet's used range and cover at most 2000 cells — a larger range is \
-                 refused, not truncated. Read-only: no artifact is written."
+                "Read the values of one worksheet range of a workbook by inbox path or artifact \
+                 hash. Returns, for each stored cell, its address, kind (text, number, date, \
+                 boolean, error, formula, blank) and value. A formula cell returns its text and \
+                 the result Excel last cached, labelled separately; nothing is ever evaluated. The \
+                 range must sit inside the sheet's used range and cover at most 2000 cells — a \
+                 larger range is refused, not truncated. Read-only: no artifact is written."
                     .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
                     "source_artifact": {"type": "string", "description": "Artifact hash of the workbook to read"},
                     "range": {"type": "string", "description": "Sheet1!A1:D20, 'My Sheet'!A1:D20, or a bare sheet name for its whole used range"}
                 },
-                "required": ["source_artifact", "range"],
+                "required": ["range"],
                 "additionalProperties": false
             }),
             external_effect: false,
         }
     }
 
-    async fn execute(&self, args: JsonValue, _context: &ToolContext) -> Result<ToolOutput> {
-        let hash = args
-            .get("source_artifact")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| SeraError::Validation("source_artifact is required".into()))?;
+    async fn execute(&self, args: JsonValue, context: &ToolContext) -> Result<ToolOutput> {
         let range = args
             .get("range")
             .and_then(JsonValue::as_str)
             .ok_or_else(|| SeraError::Validation("range is required".into()))?
             .to_owned();
-        let source = self.artifacts.load(hash)?;
-        if !source.filename.to_ascii_lowercase().ends_with(".xlsx") {
-            return Err(SeraError::Validation(
-                "source_artifact is not an .xlsx workbook".into(),
-            ));
-        }
-        let bytes = source.bytes.clone();
+        let (bytes, _, _) = resolve_xlsx_source(
+            &self.artifacts,
+            &self.store,
+            &self.inbox,
+            &args,
+            &context.user_id,
+        )?;
         let read = tokio::task::spawn_blocking(move || read_range(&bytes, &range))
             .await
             .map_err(|error| SeraError::Internal(format!("workbook task failed: {error}")))??;
@@ -4257,6 +4424,17 @@ mod tests {
             .await
             .unwrap();
         let built_hash = output.artifact_hash.unwrap();
+        store
+            .record_conversation_artifact(
+                crate::store::ADMIN_USER_ID,
+                "conv-test",
+                None,
+                "xlsx_build",
+                &built_hash,
+                "synthetic-quarterly-figures.xlsx",
+                Some("Synthetic Quarterly Figures"),
+            )
+            .unwrap();
         assert_eq!(
             output.filename.as_deref(),
             Some("synthetic-quarterly-figures.xlsx")
@@ -4578,5 +4756,120 @@ mod tests {
             }
         }
         !crc
+    }
+
+    #[tokio::test]
+    async fn user_b_cannot_read_or_inspect_user_a_xlsx_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(dir.path()).unwrap());
+        let store = Store::open_in_memory(384).unwrap();
+        let inbox = dir.path().join("inbox");
+
+        let built = build(&spec()).unwrap();
+        let hash = artifacts
+            .save(
+                &built,
+                "secret-a.xlsx",
+                ArtifactMeta {
+                    title: "Secret A".into(),
+                    filename: "secret-a.xlsx".into(),
+                    language: Language::En,
+                    source_artifact: None,
+                    created_at: Utc::now(),
+                },
+            )
+            .unwrap()
+            .hash;
+        store
+            .record_conversation_artifact(
+                crate::store::ADMIN_USER_ID,
+                "conv-a",
+                None,
+                "xlsx_build",
+                &hash,
+                "secret-a.xlsx",
+                Some("Secret A"),
+            )
+            .unwrap();
+
+        let user_b_ctx = ToolContext {
+            user_id: "user-b".into(),
+            actor: "user-b".into(),
+            ..context("xlsx_read")
+        };
+
+        let read_tool = XlsxReadTool::new(artifacts.clone(), store.clone(), &inbox).unwrap();
+        let read_err = read_tool
+            .execute(
+                json!({"source_artifact": hash, "range": "Summary!A1:C2"}),
+                &user_b_ctx,
+            )
+            .await
+            .expect_err("user-b must not read user-a workbook");
+        assert!(matches!(read_err, SeraError::Forbidden(_)));
+
+        let inspect_tool = XlsxInspectTool::new(artifacts, store, &inbox).unwrap();
+        let inspect_err = inspect_tool
+            .execute(json!({"source_artifact": hash}), &user_b_ctx)
+            .await
+            .expect_err("user-b must not inspect user-a workbook");
+        assert!(matches!(inspect_err, SeraError::Forbidden(_)));
+    }
+
+    #[tokio::test]
+    async fn xlsx_inspect_and_read_accept_inbox_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(dir.path()).unwrap());
+        let store = Store::open_in_memory(384).unwrap();
+        let inbox = dir.path().join("inbox");
+        let user_dir = inbox.join(crate::store::ADMIN_USER_ID);
+        std::fs::create_dir_all(&user_dir).unwrap();
+        let built = build(&spec()).unwrap();
+        std::fs::write(user_dir.join("inbox-book.xlsx"), &built).unwrap();
+
+        let inspect_tool = XlsxInspectTool::new(artifacts.clone(), store.clone(), &inbox).unwrap();
+        let inspected = inspect_tool
+            .execute(
+                json!({"path": format!("{}/inbox-book.xlsx", crate::store::ADMIN_USER_ID)}),
+                &context("xlsx_inspect"),
+            )
+            .await
+            .unwrap();
+        assert!(inspected.content.contains("Summary"));
+        assert!(inspected.artifact_hash.is_none());
+
+        let read_tool = XlsxReadTool::new(artifacts, store, &inbox).unwrap();
+        let read = read_tool
+            .execute(
+                json!({
+                    "path": format!("{}/inbox-book.xlsx", crate::store::ADMIN_USER_ID),
+                    "range": "Summary!A1:C2"
+                }),
+                &context("xlsx_read"),
+            )
+            .await
+            .unwrap();
+        assert!(read.content.contains("Region"));
+        assert!(read.artifact_hash.is_none());
+    }
+
+    #[test]
+    fn extract_sheet_pages_emits_one_page_per_sheet() {
+        let mut s = spec();
+        s.sheets.push(SheetSpec {
+            name: "Details".into(),
+            header: vec!["Item".into(), "Count".into()],
+            rows: vec![vec![CellValue::Text("A".into()), CellValue::Number(2.0)]],
+        });
+        let built = build(&s).unwrap();
+        let pages = extract_sheet_pages(&built, 100_000).unwrap();
+        assert!(
+            pages.len() >= 2,
+            "expected multiple sheets, got {}",
+            pages.len()
+        );
+        assert_eq!(pages[0].0, 1);
+        assert!(pages[0].1.contains("# Summary"));
+        assert_eq!(pages[1].0, 2);
     }
 }

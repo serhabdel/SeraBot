@@ -1039,20 +1039,89 @@ impl Runtime {
                     conversation_id,
                     &turn.bot,
                 );
+                let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let delta_store = self.store.clone();
+                let delta_user = user.clone();
+                let delta_conv = conversation_id.to_owned();
+                let delta_task = task.id.clone();
+                let delta_turn = turn.id.clone();
+                let delta_pump = tokio::spawn(async move {
+                    let mut buf = String::new();
+                    let mut tick = tokio::time::interval(std::time::Duration::from_millis(60));
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            maybe = delta_rx.recv() => {
+                                match maybe {
+                                    Some(piece) => {
+                                        buf.push_str(&piece);
+                                        if buf.len() >= 64 {
+                                            let _ = delta_store.append_event(
+                                                &delta_user,
+                                                "turn.delta",
+                                                &json!({
+                                                    "conversation_id": delta_conv,
+                                                    "task_id": delta_task,
+                                                    "turn_id": delta_turn,
+                                                    "delta": buf,
+                                                }),
+                                            );
+                                            buf.clear();
+                                        }
+                                    }
+                                    None => {
+                                        if !buf.is_empty() {
+                                            let _ = delta_store.append_event(
+                                                &delta_user,
+                                                "turn.delta",
+                                                &json!({
+                                                    "conversation_id": delta_conv,
+                                                    "task_id": delta_task,
+                                                    "turn_id": delta_turn,
+                                                    "delta": buf,
+                                                }),
+                                            );
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            _ = tick.tick() => {
+                                if !buf.is_empty() {
+                                    let _ = delta_store.append_event(
+                                        &delta_user,
+                                        "turn.delta",
+                                        &json!({
+                                            "conversation_id": delta_conv,
+                                            "task_id": delta_task,
+                                            "turn_id": delta_turn,
+                                            "delta": buf,
+                                        }),
+                                    );
+                                    buf.clear();
+                                }
+                            }
+                        }
+                    }
+                });
                 let routed_res = tokio::select! {
                     biased;
                     _ = stop_token.cancelled() => None,
-                    res = self.complete_with_failover(
-                        &route_call,
-                        &route,
-                        thinking_ref,
-                        &state.messages,
-                        &outgoing,
-                        &tool_specs,
-                        temperature,
-                        may_switch,
+                    res = crate::llm::with_stream_deltas(
+                        delta_tx,
+                        self.complete_with_failover(
+                            &route_call,
+                            &route,
+                            thinking_ref,
+                            &state.messages,
+                            &outgoing,
+                            &tool_specs,
+                            temperature,
+                            may_switch,
+                        ),
                     ) => Some(res),
                 };
+                let _ = delta_pump.await;
                 let Some(result) = routed_res else {
                     return self
                         .finish_stopped(task, turn, &state, conversation_id)
@@ -1209,7 +1278,16 @@ impl Runtime {
                 self.store.append_event(
                     &user,
                     "turn.completed",
-                    &json!({"turn_id": turn.id, "task_id": task.id}),
+                    &json!({
+                        "turn_id": turn.id,
+                        "task_id": task.id,
+                        "model": used.model,
+                        "provider": used.provider,
+                        "input_tokens": response.usage.prompt_tokens,
+                        "output_tokens": response.usage.completion_tokens,
+                        "cached_tokens": response.usage.cached_tokens,
+                        "latency_ms": u64::try_from(call_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    }),
                 )?;
                 let followup = auto_resume::is_followup(&task.payload);
                 if state.handoff.is_none() && state.team.is_none() && !followup {

@@ -3,7 +3,7 @@ title = "Researcher"
 description = "Researches a question on the open web and in your documents, compares sources, and reports findings with citations and dates."
 trigger = "command"
 system_prompt = "prompts/researcher.txt"
-skills = ["synthesis", "ask", "firecrawl", "onedrive"]
+skills = ["synthesis", "ask", "firecrawl", "onedrive", "social-extract"]
 tools = [
   "local_list",
   "local_search",

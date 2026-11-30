@@ -40,6 +40,10 @@ class MailAccountStatus {
     this.smtpHost,
     this.imapHost,
     this.username,
+    this.from,
+    this.fromName,
+    this.replyTo,
+    this.signature,
   });
 
   factory MailAccountStatus.fromJson(Map<String, dynamic> json) {
@@ -48,6 +52,10 @@ class MailAccountStatus {
       smtpHost: json['smtp_host'] as String?,
       imapHost: json['imap_host'] as String?,
       username: json['username'] as String?,
+      from: json['from'] as String?,
+      fromName: json['from_name'] as String?,
+      replyTo: json['reply_to'] as String?,
+      signature: json['signature'] as String?,
     );
   }
 
@@ -55,6 +63,10 @@ class MailAccountStatus {
   final String? smtpHost;
   final String? imapHost;
   final String? username;
+  final String? from;
+  final String? fromName;
+  final String? replyTo;
+  final String? signature;
 }
 
 /// `GET /v1/mail`: per-user SMTP/IMAP connection status. Never carries a
@@ -66,6 +78,10 @@ class MailStatus {
     this.smtpHost,
     this.imapHost,
     this.username,
+    this.from,
+    this.fromName,
+    this.replyTo,
+    this.signature,
     this.accounts = const [],
   });
 
@@ -79,6 +95,10 @@ class MailStatus {
       smtpHost: json['smtp_host'] as String?,
       imapHost: json['imap_host'] as String?,
       username: json['username'] as String?,
+      from: json['from'] as String?,
+      fromName: json['from_name'] as String?,
+      replyTo: json['reply_to'] as String?,
+      signature: json['signature'] as String?,
       accounts: accounts,
     );
   }
@@ -87,6 +107,10 @@ class MailStatus {
   final String? smtpHost;
   final String? imapHost;
   final String? username;
+  final String? from;
+  final String? fromName;
+  final String? replyTo;
+  final String? signature;
   final List<MailAccountStatus> accounts;
 }
 
@@ -194,7 +218,10 @@ bool _isLoopbackMailHost(String host) =>
 /// the user-facing problem, or null when the request may be sent. Plain
 /// (non-TLS) connections are refused unless the host is loopback, so
 /// credentials never cross a network unencrypted.
-String? validateMailConnect(MailConnectRequest req) {
+String? validateMailConnect(
+  MailConnectRequest req, {
+  bool isUpdate = false,
+}) {
   final account = req.account?.trim();
   if (account != null &&
       account.isNotEmpty &&
@@ -234,7 +261,10 @@ String? validateMailConnect(MailConnectRequest req) {
       user.runes.any((r) => r <= 0x1f || r == 0x7f)) {
     return 'Enter your email address or mailbox username.';
   }
-  if (req.password.isEmpty || req.password.length > 1024) {
+  if (!isUpdate && req.password.isEmpty) {
+    return 'Password must be 1 to 1024 characters.';
+  }
+  if (req.password.length > 1024) {
     return 'Password must be 1 to 1024 characters.';
   }
   final f = req.from?.trim();
@@ -466,4 +496,63 @@ class MailSavedAttachment {
   final String? hash;
   final String? onedrive;
 }
+
+/// DNS deliverability report from `GET /v1/mail/deliverability`.
+class MailDeliverabilityReport {
+  const MailDeliverabilityReport({
+    this.domain = '',
+    this.spf,
+    this.dkim,
+    this.dmarc,
+    this.mx,
+    this.warnings = const [],
+  });
+
+  factory MailDeliverabilityReport.fromJson(Map<String, dynamic> json) {
+    String? strOrMap(Object? v) {
+      if (v is String) return v;
+      if (v is Map<String, dynamic>) {
+        return v['status'] as String? ?? v['record'] as String?;
+      }
+      return null;
+    }
+
+    final rawWarn = json['warnings'];
+    return MailDeliverabilityReport(
+      domain: json['domain'] as String? ?? '',
+      spf: strOrMap(json['spf']),
+      dkim: strOrMap(json['dkim']),
+      dmarc: strOrMap(json['dmarc']),
+      mx: strOrMap(json['mx']),
+      warnings: rawWarn is List ? rawWarn.whereType<String>().toList() : const [],
+    );
+  }
+
+  final String domain;
+  final String? spf;
+  final String? dkim;
+  final String? dmarc;
+  final String? mx;
+  final List<String> warnings;
+}
+
+/// Pre-send spam-risk check from `POST /v1/mail/deliverability/check`.
+class MailDeliverabilityCheck {
+  const MailDeliverabilityCheck({
+    this.grade = 'good',
+    this.warnings = const [],
+  });
+
+  factory MailDeliverabilityCheck.fromJson(Map<String, dynamic> json) {
+    final rawWarn = json['warnings'];
+    return MailDeliverabilityCheck(
+      grade: json['grade'] as String? ?? 'good',
+      warnings: rawWarn is List ? rawWarn.whereType<String>().toList() : const [],
+    );
+  }
+
+  final String grade;
+  final List<String> warnings;
+}
+
 

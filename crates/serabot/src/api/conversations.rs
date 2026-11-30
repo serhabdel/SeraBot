@@ -450,10 +450,19 @@ pub(super) async fn list_pins(
     let messages = pins
         .into_iter()
         .map(|message| {
+            let content = if state
+                .runtime
+                .scan_owner_output(&user.id, &message.content)
+                .is_err()
+            {
+                "[Content withheld by policy]".to_owned()
+            } else {
+                message.content
+            };
             json!({
                 "id": message.id,
                 "role": message.role,
-                "content": message.content,
+                "content": content,
                 "created_at": message.created_at,
             })
         })
@@ -744,6 +753,8 @@ pub(super) fn conversation_view(record: &StoredConversation) -> Result<Value> {
         "id": record.id,
         "kind": record.kind,
         "parent_id": record.parent_id,
+        "branched_from": record.branched_from,
+        "branch_count": record.branch_count,
         "title": record.title,
         "created_at": record.created_at,
         "updated_at": record.updated_at,
@@ -752,6 +763,106 @@ pub(super) fn conversation_view(record: &StoredConversation) -> Result<Value> {
         "unread_count": record.unread_count,
         "accepts_turns": kind.accepts_turns(),
     }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExportConversationQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// `GET /v1/conversations/{id}/export?format=md|json` — UID-scoped,
+/// policy-scanned conversation export.
+pub(super) async fn export_conversation(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(id): Path<String>,
+    Query(query): Query<ExportConversationQuery>,
+) -> Result<Response> {
+    validate_conversation_id(&id)?;
+    let conv = state
+        .store
+        .get_conversation(&user.id, &id)?
+        .ok_or_else(|| SeraError::NotFound(format!("conversation {id}")))?;
+    let format = query
+        .format
+        .as_deref()
+        .unwrap_or("md")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(format.as_str(), "md" | "markdown" | "json") {
+        return Err(SeraError::Validation(
+            "format must be 'md' or 'json'".into(),
+        ));
+    }
+    let messages = state.store.list_visible_messages(&user.id, &id, 500)?;
+    let mut sanitized = Vec::with_capacity(messages.len());
+    for msg in messages {
+        let content = if state
+            .runtime
+            .scan_owner_output(&user.id, &msg.content)
+            .is_err()
+        {
+            "[Content withheld by policy]".to_owned()
+        } else {
+            msg.content
+        };
+        sanitized.push((msg.id, msg.role, content, msg.created_at));
+    }
+    state.store.record_audit(
+        &user.id,
+        "conversation.exported",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({"conversation_id": id, "format": format, "messages": sanitized.len()})),
+    )?;
+    if format == "json" {
+        let rows: Vec<Value> = sanitized
+            .into_iter()
+            .map(|(mid, role, content, created_at)| {
+                json!({
+                    "id": mid,
+                    "role": role.as_str(),
+                    "content": content,
+                    "created_at": created_at,
+                })
+            })
+            .collect();
+        return Ok(Json(json!({
+            "conversation": conversation_view(&conv)?,
+            "messages": rows,
+        }))
+        .into_response());
+    }
+    let title = conv.title.as_deref().unwrap_or(&conv.id);
+    let mut md = format!("# {title}\n\n");
+    if let Some(bf) = conv.branched_from.as_deref() {
+        md.push_str(&format!("_Branched from `{bf}`_\n\n"));
+    }
+    for (_, role, content, created_at) in sanitized {
+        let speaker = match role {
+            crate::domain::Role::User => "You",
+            crate::domain::Role::Assistant => "Assistant",
+            _ => role.as_str(),
+        };
+        md.push_str(&format!(
+            "## {speaker} ({})\n\n{content}\n\n---\n\n",
+            created_at.to_rfc3339()
+        ));
+    }
+    Ok((
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/markdown; charset=utf-8",
+        )],
+        md,
+    )
+        .into_response())
 }
 
 pub(super) fn conversation_cursor(record: &StoredConversation) -> String {

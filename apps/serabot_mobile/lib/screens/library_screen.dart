@@ -5,10 +5,12 @@ import '../app_state.dart';
 import '../bot_library_models.dart';
 import '../chat_models.dart';
 import '../device.dart';
+import '../models.dart';
 import '../preview_pane.dart';
 import '../usage_insights_models.dart';
 import '../widgets.dart';
 import 'bot_library_screen.dart';
+import 'chat_screen.dart';
 
 /// Member's cross-chat Library (`GET /v1/library`, `POST /v1/library/upload`):
 /// every file made by bots across chats plus direct uploads, with tabs
@@ -20,10 +22,12 @@ class LibraryScreen extends StatefulWidget {
     super.key,
     required this.app,
     this.device,
+    this.onQuickJump,
   });
 
   final AppState app;
   final DeviceActions? device;
+  final VoidCallback? onQuickJump;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -35,18 +39,26 @@ const _globalTabs = <LibraryKind>[
   LibraryKind.all,
   LibraryKind.madeByBots,
   LibraryKind.uploaded,
+  LibraryKind.media,
+  LibraryKind.documents,
 ];
 
+const _maxLibraryUploadBytes = 100 * 1024 * 1024;
+const _artifactPreviewExts = {'pdf', 'docx', 'md', 'markdown', 'csv', 'txt'};
+
 class _LibraryScreenState extends State<LibraryScreen> {
+  static _LibraryViewMode _savedViewMode = _LibraryViewMode.list;
   final _search = TextEditingController();
   bool _loading = true;
   bool _uploading = false;
   String? _error;
   String? _uploadNotice;
   List<BotLibraryItem> _items = const [];
+  final Set<String> _deletedIds = {};
+  final Map<String, String> _renamedLabels = {};
   LibraryOnedriveStatus _onedrive = const LibraryOnedriveStatus();
   LibraryKind _kind = LibraryKind.all;
-  _LibraryViewMode _viewMode = _LibraryViewMode.list;
+  _LibraryViewMode _viewMode = _savedViewMode;
   String _query = '';
   String _today = todayUtcDay();
   late final DeviceActions _device;
@@ -99,11 +111,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     messenger.hideCurrentSnackBar();
     final PickedFile? picked;
     try {
-      picked = await _device.pickAnyFile(maxBytes: maxAttachmentBytes);
+      picked = await _device.pickAnyFile(maxBytes: _maxLibraryUploadBytes);
     } on FormatException {
       if (mounted) {
         messenger.showSnackBar(
-          const SnackBar(content: Text('Files must be 25 MB or smaller.')),
+          const SnackBar(content: Text('Files must be 100 MiB or smaller.')),
         );
       }
       return;
@@ -124,9 +136,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       );
       return;
     }
-    if (picked.bytes.length > maxAttachmentBytes) {
+    if (picked.bytes.length > _maxLibraryUploadBytes) {
       messenger.showSnackBar(
-        const SnackBar(content: Text('Files must be 25 MB or smaller.')),
+        const SnackBar(content: Text('Files must be 100 MiB or smaller.')),
       );
       return;
     }
@@ -165,8 +177,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
     setState(() => _query = '');
   }
 
-  List<BotLibraryItem> get _visible =>
-      libraryView(_items, kind: _kind, query: _query);
+  List<BotLibraryItem> get _visible {
+    final active = _items.where((i) => !_deletedIds.contains(i.id)).map((i) {
+      final renamed = _renamedLabels[i.id];
+      if (renamed == null) return i;
+      return BotLibraryItem(
+        generated: i.generated,
+        id: i.id,
+        label: renamed,
+        conversationId: i.conversationId,
+        createdAt: i.createdAt,
+        tool: i.tool,
+        filename: i.filename,
+        mime: i.mime,
+        sizeBytes: i.sizeBytes,
+        conversationTitle: i.conversationTitle,
+      );
+    }).toList();
+    return libraryView(active, kind: _kind, query: _query);
+  }
 
   Future<void> _shareItem(BotLibraryItem item) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -186,6 +215,112 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  Future<void> _previewAsPdf(BotLibraryItem item) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final pdf = await widget.app.client.artifactPreviewPdf(item.id);
+      if (!mounted) return;
+      if (pdf == null || pdf.isEmpty) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('No PDF preview available.')),
+        );
+        return;
+      }
+      await _device.shareFile('${item.label}.pdf', pdf);
+    } on ApiException catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    }
+  }
+
+  Future<void> _askBot(BotLibraryItem item) async {
+    final bots = widget.app.bots.where((b) => b.enabled).toList();
+    if (bots.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No enabled bots available.')),
+      );
+      return;
+    }
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => ListView(
+        shrinkWrap: true,
+        children: [
+          const ListTile(title: Text('Ask a bot about this file')),
+          for (final b in bots)
+            ListTile(
+              leading: SeraAvatar(label: b.name, app: widget.app, id: b.id, radius: 16),
+              title: Text(b.name),
+              subtitle: b.description != null ? Text(b.description!, maxLines: 1) : null,
+              onTap: () => Navigator.pop(ctx, b.id),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    try {
+      final conv = await widget.app.client.createChat(
+        kind: ConversationKind.direct,
+        slug: picked,
+      );
+      if (!mounted) return;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatScreen(
+            app: widget.app,
+            conversation: conv,
+            device: _device,
+          ),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    }
+  }
+
+  Future<void> _renameItem(BotLibraryItem item) async {
+    final ctrl = TextEditingController(text: item.label);
+    final next = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename file'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (next != null && next.isNotEmpty && mounted) {
+      setState(() => _renamedLabels[item.id] = next);
+    }
+  }
+
+  Future<void> _deleteItem(BotLibraryItem item) async {
+    final ok = await confirmAction(
+      context,
+      title: 'Remove from library?',
+      message: 'Remove "${item.label}" from your view?',
+      confirmLabel: 'Remove',
+    );
+    if (ok && mounted) {
+      setState(() => _deletedIds.add(item.id));
+    }
+  }
+
   void _openItem(BotLibraryItem item) {
     if (item.isImage) {
       _openImageViewer(item);
@@ -200,8 +335,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       );
       return;
     }
-    if (item.isPdf && item.isArtifactHash) {
-      _openPdf(item);
+    if (item.isArtifactHash &&
+        _artifactPreviewExts.contains(item.extension.toLowerCase())) {
+      _openArtifactPreview(item);
       return;
     }
     _showDetails(item);
@@ -226,7 +362,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  void _openPdf(BotLibraryItem item) {
+  void _openArtifactPreview(BotLibraryItem item) {
     final entry = LibraryEntry(
       actionId: item.id,
       tool: item.tool,
@@ -281,13 +417,52 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 _DetailRow(label: 'Date', value: item.day),
                 _DetailRow(label: 'From', value: item.origin),
                 const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    await _shareItem(item);
-                  },
-                  icon: const Icon(Icons.share_outlined),
-                  label: const Text('Download / share'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        await _shareItem(item);
+                      },
+                      icon: const Icon(Icons.share_outlined),
+                      label: const Text('Download / share'),
+                    ),
+                    if (item.isArtifactHash)
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          _previewAsPdf(item);
+                        },
+                        icon: const Icon(Icons.picture_as_pdf_outlined),
+                        label: const Text('PDF preview'),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _askBot(item);
+                      },
+                      icon: const Icon(Icons.smart_toy_outlined),
+                      label: const Text('Ask a bot'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _renameItem(item);
+                      },
+                      icon: const Icon(Icons.edit_outlined),
+                      label: const Text('Rename'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _deleteItem(item);
+                      },
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('Delete'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -307,6 +482,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
       appBar: AppBar(
         title: const Text('Library'),
         actions: [
+          if (widget.onQuickJump != null)
+            IconButton(
+              tooltip: 'Quick Jump',
+              onPressed: widget.onQuickJump,
+              icon: const Icon(Icons.bolt_rounded),
+            ),
           IconButton(
             key: const Key('global-library-view-toggle'),
             tooltip: _viewMode == _LibraryViewMode.list
@@ -316,6 +497,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               _viewMode = _viewMode == _LibraryViewMode.list
                   ? _LibraryViewMode.grid
                   : _LibraryViewMode.list;
+              _savedViewMode = _viewMode;
             }),
             icon: Icon(
               _viewMode == _LibraryViewMode.list

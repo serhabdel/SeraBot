@@ -1289,7 +1289,7 @@ const MAIL_BRIDGE_JS: &str = r#"
     const el = document.activeElement;
     const tag = el && el.tagName;
     const typing = !!(el && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable))
-      || !!document.querySelector('.mp-sheet, .mail-dialog');
+      || !!document.querySelector('.mp-sheet, .mail-dialog, .sheet.open');
     const ctrl = e.ctrlKey || e.metaKey;
     if (!typing && ctrl && (e.key === 'a' || e.key === 'z')) e.preventDefault();
     dioxus.send({ kind: 'key', key: e.key, shift: e.shiftKey, ctrl: ctrl, alt: e.altKey, typing: typing });
@@ -1726,7 +1726,7 @@ pub fn MailView(session: Signal<Session>) -> Element {
                             let f_click = f.clone();
                             let (icon_name, label) = folder_icon_and_label(&f_name);
                             let active = !is_virtual_view && folder().eq_ignore_ascii_case(&f_name);
-                            let badge = if active && unread_count > 0 && label == "Inbox" {
+                            let badge = if unread_count > 0 && label == "Inbox" {
                                 Some(unread_count)
                             } else {
                                 None

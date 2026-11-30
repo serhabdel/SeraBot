@@ -337,6 +337,7 @@ fn choose_event_kind(current: &mut String, dirty: &mut bool, conversation: &str,
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
+    Home,
     Chat,
     Mail,
     Conversations,
@@ -361,7 +362,8 @@ pub enum Section {
 }
 
 impl Section {
-    pub const NAV: [Self; 7] = [
+    pub const NAV: [Self; 8] = [
+        Self::Home,
         Self::Chat,
         Self::Mail,
         Self::Tasks,
@@ -373,6 +375,7 @@ impl Section {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Home => "Home",
             Self::Chat => "Chat",
             Self::Mail => "Mail",
             Self::Conversations => "Conversations",
@@ -429,14 +432,17 @@ pub enum SettingsSection {
     Telegram,
     /// Web search/crawl switches (Tavily, Firecrawl) with API key status (0.28.0).
     WebSearch,
+    Safety,
     Usage,
     Logs,
+    Members,
+    Audit,
     Admin,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Self::Account,
         Self::Appearance,
         Self::Notifications,
@@ -449,8 +455,11 @@ impl SettingsSection {
         Self::Vault,
         Self::Telegram,
         Self::WebSearch,
+        Self::Safety,
         Self::Usage,
         Self::Logs,
+        Self::Members,
+        Self::Audit,
         Self::Admin,
         Self::About,
     ];
@@ -469,8 +478,11 @@ impl SettingsSection {
             Self::Vault => "Vault",
             Self::Telegram => "Telegram",
             Self::WebSearch => "Web search",
+            Self::Safety => "Approvals & Grants",
             Self::Usage => "Usage",
             Self::Logs => "Logs",
+            Self::Members => "Members",
+            Self::Audit => "Audit log",
             Self::Admin => "Admin",
             Self::About => "About",
         }
@@ -491,9 +503,12 @@ impl SettingsSection {
             Self::Vault => "Saved logins for the browser bot.",
             Self::Telegram => "Link a Telegram chat.",
             Self::WebSearch => "Web search and crawling switches.",
+            Self::Safety => "Pending approvals and standing grants.",
             Self::Usage => "Spending, tokens and limits.",
             Self::Logs => "Recent activity and errors.",
-            Self::Admin => "Members, invites and server settings.",
+            Self::Members => "Invite, enable and manage circle members.",
+            Self::Audit => "Security and tool execution audit trail.",
+            Self::Admin => "Server settings, backups and operations.",
             Self::About => "Version, updates and licences.",
         }
     }
@@ -513,8 +528,11 @@ impl SettingsSection {
             Self::Vault => "passwords credentials secrets browser logins",
             Self::Telegram => "bot link chat",
             Self::WebSearch => "tavily firecrawl search crawl",
+            Self::Safety => "approvals standing grants revoke permission security",
             Self::Usage => "cost budget tokens price spend",
             Self::Logs => "audit debug events errors",
+            Self::Members => "users circle invite disable enable",
+            Self::Audit => "audit security trail policy log",
             Self::Admin => "users members invite backup server",
             Self::About => "update version release licence",
         }
@@ -534,7 +552,13 @@ impl SettingsSection {
             | Self::Vault
             | Self::Telegram
             | Self::WebSearch => SettingsGroup::ConnectionsAndData,
-            Self::Usage | Self::Logs | Self::Admin | Self::About => SettingsGroup::System,
+            Self::Safety
+            | Self::Usage
+            | Self::Logs
+            | Self::Members
+            | Self::Audit
+            | Self::Admin
+            | Self::About => SettingsGroup::System,
         }
     }
 
@@ -545,7 +569,7 @@ impl SettingsSection {
 
     pub fn visible_with_memory(self, is_admin: bool, _mem0_available: bool) -> bool {
         match self {
-            Self::Admin => is_admin,
+            Self::Admin | Self::Members | Self::Audit => is_admin,
             _ => true,
         }
     }
@@ -6506,6 +6530,19 @@ impl Session {
 
     fn missing_section_op(&self) -> Option<Operation> {
         match self.section {
+            Section::Home => {
+                if !self.state.approvals_loaded {
+                    Some(Operation::Approvals)
+                } else if !self.state.conversations_loaded {
+                    Some(Operation::ListConversations {
+                        include_archived: false,
+                    })
+                } else if !self.state.tasks_loaded {
+                    Some(Operation::ListTasks)
+                } else {
+                    None
+                }
+            }
             Section::Chat => {
                 if !self.state.conversations_loaded {
                     Some(Operation::ListConversations {
@@ -8140,10 +8177,13 @@ mod tests {
                 .filter(|section| section.visible_with_memory(admin, mem0))
                 .count()
         };
-        assert_eq!(count(true, false), 16);
-        assert_eq!(count(false, false), 15);
-        assert_eq!(count(false, true), 15);
+        assert_eq!(count(true, false), 19);
+        assert_eq!(count(false, false), 16);
+        assert_eq!(count(false, true), 16);
         assert!(!SettingsSection::Admin.visible(false));
+        assert!(!SettingsSection::Members.visible(false));
+        assert!(!SettingsSection::Audit.visible(false));
+        assert!(SettingsSection::Safety.visible(false));
         assert!(SettingsSection::Memory.visible(false));
         assert!(SettingsSection::Memory.visible_with_memory(false, false));
     }
@@ -8174,10 +8214,11 @@ mod tests {
 
     #[test]
     fn nav_has_seven_focused_sections() {
-        assert_eq!(Section::NAV.len(), 7);
+        assert_eq!(Section::NAV.len(), 8);
         assert!(
             Section::NAV
                 == [
+                    Section::Home,
                     Section::Chat,
                     Section::Mail,
                     Section::Tasks,
@@ -9242,6 +9283,8 @@ mod backlog_tests {
                 accepts_turns: true,
                 last_message: None,
                 avatar_version: None,
+                branched_from: None,
+                branch_count: 0,
             });
         session.open_conversation("dir:analyst".into());
         assert_eq!(session.state.conversations[0].unread_count, 0);
@@ -9453,6 +9496,8 @@ mod backlog_tests {
                 accepts_turns: true,
                 last_message: None,
                 avatar_version: None,
+                branched_from: None,
+                branch_count: 0,
             });
         session.state.messages.push(Message {
             id: "m-1".into(),

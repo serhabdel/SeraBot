@@ -15,8 +15,8 @@
 //! * ambiguous local times (fall back) resolve to the earliest instant.
 
 use chrono::{
-    DateTime, Duration, MappedLocalTime, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat,
-    TimeZone, Utc,
+    DateTime, Datelike, Duration, MappedLocalTime, NaiveDate, NaiveDateTime, NaiveTime,
+    SecondsFormat, TimeZone, Utc, Weekday,
 };
 use chrono_tz::Tz;
 use rusqlite::{OptionalExtension, params};
@@ -159,9 +159,9 @@ fn routine_timezone(config: &Value, fallback: Tz) -> Tz {
 
 pub fn due_routines(store: &Store, now: DateTime<Utc>, fallback_tz: Tz) -> Result<Vec<DueRoutine>> {
     let connection = store.connection()?;
-    let routines: Vec<(String, String, String, String)> = {
+    let routines: Vec<(String, String, String, String, String)> = {
         let mut statement = connection.prepare(
-            "SELECT id, config_json, next_run_at, user_id
+            "SELECT id, kind, config_json, next_run_at, user_id
              FROM routines WHERE enabled = 1 ORDER BY name ASC",
         )?;
         let rows = statement.query_map([], |row| {
@@ -170,6 +170,7 @@ pub fn due_routines(store: &Store, now: DateTime<Utc>, fallback_tz: Tz) -> Resul
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()?
@@ -178,28 +179,92 @@ pub fn due_routines(store: &Store, now: DateTime<Utc>, fallback_tz: Tz) -> Resul
     let now_string = utc_string(now);
     let mut due = Vec::new();
 
-    for (id, config_json, next_run_at, user_id) in routines {
+    for (id, kind, config_json, next_run_at, user_id) in routines {
         // A future next_run_at means the routine has not become due yet.
         if parse_utc(&next_run_at).is_some_and(|next| next > now) {
             continue;
         }
 
         let config: Value = serde_json::from_str(&config_json).unwrap_or(Value::Null);
-        let Some(time) = config
-            .get("time")
-            .and_then(Value::as_str)
-            .and_then(|value| parse_time(value).ok())
-        else {
-            continue;
-        };
         let tz = routine_timezone(&config, fallback_tz);
-        let Some((_occurrence, local_date)) = latest_occurrence(now, time, tz) else {
-            continue;
+
+        let (occurrence_key, local_date_string, next_run_at) = match kind.as_str() {
+            "interval" => {
+                let minutes = config
+                    .get("interval_minutes")
+                    .or_else(|| config.get("minutes"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(60)
+                    .clamp(1, 10_080);
+                let occ = utc_string(now);
+                let local_date = now.with_timezone(&tz).format("%Y-%m-%d").to_string();
+                let next = utc_string(now + Duration::minutes(minutes));
+                (occ, local_date, next)
+            }
+            "weekdays" => {
+                let Some(time) = config
+                    .get("time")
+                    .and_then(Value::as_str)
+                    .and_then(|value| parse_time(value).ok())
+                else {
+                    continue;
+                };
+                const WEEKDAYS: [Weekday; 5] = [
+                    Weekday::Mon,
+                    Weekday::Tue,
+                    Weekday::Wed,
+                    Weekday::Thu,
+                    Weekday::Fri,
+                ];
+                let Some((_occurrence, local_date)) =
+                    latest_occurrence_for_days(now, time, tz, &WEEKDAYS)
+                else {
+                    continue;
+                };
+                let date_str = local_date.format("%Y-%m-%d").to_string();
+                let next = next_occurrence_for_days(now, time, tz, &WEEKDAYS)
+                    .map(utc_string)
+                    .unwrap_or_else(|| now_string.clone());
+                (date_str.clone(), date_str, next)
+            }
+            "weekly" => {
+                let Some(time) = config
+                    .get("time")
+                    .and_then(Value::as_str)
+                    .and_then(|value| parse_time(value).ok())
+                else {
+                    continue;
+                };
+                let days = parse_weekdays(config.get("days"));
+                let Some((_occurrence, local_date)) =
+                    latest_occurrence_for_days(now, time, tz, &days)
+                else {
+                    continue;
+                };
+                let date_str = local_date.format("%Y-%m-%d").to_string();
+                let next = next_occurrence_for_days(now, time, tz, &days)
+                    .map(utc_string)
+                    .unwrap_or_else(|| now_string.clone());
+                (date_str.clone(), date_str, next)
+            }
+            _ => {
+                let Some(time) = config
+                    .get("time")
+                    .and_then(Value::as_str)
+                    .and_then(|value| parse_time(value).ok())
+                else {
+                    continue;
+                };
+                let Some((_occurrence, local_date)) = latest_occurrence(now, time, tz) else {
+                    continue;
+                };
+                let date_str = local_date.format("%Y-%m-%d").to_string();
+                let next = next_occurrence(now, time, tz)
+                    .map(utc_string)
+                    .unwrap_or_else(|| now_string.clone());
+                (date_str.clone(), date_str, next)
+            }
         };
-        let local_date_string = local_date.format("%Y-%m-%d").to_string();
-        let next_run_at = next_occurrence(now, time, tz)
-            .map(utc_string)
-            .unwrap_or_else(|| now_string.clone());
 
         // One conditional statement both checks and claims. Concurrent
         // callers serialize in SQLite; only the first update sees a smaller
@@ -211,7 +276,7 @@ pub fn due_routines(store: &Store, now: DateTime<Utc>, fallback_tz: Tz) -> Resul
                  WHERE id = ?4 AND enabled = 1
                    AND (last_run_for IS NULL OR last_run_for < ?1)
                  RETURNING id, name, kind, config_json",
-                params![local_date_string, next_run_at, now_string, id],
+                params![occurrence_key, next_run_at, now_string, id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -307,6 +372,94 @@ fn next_occurrence(now: DateTime<Utc>, time: NaiveTime, tz: Tz) -> Option<DateTi
     }
     let tomorrow = today.checked_add_signed(Duration::days(1))?;
     resolve_local(tomorrow.and_time(time), tz).map(|value| value.with_timezone(&Utc))
+}
+
+fn parse_weekdays(raw: Option<&Value>) -> Vec<Weekday> {
+    let mut days = Vec::new();
+    if let Some(arr) = raw.and_then(Value::as_array) {
+        for item in arr {
+            let parsed = if let Some(s) = item.as_str() {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "mon" | "monday" => Some(Weekday::Mon),
+                    "tue" | "tuesday" => Some(Weekday::Tue),
+                    "wed" | "wednesday" => Some(Weekday::Wed),
+                    "thu" | "thursday" => Some(Weekday::Thu),
+                    "fri" | "friday" => Some(Weekday::Fri),
+                    "sat" | "saturday" => Some(Weekday::Sat),
+                    "sun" | "sunday" => Some(Weekday::Sun),
+                    _ => None,
+                }
+            } else if let Some(n) = item.as_u64() {
+                match n {
+                    0 | 7 => Some(Weekday::Sun),
+                    1 => Some(Weekday::Mon),
+                    2 => Some(Weekday::Tue),
+                    3 => Some(Weekday::Wed),
+                    4 => Some(Weekday::Thu),
+                    5 => Some(Weekday::Fri),
+                    6 => Some(Weekday::Sat),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(day) = parsed
+                && !days.contains(&day)
+            {
+                days.push(day);
+            }
+        }
+    }
+    if days.is_empty() {
+        days.push(Weekday::Mon);
+    }
+    days
+}
+
+fn latest_occurrence_for_days(
+    now: DateTime<Utc>,
+    time: NaiveTime,
+    tz: Tz,
+    allowed: &[Weekday],
+) -> Option<(DateTime<Utc>, NaiveDate)> {
+    let local_now = now.with_timezone(&tz);
+    let today = local_now.date_naive();
+    for offset in 0..=7 {
+        let date = today.checked_sub_signed(Duration::days(offset))?;
+        if !allowed.contains(&date.weekday()) {
+            continue;
+        }
+        if let Some(candidate) = resolve_local(date.and_time(time), tz) {
+            let candidate = candidate.with_timezone(&Utc);
+            if candidate <= now {
+                return Some((candidate, date));
+            }
+        }
+    }
+    None
+}
+
+fn next_occurrence_for_days(
+    now: DateTime<Utc>,
+    time: NaiveTime,
+    tz: Tz,
+    allowed: &[Weekday],
+) -> Option<DateTime<Utc>> {
+    let local_now = now.with_timezone(&tz);
+    let today = local_now.date_naive();
+    for offset in 0..=8 {
+        let date = today.checked_add_signed(Duration::days(offset))?;
+        if !allowed.contains(&date.weekday()) {
+            continue;
+        }
+        if let Some(candidate) = resolve_local(date.and_time(time), tz) {
+            let candidate = candidate.with_timezone(&Utc);
+            if candidate > now {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 /// Claim due `scheduled_mail` rows (`status = 'pending'` and `send_at <= now_unix`),
@@ -799,5 +952,55 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM routines", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn due_routines_supports_weekdays_weekly_and_interval() {
+        let store = Store::open_in_memory(384).unwrap();
+        let admin = store.admin_user_id().unwrap();
+        let conn = store.connection().unwrap();
+        let past = utc_string(Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap());
+        let now_str = utc_string(Utc::now());
+
+        // 2026-10-31 is Saturday.
+        let saturday = Utc.with_ymd_and_hms(2026, 10, 31, 10, 0, 0).unwrap();
+
+        conn.execute(
+            "INSERT INTO routines(id, name, kind, enabled, next_run_at, last_run_for, config_json, created_at, updated_at, user_id)
+             VALUES ('r-wd', 'wd', 'weekdays', 1, ?1, NULL, '{\"time\":\"08:00\",\"timezone\":\"UTC\"}', ?2, ?2, ?3)",
+            params![past, now_str, admin],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO routines(id, name, kind, enabled, next_run_at, last_run_for, config_json, created_at, updated_at, user_id)
+             VALUES ('r-wk', 'wk', 'weekly', 1, ?1, NULL, '{\"time\":\"08:00\",\"timezone\":\"UTC\",\"days\":[\"sat\"]}', ?2, ?2, ?3)",
+            params![past, now_str, admin],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO routines(id, name, kind, enabled, next_run_at, last_run_for, config_json, created_at, updated_at, user_id)
+             VALUES ('r-iv', 'iv', 'interval', 1, ?1, NULL, '{\"interval_minutes\":15,\"timezone\":\"UTC\"}', ?2, ?2, ?3)",
+            params![past, now_str, admin],
+        )
+        .unwrap();
+        drop(conn);
+
+        let due = due_routines(&store, saturday, rome()).unwrap();
+        assert_eq!(due.len(), 3);
+
+        let wd = due.iter().find(|r| r.name == "wd").unwrap();
+        assert_eq!(wd.scheduled_for_local_date, "2026-10-30"); // Friday
+        let wk = due.iter().find(|r| r.name == "wk").unwrap();
+        assert_eq!(wk.scheduled_for_local_date, "2026-10-31"); // Saturday
+
+        // Interval should now have next_run_at 15 minutes in the future, so not due 5m later.
+        let later_5m = saturday + Duration::minutes(5);
+        assert!(due_routines(&store, later_5m, rome()).unwrap().is_empty());
+
+        // And due again 16 minutes later.
+        let later_16m = saturday + Duration::minutes(16);
+        let due_again = due_routines(&store, later_16m, rome()).unwrap();
+        assert_eq!(due_again.len(), 1);
+        assert_eq!(due_again[0].name, "iv");
     }
 }

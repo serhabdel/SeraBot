@@ -24,6 +24,15 @@ pub fn safe_user_segment(user_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
+pub fn dir(config: &crate::config::Config, user_id: &str) -> Result<PathBuf> {
+    if !safe_user_segment(user_id) {
+        return Err(SeraError::Forbidden(
+            "the account id is not a safe inbox directory name".into(),
+        ));
+    }
+    Ok(config.path(&config.documents.watch_dir).join(user_id))
+}
+
 /// Resolve `value`, an inbox path such as `<user_id>/local/report.pdf`, to an
 /// existing path inside `<inbox>/<user_id>/`.
 ///

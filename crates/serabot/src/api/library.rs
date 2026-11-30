@@ -49,6 +49,9 @@ pub(super) fn routes() -> Router<Arc<ApiState>> {
         .layer(DefaultBodyLimit::max(MAX_ARTIFACT_BYTES + 4096))
         .layer(RequestBodyLimitLayer::new(MAX_ARTIFACT_BYTES + 4096))
         .route("/v1/library", get(list))
+        .route("/v1/library/{hash}", patch(patch_item).delete(delete_item))
+        .route("/v1/library/{hash}/index", post(index_item))
+        .route("/v1/library/{hash}/attach", post(attach_item))
         .route("/v1/library/preview-doc", get(preview_doc))
         .route("/v1/library/thumbnail", get(thumbnail))
 }
@@ -72,21 +75,28 @@ fn mirror_of(state: &ApiState) -> LibraryMirror {
     LibraryMirror::new((*state.config).clone(), state.onedrive.clone())
 }
 
-fn item_json(state: &ApiState, row: &LibraryItemRow) -> Value {
+fn item_json(
+    state: &ApiState,
+    row: &LibraryItemRow,
+    override_meta: Option<&crate::store::LibraryMetaRow>,
+) -> Value {
     let meta = state.artifacts.meta(&row.hash).ok();
     let filename = meta
         .as_ref()
         .map(|meta| meta.filename.clone())
         .unwrap_or_else(|| row.filename.clone());
+    let name = override_meta
+        .and_then(|m| m.display_name.clone())
+        .or_else(|| row.title.clone())
+        .or_else(|| meta.as_ref().map(|meta| meta.title.clone()))
+        .or_else(|| Some(filename.clone()));
+    let tags = override_meta.map(|m| m.tags.clone()).unwrap_or_default();
     json!({
         "kind": row.kind,
         "id": row.hash,
         "tool": row.tool,
-        "name": row
-            .title
-            .clone()
-            .or_else(|| meta.as_ref().map(|meta| meta.title.clone()))
-            .or_else(|| Some(filename.clone())),
+        "name": name,
+        "tags": tags,
         "filename": filename,
         "mime": crate::util::mime_for_filename(&filename),
         "size_bytes": state.artifacts.size(&row.hash).ok(),
@@ -104,7 +114,16 @@ async fn list(
 ) -> Result<Json<Value>> {
     ensure_enabled(&state)?;
     let rows = state.store.list_library_items(&user.id, 500)?;
-    let items: Vec<Value> = rows.iter().map(|row| item_json(&state, row)).collect();
+    let meta_map = state.store.get_library_meta_map(&user.id)?;
+    let items: Vec<Value> = rows
+        .iter()
+        .filter(|row| {
+            meta_map
+                .get(&row.hash)
+                .is_none_or(|m| m.deleted_at.is_none())
+        })
+        .map(|row| item_json(&state, row, meta_map.get(&row.hash)))
+        .collect();
     let mirror = mirror_of(&state);
     Ok(Json(json!({
         "enabled": true,
@@ -219,7 +238,7 @@ async fn upload(
         created_at: stored.meta.created_at,
     };
     Json(json!({
-        "item": item_json(&state, &row),
+        "item": item_json(&state, &row, None),
         "onedrive": onedrive,
     }))
     .into_response()
@@ -625,4 +644,190 @@ fn thumbnail_response(content_type: &str, bytes: Vec<u8>) -> Response {
         Body::from(bytes),
     )
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchLibraryItemRequest {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+}
+
+async fn patch_item(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(hash): Path<String>,
+    Json(request): Json<PatchLibraryItemRequest>,
+) -> Result<Json<Value>> {
+    ensure_enabled(&state)?;
+    if !state.store.user_owns_artifact(&user.id, &hash)? {
+        return Err(SeraError::NotFound(format!("library item {hash}")));
+    }
+    if let Some(name) = request.display_name.as_deref() {
+        if name.chars().count() > 160 || name.chars().any(char::is_control) {
+            return Err(SeraError::Validation("invalid display_name".into()));
+        }
+        state.runtime.scan_owner_output(&user.id, name)?;
+    }
+    if let Some(tags) = &request.tags {
+        if tags.len() > 20 {
+            return Err(SeraError::Validation("at most 20 tags allowed".into()));
+        }
+        for tag in tags {
+            if tag.chars().count() > 48 || tag.chars().any(char::is_control) {
+                return Err(SeraError::Validation("invalid tag".into()));
+            }
+            state.runtime.scan_owner_output(&user.id, tag)?;
+        }
+    }
+    let meta = state.store.upsert_library_meta(
+        &user.id,
+        &hash,
+        request.display_name.as_deref(),
+        request.tags.as_deref(),
+    )?;
+    state.store.record_audit(
+        &user.id,
+        "library.updated",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({"hash": hash})),
+    )?;
+    Ok(Json(json!({
+        "hash": meta.sha256,
+        "display_name": meta.display_name,
+        "tags": meta.tags,
+    })))
+}
+
+async fn delete_item(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(hash): Path<String>,
+) -> Result<Json<Value>> {
+    ensure_enabled(&state)?;
+    if !state.store.user_owns_artifact(&user.id, &hash)? {
+        return Err(SeraError::NotFound(format!("library item {hash}")));
+    }
+    state.store.mark_library_deleted(&user.id, &hash, true)?;
+    state.store.record_audit(
+        &user.id,
+        "library.deleted",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({"hash": hash})),
+    )?;
+    Ok(Json(json!({"deleted": hash})))
+}
+
+async fn index_item(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(hash): Path<String>,
+) -> Result<Json<Value>> {
+    ensure_enabled(&state)?;
+    if !state.store.user_owns_artifact(&user.id, &hash)? {
+        return Err(SeraError::NotFound(format!("library item {hash}")));
+    }
+    let artifact = state.artifacts.load(&hash)?;
+    let clean_name = crate::util::sanitize_filename(&artifact.filename);
+    let inbox_dir = crate::user_inbox::dir(&state.config, &user.id)?;
+    tokio::fs::create_dir_all(&inbox_dir).await?;
+    let target = inbox_dir.join(format!("lib_{}_{}", &hash[..hash.len().min(8)], clean_name));
+    tokio::fs::write(&target, &artifact.bytes).await?;
+    let embedder = crate::embeddings::LazyEmbedder::new(
+        &state.config.embeddings,
+        state.config.path(&state.config.embeddings.cache_dir),
+    );
+    let result = crate::documents::ingest_file(
+        &state.store,
+        &user.id,
+        &embedder,
+        &target,
+        &state.config.documents,
+        Some(&state.config),
+    )
+    .await?;
+    state.store.record_audit(
+        &user.id,
+        "library.indexed",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({"hash": hash, "document_id": result.document_id, "chunks": result.chunks})),
+    )?;
+    Ok(Json(json!({
+        "document_id": result.document_id,
+        "pages": result.pages,
+        "chunks": result.chunks,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachLibraryItemRequest {
+    conversation_id: String,
+}
+
+async fn attach_item(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(hash): Path<String>,
+    Json(request): Json<AttachLibraryItemRequest>,
+) -> Result<Json<Value>> {
+    ensure_enabled(&state)?;
+    if !state.store.user_owns_artifact(&user.id, &hash)? {
+        return Err(SeraError::NotFound(format!("library item {hash}")));
+    }
+    if state
+        .store
+        .get_conversation(&user.id, &request.conversation_id)?
+        .is_none()
+    {
+        return Err(SeraError::NotFound(format!(
+            "conversation {}",
+            request.conversation_id
+        )));
+    }
+    let artifact = state.artifacts.load(&hash)?;
+    let meta = state.artifacts.meta(&hash).ok();
+    let title = meta
+        .as_ref()
+        .map(|m| m.title.clone())
+        .unwrap_or_else(|| artifact.filename.clone());
+    state.store.record_conversation_artifact(
+        &user.id,
+        &request.conversation_id,
+        None,
+        "library_attach",
+        &hash,
+        &artifact.filename,
+        Some(&title),
+    )?;
+    state.store.record_audit(
+        &user.id,
+        "library.attached",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({"hash": hash, "conversation_id": request.conversation_id})),
+    )?;
+    Ok(Json(json!({
+        "attached": true,
+        "hash": hash,
+        "conversation_id": request.conversation_id,
+        "filename": artifact.filename,
+    })))
 }

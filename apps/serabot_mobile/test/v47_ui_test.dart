@@ -44,6 +44,23 @@ Hosting,99
       expect(sheets[1].rows.first, ['Hosting', '99']);
     });
 
+    test('parseSpreadsheetSheets parses Sheet: Name (range) and pipe rows', () {
+      const raw = '''
+Sheet: Data (A1:B3)
+Item | Qty
+widgets | 5
+bolts | 12
+''';
+      final sheets = parseSpreadsheetSheets(raw, filename: 'inv.xlsx');
+      expect(sheets, hasLength(1));
+      expect(sheets[0].name, 'Data');
+      expect(sheets[0].headers, ['Item', 'Qty']);
+      expect(sheets[0].rows, [
+        ['widgets', '5'],
+        ['bolts', '12'],
+      ]);
+    });
+
     test('parsePresentationSlides parses slide markers', () {
       const raw = '''
 === Slide 1 ===
@@ -103,6 +120,17 @@ Body paragraph here.
         title: 'Daily plan',
       );
       expect(smartConversationTitle(named), 'Daily plan');
+
+      const withAttach = ConversationSummary(
+        id: 'dir:chat-998877',
+        kind: 'direct',
+        title: 'dir:chat-998877',
+        lastMessage: LastMessage(
+          role: 'user',
+          text: '[The user attached report.pdf]\nReview the Q1 numbers',
+        ),
+      );
+      expect(smartConversationTitle(withAttach), 'Review the Q1 numbers');
     });
   });
 

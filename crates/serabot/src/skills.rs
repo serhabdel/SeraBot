@@ -107,6 +107,12 @@ impl SkillCatalog {
         self.skills.keys().cloned().collect()
     }
 
+    pub fn get(&self, id: &str) -> Option<(SkillSummary, String)> {
+        self.skills
+            .get(id)
+            .map(|r| (r.summary.clone(), r.body.clone()))
+    }
+
     pub fn summaries(&self) -> Vec<SkillSummary> {
         self.skills
             .values()

@@ -559,32 +559,309 @@ fn clip_to_block(text: &str) -> (String, bool) {
 ///
 /// The range is bounded: more than [`MAX_READ_BLOCKS`] blocks is an error that
 /// names the range, never a silent truncation.
+fn unescape_xml_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|&i| i <= 12) {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract text from `<w:t>` and `<a:t>` elements in a WordprocessingML part,
+/// preserving paragraph breaks on `</w:p>` and `</a:p>`.
+fn extract_wt_text_runs(xml: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(lt) = rest.find('<') {
+        let after_lt = &rest[lt + 1..];
+        let Some(gt) = after_lt.find('>') else {
+            break;
+        };
+        let tag = after_lt[..gt].trim();
+        let after_tag = &after_lt[gt + 1..];
+        let tag_name = tag.split_whitespace().next().unwrap_or("");
+        if tag_name == "/w:p" || tag_name == "/a:p" {
+            if !out.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            rest = after_tag;
+            continue;
+        }
+        if tag_name.starts_with("w:br") || tag_name.starts_with("w:cr") {
+            if !out.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            rest = after_tag;
+            continue;
+        }
+        if tag_name.starts_with("w:tab") {
+            if !out.is_empty() && !out.ends_with(['\n', ' ', '\t']) {
+                out.push(' ');
+            }
+            rest = after_tag;
+            continue;
+        }
+        let close_tag = if !tag.ends_with('/') && (tag_name == "w:t" || tag_name == "a:t") {
+            Some(if tag_name == "w:t" {
+                "</w:t>"
+            } else {
+                "</a:t>"
+            })
+        } else {
+            None
+        };
+        if let Some(end_marker) = close_tag
+            && let Some(end_idx) = after_tag.find(end_marker)
+        {
+            let run = unescape_xml_entities(&after_tag[..end_idx]);
+            if !run.is_empty() {
+                out.push_str(&run);
+            }
+            rest = &after_tag[end_idx + end_marker.len()..];
+            continue;
+        }
+        rest = after_tag;
+    }
+    out.trim().to_owned()
+}
+
+/// Extract headers, footers, footnotes/endnotes, and `<w:t>`/`<a:t>` fallback lines
+/// (such as text boxes, SDTs, and SmartArt) not already present in `body_lines`.
+fn extract_extra_docx_parts(
+    bytes: &[u8],
+    body_lines: &std::collections::HashSet<String>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let Ok(mut archive) = open_archive(bytes) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let mut header_names = Vec::new();
+    let mut footer_names = Vec::new();
+    let mut footnote_names = Vec::new();
+    let mut diagram_names = Vec::new();
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index_raw(index) else {
+            continue;
+        };
+        let name = entry.name().to_owned();
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("word/header") && lower.ends_with(".xml") {
+            header_names.push(name);
+        } else if lower.starts_with("word/footer") && lower.ends_with(".xml") {
+            footer_names.push(name);
+        } else if (lower == "word/footnotes.xml" || lower == "word/endnotes.xml")
+            && lower.ends_with(".xml")
+        {
+            footnote_names.push(name);
+        } else if lower.starts_with("word/diagrams/data") && lower.ends_with(".xml") {
+            diagram_names.push(name);
+        }
+    }
+    header_names.sort();
+    footer_names.sort();
+    footnote_names.sort();
+    diagram_names.sort();
+
+    let mut headers = Vec::new();
+    for name in header_names {
+        if let Ok(Some(xml)) = read_part(&mut archive, &name, MAX_RELS_PART_BYTES) {
+            let text = extract_wt_text_runs(&xml);
+            if !text.is_empty() {
+                headers.push(text);
+            }
+        }
+    }
+
+    let mut footers_and_notes = Vec::new();
+    for name in footer_names.into_iter().chain(footnote_names) {
+        if let Ok(Some(xml)) = read_part(&mut archive, &name, MAX_RELS_PART_BYTES) {
+            let text = extract_wt_text_runs(&xml);
+            if !text.is_empty() {
+                footers_and_notes.push(text);
+            }
+        }
+    }
+
+    let mut fallback = Vec::new();
+    let mut seen = body_lines.clone();
+    for name in std::iter::once("word/document.xml".to_owned()).chain(diagram_names) {
+        if let Ok(Some(xml)) = read_part(&mut archive, &name, MAX_RELS_PART_BYTES) {
+            let text = extract_wt_text_runs(&xml);
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+                    fallback.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+
+    (headers, footers_and_notes, fallback)
+}
+
+fn is_heading_paragraph(paragraph: &Paragraph) -> bool {
+    let Some(style) = paragraph.props.style.as_deref() else {
+        return false;
+    };
+    let lower = style.trim().to_ascii_lowercase();
+    lower == "title" || lower.starts_with("heading")
+}
+
+fn append_bounded_line(
+    out: &mut String,
+    written: &mut usize,
+    max_chars: usize,
+    text: &str,
+) -> bool {
+    if *written >= max_chars {
+        return false;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let remaining = max_chars.saturating_sub(*written);
+    let chars = trimmed.chars().count();
+    if chars < remaining {
+        out.push_str(trimmed);
+        out.push('\n');
+        *written += chars + 1;
+        true
+    } else {
+        if remaining > 1 {
+            let clipped: String = trimmed.chars().take(remaining - 1).collect();
+            *written += clipped.chars().count() + 1;
+            out.push_str(&clipped);
+            out.push('\n');
+        } else {
+            *written = max_chars;
+        }
+        false
+    }
+}
+
 /// Full text of a document, bounded by `max_chars`, for indexing.
 ///
 /// `docx_read` is capped at 50 blocks per call because it returns structured
 /// data to a model. Indexing needs the whole body in one pass, so this walks
-/// the document once and stops at the character budget.
+/// the document once and stops at the character budget, including headers,
+/// footers, footnotes, and `<w:t>` fallback text.
 pub fn plain_text(bytes: &[u8], max_chars: usize) -> Result<String> {
-    let document = load(bytes)?;
+    let pages = extract_section_pages(bytes, max_chars)?;
     let mut out = String::new();
-    // Characters written so far, counted once per block rather than per check.
+    for (_, page_text) in pages {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&page_text);
+    }
+    Ok(out)
+}
+
+/// Extract per-section/heading pages as `(1-based page number, text)` for
+/// indexing. Includes headers, footers, footnotes, and `<w:t>` fallback text
+/// (text boxes, SDTs, SmartArt).
+pub fn extract_section_pages(bytes: &[u8], max_chars: usize) -> Result<Vec<(usize, String)>> {
+    let document = load(bytes)?;
+    if max_chars == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut body_lines = std::collections::HashSet::new();
+    let mut sections: Vec<String> = Vec::new();
+    let mut current = String::new();
     let mut written = 0usize;
+
     for block in &document.body {
         if written >= max_chars {
             break;
         }
-        let text = match block.as_ref() {
-            Block::Para(paragraph) => paragraph.plain_text(),
-            Block::Table(table) => table_text(table),
+        let (is_heading, text) = match block.as_ref() {
+            Block::Para(paragraph) => (is_heading_paragraph(paragraph), paragraph.plain_text()),
+            Block::Table(table) => (false, table_text(table)),
         };
         if text.trim().is_empty() {
             continue;
         }
-        written += text.chars().count() + 1;
-        out.push_str(&text);
-        out.push('\n');
+        for line in text.lines() {
+            let t = line.trim();
+            if !t.is_empty() {
+                body_lines.insert(t.to_owned());
+            }
+        }
+        if is_heading && !current.trim().is_empty() {
+            sections.push(std::mem::take(&mut current));
+        }
+        if !append_bounded_line(&mut current, &mut written, max_chars, &text) {
+            break;
+        }
     }
-    Ok(out)
+
+    let (headers, footers_and_notes, fallback) = extract_extra_docx_parts(bytes, &body_lines);
+    if !headers.is_empty() && written < max_chars {
+        let mut header_block = String::new();
+        for h in headers {
+            if !append_bounded_line(&mut header_block, &mut written, max_chars, &h) {
+                break;
+            }
+        }
+        if !header_block.is_empty() {
+            if sections.is_empty() {
+                current = format!("{header_block}{current}");
+            } else {
+                sections[0] = format!("{header_block}{}", sections[0]);
+            }
+        }
+    }
+    for extra in footers_and_notes.into_iter().chain(fallback) {
+        if written >= max_chars {
+            break;
+        }
+        if !append_bounded_line(&mut current, &mut written, max_chars, &extra) {
+            break;
+        }
+    }
+
+    if !current.trim().is_empty() {
+        sections.push(current);
+    }
+
+    Ok(sections
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| (index + 1, text))
+        .collect())
 }
 
 pub fn read_blocks(bytes: &[u8], from: usize, to: usize) -> Result<DocxText> {
@@ -1535,6 +1812,11 @@ impl Tool for DocxImportTool {
                 (stored.hash, stored.filename, info, None)
             }
             (None, Some(hash)) => {
+                if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+                    return Err(SeraError::Forbidden(
+                        "that artifact does not belong to this account".into(),
+                    ));
+                }
                 let stored = self.artifacts.load(&hash)?;
                 if !stored.filename.to_ascii_lowercase().ends_with(".docx") {
                     return Err(invalid("artifact is not a .docx document"));
@@ -1672,6 +1954,11 @@ impl Tool for DocxPdfTool {
                 (stored.bytes, stored.filename, stored.hash)
             }
             (None, Some(hash)) => {
+                if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+                    return Err(SeraError::Forbidden(
+                        "that artifact does not belong to this account".into(),
+                    ));
+                }
                 let stored = self.artifacts.load(&hash)?;
                 if !stored.filename.to_ascii_lowercase().ends_with(".docx") {
                     return Err(invalid("artifact is not a .docx document"));
@@ -1757,13 +2044,85 @@ fn pdf_filename(source: &str) -> String {
     format!("{stem}.pdf")
 }
 
+fn resolve_docx_source(
+    artifacts: &ArtifactStore,
+    store: &Store,
+    inbox: &std::path::Path,
+    args: &Value,
+    user_id: &str,
+) -> Result<(Vec<u8>, String, Option<String>)> {
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let artifact = args
+        .get("artifact")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (path, artifact) {
+        (Some(path), None) => {
+            let resolved = crate::user_inbox::resolve(inbox, user_id, path)?;
+            let is_docx = resolved
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"));
+            if !is_docx {
+                return Err(invalid("unsupported document type; use .docx"));
+            }
+            let meta = std::fs::metadata(&resolved)?;
+            if meta.len() > MAX_DOCX_BYTES as u64 {
+                return Err(invalid("document exceeds the 32 MiB limit"));
+            }
+            let bytes = std::fs::read(&resolved)?;
+            let filename = resolved
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("document.docx")
+                .to_owned();
+            Ok((bytes, filename, None))
+        }
+        (None, Some(hash)) => {
+            if !store.user_owns_artifact(user_id, hash)? {
+                return Err(SeraError::Forbidden(
+                    "that artifact does not belong to this account".into(),
+                ));
+            }
+            let stored = artifacts.load(hash)?;
+            if !stored.filename.to_ascii_lowercase().ends_with(".docx") {
+                return Err(invalid("artifact is not a .docx document"));
+            }
+            if stored.bytes.len() > MAX_DOCX_BYTES {
+                return Err(invalid("document exceeds the 32 MiB limit"));
+            }
+            Ok((stored.bytes, stored.filename, Some(stored.hash)))
+        }
+        (Some(_), Some(_)) => Err(invalid("provide either path or artifact, not both")),
+        (None, None) => Err(invalid("path or artifact is required")),
+    }
+}
+
 pub struct DocxInspectTool {
     artifacts: Arc<ArtifactStore>,
+    store: Store,
+    inbox: PathBuf,
 }
 
 impl DocxInspectTool {
-    pub fn new(artifacts: Arc<ArtifactStore>) -> Self {
-        Self { artifacts }
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        let inbox = inbox.into();
+        std::fs::create_dir_all(&inbox)?;
+        let inbox = inbox.canonicalize()?;
+        Ok(Self {
+            artifacts,
+            store,
+            inbox,
+        })
     }
 }
 
@@ -1773,48 +2132,55 @@ impl Tool for DocxInspectTool {
         ToolSpec {
             name: "docx_inspect".into(),
             description:
-                "Inspect a .docx artifact and return its addressable blocks. A block is a \
-                 paragraph or a table, numbered from 0 in document order; each entry carries the \
-                 index, kind, style, a text preview, `chars` (the block's real character count), \
-                 and whether it holds an image. A preview shorter than `chars` means the block was \
-                 cut: call `docx_read` for the full text before editing it. Packages with macros, \
-                 ActiveX parts, remote references, or a password are rejected."
+                "Inspect a .docx by inbox path or artifact hash and return its addressable blocks. \
+                 A block is a paragraph or a table, numbered from 0 in document order; each entry \
+                 carries the index, kind, style, a text preview, `chars` (the block's real \
+                 character count), and whether it holds an image. A preview shorter than `chars` \
+                 means the block was cut: call `docx_read` for the full text before editing it. \
+                 Packages with macros, ActiveX parts, remote references, or a password are \
+                 rejected."
                     .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
                     "artifact": {"type": "string", "description": "Artifact hash of the .docx"}
                 },
-                "required": ["artifact"],
                 "additionalProperties": false
             }),
             external_effect: false,
         }
     }
 
-    async fn execute(&self, args: Value, _context: &ToolContext) -> Result<ToolOutput> {
-        reject_unknown_keys(&args, &["artifact"])?;
-        let hash = required_artifact(&args)?;
-        let stored = self.artifacts.load(&hash)?;
-        let artifact_hash = stored.hash.clone();
-        let filename = stored.filename.clone();
-        let bytes = stored.bytes;
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        reject_unknown_keys(&args, &["path", "artifact"])?;
+        let (bytes, filename, artifact_hash) = resolve_docx_source(
+            &self.artifacts,
+            &self.store,
+            &self.inbox,
+            &args,
+            &context.user_id,
+        )?;
         let info = tokio::task::spawn_blocking(move || inspect(&bytes))
             .await
             .map_err(|error| SeraError::Internal(format!("DOCX task failed: {error}")))??;
         let data = serde_json::to_value(&info)?;
+        let artifact_line = artifact_hash
+            .as_deref()
+            .map(|h| format!("\nartifact: {h}"))
+            .unwrap_or_default();
         let content = format!(
-            "blocks: {}\nimages: {}\ntables: {}\nartifact: {}\n\n{}",
+            "blocks: {}\nimages: {}\ntables: {}{}\n\n{}",
             info.block_count,
             info.images,
             info.tables,
-            artifact_hash,
+            artifact_line,
             block_listing(&info)
         );
         Ok(ToolOutput {
             content,
             data: Some(data),
-            artifact_hash: Some(artifact_hash),
+            artifact_hash,
             filename: Some(filename),
             ..ToolOutput::default()
         })
@@ -1823,11 +2189,24 @@ impl Tool for DocxInspectTool {
 
 pub struct DocxReadTool {
     artifacts: Arc<ArtifactStore>,
+    store: Store,
+    inbox: PathBuf,
 }
 
 impl DocxReadTool {
-    pub fn new(artifacts: Arc<ArtifactStore>) -> Self {
-        Self { artifacts }
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        let inbox = inbox.into();
+        std::fs::create_dir_all(&inbox)?;
+        let inbox = inbox.canonicalize()?;
+        Ok(Self {
+            artifacts,
+            store,
+            inbox,
+        })
     }
 }
 
@@ -1938,37 +2317,43 @@ impl Tool for DocxReadTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "path": {"type": "string", "description": "Path relative to the configured inbox"},
                     "artifact": {"type": "string", "description": "Artifact hash of the .docx"},
                     "block": {"type": "integer", "description": "A single zero-based block index"},
                     "from": {"type": "integer", "description": "First block index of an inclusive range"},
                     "to": {"type": "integer", "description": "Last block index of an inclusive range"}
                 },
-                "required": ["artifact"],
                 "additionalProperties": false
             }),
             external_effect: false,
         }
     }
 
-    async fn execute(&self, args: Value, _context: &ToolContext) -> Result<ToolOutput> {
-        reject_unknown_keys(&args, &["artifact", "block", "from", "to"])?;
-        let hash = required_artifact(&args)?;
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        reject_unknown_keys(&args, &["path", "artifact", "block", "from", "to"])?;
         let (from, to) = match read_selection(&args)? {
             Selection::Single(index) => (index, index),
             Selection::Range(from, to) => (from, to),
         };
-        let stored = self.artifacts.load(&hash)?;
-        let artifact_hash = stored.hash.clone();
-        let filename = stored.filename.clone();
-        let bytes = stored.bytes;
+        let (bytes, filename, artifact_hash) = resolve_docx_source(
+            &self.artifacts,
+            &self.store,
+            &self.inbox,
+            &args,
+            &context.user_id,
+        )?;
         let text = tokio::task::spawn_blocking(move || read_blocks(&bytes, from, to))
             .await
             .map_err(|error| SeraError::Internal(format!("DOCX task failed: {error}")))??;
         let data = serde_json::to_value(&text)?;
+        let artifact_line = artifact_hash
+            .as_deref()
+            .map(|h| format!("\nartifact: {h}"))
+            .unwrap_or_default();
         Ok(ToolOutput {
-            content: format!("{}\nartifact: {artifact_hash}", block_text_listing(&text)),
+            content: format!("{}{artifact_line}", block_text_listing(&text)),
             data: Some(data),
-            artifact_hash: Some(artifact_hash),
+            artifact_hash,
             filename: Some(filename),
             ..ToolOutput::default()
         })
@@ -2044,6 +2429,11 @@ impl Tool for DocxEditTool {
                 "ops contains {} operations; the limit is {MAX_OPS}",
                 ops.len()
             )));
+        }
+        if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+            return Err(SeraError::Forbidden(
+                "that artifact does not belong to this account".into(),
+            ));
         }
         let source = self.artifacts.load(&hash)?;
         let filename = optional_filename(&args, || {
@@ -2613,10 +3003,24 @@ mod tests {
             )
             .expect("the fixture is stored")
             .hash;
+        let store = Store::open_in_memory(384).expect("an in-memory store");
+        let owner_ctx = context("docx_read");
+        store
+            .record_conversation_artifact(
+                &owner_ctx.user_id,
+                "conv-test",
+                None,
+                "docx_build",
+                &hash,
+                "long.docx",
+                Some("Long Fixture"),
+            )
+            .expect("ownership recorded");
+        let tool = DocxReadTool::new(artifacts.clone(), store, directory.path().join("inbox"))
+            .expect("the read tool");
         let files_before = std::fs::read_dir(directory.path())
             .expect("the store is readable")
             .count();
-        let tool = DocxReadTool::new(artifacts.clone());
 
         let output = tool
             .execute(json!({"artifact": hash, "block": 1}), &context("docx_read"))
@@ -2956,15 +3360,19 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let artifacts = Arc::new(ArtifactStore::new(directory.path()).expect("an artifact store"));
         let store = Store::open_in_memory(384).expect("an in-memory store");
+        let inbox = directory.path().join("inbox");
         let mut registry = ToolRegistry::default();
         registry
             .register(DocxBuildTool::new(artifacts.clone(), store.clone()))
             .expect("the build tool registers");
         registry
-            .register(DocxInspectTool::new(artifacts.clone()))
+            .register(
+                DocxInspectTool::new(artifacts.clone(), store.clone(), &inbox)
+                    .expect("the inspect tool registers"),
+            )
             .expect("the inspect tool registers");
         registry
-            .register(DocxEditTool::new(artifacts.clone(), store))
+            .register(DocxEditTool::new(artifacts.clone(), store.clone()))
             .expect("the edit tool registers");
         assert!(registry.is_registered("docx_build"));
         assert!(registry.is_registered("docx_inspect"));
@@ -2977,6 +3385,17 @@ mod tests {
             .await
             .expect("the fixture builds through the tool");
         let built_hash = built.artifact_hash.expect("a built artifact hash");
+        store
+            .record_conversation_artifact(
+                crate::store::ADMIN_USER_ID,
+                "conv-test",
+                None,
+                "docx_build",
+                &built_hash,
+                "synthetic-report.docx",
+                Some("Synthetic Report"),
+            )
+            .expect("ownership recorded");
         assert_eq!(
             built.filename.as_deref(),
             Some("synthetic-report.docx"),
@@ -3108,5 +3527,168 @@ mod tests {
         assert_eq!(paragraph.props.style.as_deref(), Some("Heading1"));
         assert_eq!(paragraph.runs.len(), 1);
         assert_eq!(paragraph.runs[0].props.bold, Some(true));
+    }
+
+    #[tokio::test]
+    async fn user_b_cannot_read_or_inspect_user_a_docx_artifact() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let artifacts = Arc::new(ArtifactStore::new(directory.path()).expect("an artifact store"));
+        let store = Store::open_in_memory(384).expect("an in-memory store");
+        let inbox = directory.path().join("inbox");
+
+        let built = build(&spec()).expect("fixture builds");
+        let hash = artifacts
+            .save(
+                &built,
+                "secret-a.docx",
+                ArtifactMeta {
+                    title: "Secret A".into(),
+                    filename: "secret-a.docx".into(),
+                    language: Language::En,
+                    source_artifact: None,
+                    created_at: Utc::now(),
+                },
+            )
+            .expect("artifact saved")
+            .hash;
+        store
+            .record_conversation_artifact(
+                crate::store::ADMIN_USER_ID,
+                "conv-a",
+                None,
+                "docx_build",
+                &hash,
+                "secret-a.docx",
+                Some("Secret A"),
+            )
+            .expect("ownership recorded for user-a");
+
+        let user_b_ctx = ToolContext {
+            user_id: "user-b".into(),
+            actor: "user-b".into(),
+            ..context("docx_read")
+        };
+
+        let read_tool = DocxReadTool::new(artifacts.clone(), store.clone(), &inbox).unwrap();
+        let read_err = read_tool
+            .execute(json!({"artifact": hash, "block": 0}), &user_b_ctx)
+            .await
+            .expect_err("user-b must not read user-a artifact");
+        assert!(matches!(read_err, SeraError::Forbidden(_)));
+
+        let inspect_tool = DocxInspectTool::new(artifacts, store, &inbox).unwrap();
+        let inspect_err = inspect_tool
+            .execute(json!({"artifact": hash}), &user_b_ctx)
+            .await
+            .expect_err("user-b must not inspect user-a artifact");
+        assert!(matches!(inspect_err, SeraError::Forbidden(_)));
+    }
+
+    #[tokio::test]
+    async fn docx_inspect_and_read_accept_inbox_path() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let artifacts = Arc::new(ArtifactStore::new(directory.path()).expect("an artifact store"));
+        let store = Store::open_in_memory(384).expect("an in-memory store");
+        let inbox = directory.path().join("inbox");
+        let user_dir = inbox.join(crate::store::ADMIN_USER_ID);
+        std::fs::create_dir_all(&user_dir).unwrap();
+        let built = build(&spec()).expect("fixture builds");
+        std::fs::write(user_dir.join("inbox-doc.docx"), &built).unwrap();
+
+        let inspect_tool = DocxInspectTool::new(artifacts.clone(), store.clone(), &inbox).unwrap();
+        let inspected = inspect_tool
+            .execute(
+                json!({"path": format!("{}/inbox-doc.docx", crate::store::ADMIN_USER_ID)}),
+                &context("docx_inspect"),
+            )
+            .await
+            .expect("docx_inspect reads inbox path");
+        assert!(inspected.content.contains("blocks: 8"));
+        assert!(inspected.artifact_hash.is_none());
+
+        let read_tool = DocxReadTool::new(artifacts, store, &inbox).unwrap();
+        let read = read_tool
+            .execute(
+                json!({"path": format!("{}/inbox-doc.docx", crate::store::ADMIN_USER_ID), "block": 0}),
+                &context("docx_read"),
+            )
+            .await
+            .expect("docx_read reads inbox path");
+        assert!(read.content.contains("Synthetic Report"));
+        assert!(read.artifact_hash.is_none());
+    }
+
+    #[test]
+    fn docx_extract_includes_headers_footers_footnotes_wt_fallback_and_section_pages() {
+        let base = build(&spec()).expect("fixture builds");
+        let mut reader = zip::ZipArchive::new(std::io::Cursor::new(&base)).unwrap();
+        let mut out_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut out_buf);
+            let options = zip::write::SimpleFileOptions::default();
+            for i in 0..reader.len() {
+                let mut entry = reader.by_index(i).unwrap();
+                let name = entry.name().to_owned();
+                let mut data = Vec::new();
+                entry.read_to_end(&mut data).unwrap();
+                if name == "word/document.xml" {
+                    let xml = String::from_utf8(data).unwrap();
+                    let injected = xml.replace(
+                        "</w:body>",
+                        "<w:p><w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>TextBox Fallback Note</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r></w:p></w:body>",
+                    );
+                    data = injected.into_bytes();
+                }
+                writer.start_file(name, options).unwrap();
+                std::io::Write::write_all(&mut writer, &data).unwrap();
+            }
+            writer.start_file("word/header1.xml", options).unwrap();
+            std::io::Write::write_all(
+                &mut writer,
+                br#"<w:hdr><w:p><w:r><w:t>Confidential Header</w:t></w:r></w:p></w:hdr>"#,
+            )
+            .unwrap();
+            writer.start_file("word/footer1.xml", options).unwrap();
+            std::io::Write::write_all(
+                &mut writer,
+                br#"<w:ftr><w:p><w:r><w:t>Footer Page Info</w:t></w:r></w:p></w:ftr>"#,
+            )
+            .unwrap();
+            writer.start_file("word/footnotes.xml", options).unwrap();
+            std::io::Write::write_all(
+                &mut writer,
+                br#"<w:footnotes><w:footnote w:id="1"><w:p><w:r><w:t>Footnote Citation 1</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+            )
+            .unwrap();
+            writer.finish().unwrap();
+        }
+        let augmented = out_buf.into_inner();
+        let pages = extract_section_pages(&augmented, 50_000).expect("extracts section pages");
+        assert!(
+            pages.len() >= 2,
+            "headings should split DOCX into multiple section pages, got {}",
+            pages.len()
+        );
+        let joined: String = pages
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("Confidential Header"),
+            "missing header: {joined}"
+        );
+        assert!(
+            joined.contains("Footer Page Info"),
+            "missing footer: {joined}"
+        );
+        assert!(
+            joined.contains("Footnote Citation 1"),
+            "missing footnote: {joined}"
+        );
+        assert!(
+            joined.contains("TextBox Fallback Note"),
+            "missing <w:t> fallback: {joined}"
+        );
     }
 }

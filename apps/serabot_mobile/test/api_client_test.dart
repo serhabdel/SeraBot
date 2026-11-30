@@ -589,7 +589,7 @@ void main() {
       ),
     );
     await expectLater(
-      client.uploadToLibrary('huge.bin', List<int>.filled(25 * 1024 * 1024 + 1, 1)),
+      client.uploadToLibrary('huge.bin', List<int>.filled(100 * 1024 * 1024 + 1, 1)),
       throwsA(
         isA<ApiException>().having(
           (e) => e.kind,
