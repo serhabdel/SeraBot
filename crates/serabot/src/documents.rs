@@ -1971,7 +1971,7 @@ mod tests {
         std::fs::write(directory.path().join("one.txt"), "alpha one").expect("write");
         std::fs::write(directory.path().join("two.md"), "omega two").expect("write");
         std::fs::write(directory.path().join(".hidden.txt"), "hidden").expect("write");
-        std::fs::write(directory.path().join("table.csv"), "a,b").expect("write");
+        std::fs::write(directory.path().join("unknown.bin"), "a,b").expect("write");
         std::fs::create_dir(directory.path().join("nested")).expect("nested dir");
         std::fs::write(directory.path().join("nested").join("three.txt"), "nested")
             .expect("write nested");

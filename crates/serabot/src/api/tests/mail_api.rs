@@ -595,81 +595,86 @@ fn ux_raw_message(uid: u32) -> String {
 async fn ux_fake_imap(listener: TcpListener, log: std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     loop {
         let (socket, _) = listener.accept().await.unwrap();
-        let (reader, mut writer) = socket.into_split();
-        let mut lines = BufReader::new(reader).lines();
-        writer
-            .write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=LOGIN] ready.\r\n")
-            .await
-            .unwrap();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let tag = line.split_whitespace().next().unwrap_or("a1").to_owned();
-            log.lock().unwrap().push(line.clone());
-            if line.contains(" LOGIN ") {
-                writer
-                    .write_all(format!("{tag} OK logged in\r\n").as_bytes())
-                    .await
-                    .unwrap();
-            } else if line.contains(" LOGOUT") {
-                writer
-                    .write_all(format!("* BYE\r\n{tag} OK bye\r\n").as_bytes())
-                    .await
-                    .unwrap();
-                break;
-            } else if line.contains(" LIST ") {
-                writer
-                    .write_all(
-                        format!(
-                            "* LIST (\\HasNoChildren) \".\" INBOX\r\n* LIST (\\HasNoChildren \\Drafts) \".\" INBOX.Drafts\r\n{tag} OK done\r\n"
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            } else if line.contains(" SELECT ") {
-                writer
-                    .write_all(
-                        format!("* 3 EXISTS\r\n{tag} OK [READ-WRITE] selected\r\n").as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            } else if line.contains(" UID SEARCH ") {
-                writer
-                    .write_all(format!("* SEARCH 1 2 3\r\n{tag} OK done\r\n").as_bytes())
-                    .await
-                    .unwrap();
-            } else if line.contains(" UID FETCH ") {
-                // One command may name several UIDs ("3,2,1"); answer each in turn.
-                let set = line.split_whitespace().nth(3).unwrap_or("1");
-                let mut text = String::new();
-                for uid in set.split(',').filter_map(|w| w.parse::<u32>().ok()) {
-                    let raw = ux_raw_message(uid);
-                    text.push_str(&format!(
-                        "* {uid} FETCH (FLAGS (\\Seen) UID {uid} BODY[] {{{}}}\r\n{raw})\r\n",
-                        raw.len()
-                    ));
-                }
-                text.push_str(&format!("{tag} OK done\r\n"));
-                writer.write_all(text.as_bytes()).await.unwrap();
-            } else if line.contains(" APPEND ") {
-                writer.write_all(b"+ go ahead\r\n").await.unwrap();
-                // Collect the literal until the client goes quiet, then confirm.
-                while let Ok(Ok(Some(l))) =
-                    tokio::time::timeout(std::time::Duration::from_millis(400), lines.next_line())
+        let log = log.clone();
+        tokio::spawn(async move {
+            let (reader, mut writer) = socket.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            writer
+                .write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=LOGIN] ready.\r\n")
+                .await
+                .unwrap();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let tag = line.split_whitespace().next().unwrap_or("a1").to_owned();
+                log.lock().unwrap().push(line.clone());
+                if line.contains(" LOGIN ") {
+                    writer
+                        .write_all(format!("{tag} OK logged in\r\n").as_bytes())
                         .await
-                {
-                    log.lock().unwrap().push(format!("APPEND_BODY {l}"));
+                        .unwrap();
+                } else if line.contains(" LOGOUT") {
+                    writer
+                        .write_all(format!("* BYE\r\n{tag} OK bye\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    break;
+                } else if line.contains(" LIST ") {
+                    writer
+                        .write_all(
+                            format!(
+                                "* LIST (\\HasNoChildren) \".\" INBOX\r\n* LIST (\\HasNoChildren \\Drafts) \".\" INBOX.Drafts\r\n{tag} OK done\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                } else if line.contains(" SELECT ") {
+                    writer
+                        .write_all(
+                            format!("* 3 EXISTS\r\n{tag} OK [READ-WRITE] selected\r\n").as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                } else if line.contains(" UID SEARCH ") {
+                    writer
+                        .write_all(format!("* SEARCH 1 2 3\r\n{tag} OK done\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                } else if line.contains(" UID FETCH ") {
+                    // One command may name several UIDs ("3,2,1"); answer each in turn.
+                    let set = line.split_whitespace().nth(3).unwrap_or("1");
+                    let mut text = String::new();
+                    for uid in set.split(',').filter_map(|w| w.parse::<u32>().ok()) {
+                        let raw = ux_raw_message(uid);
+                        text.push_str(&format!(
+                            "* {uid} FETCH (FLAGS (\\Seen) UID {uid} BODY[] {{{}}}\r\n{raw})\r\n",
+                            raw.len()
+                        ));
+                    }
+                    text.push_str(&format!("{tag} OK done\r\n"));
+                    writer.write_all(text.as_bytes()).await.unwrap();
+                } else if line.contains(" APPEND ") {
+                    writer.write_all(b"+ go ahead\r\n").await.unwrap();
+                    // Collect the literal until the client goes quiet, then confirm.
+                    while let Ok(Ok(Some(l))) = tokio::time::timeout(
+                        std::time::Duration::from_millis(400),
+                        lines.next_line(),
+                    )
+                    .await
+                    {
+                        log.lock().unwrap().push(format!("APPEND_BODY {l}"));
+                    }
+                    writer
+                        .write_all(format!("{tag} OK [APPENDUID 1 99] done\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                } else {
+                    writer
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await
+                        .unwrap();
                 }
-                writer
-                    .write_all(format!("{tag} OK [APPENDUID 1 99] done\r\n").as_bytes())
-                    .await
-                    .unwrap();
-            } else {
-                writer
-                    .write_all(format!("{tag} OK\r\n").as_bytes())
-                    .await
-                    .unwrap();
             }
-        }
+        });
     }
 }
 

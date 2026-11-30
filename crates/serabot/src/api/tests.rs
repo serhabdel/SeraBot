@@ -3000,7 +3000,7 @@ async fn bot_detail_returns_owner_fields_and_caps_instructions() {
     assert!(!text.contains("prompts/notes.txt"));
     assert!(!text.contains("synthetic-test-key"));
 
-    crate::memory::add(&store, &admin(&store), "fact", "synthetic fact", "test").unwrap();
+    crate::memory::add(&store, &admin(&store), "fact", "synthetic fact", "notes").unwrap();
     let body = read_json(
         app.clone()
             .oneshot(request(&app, "GET", "/v1/bots/notes", true, None))
