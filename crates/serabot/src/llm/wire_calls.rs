@@ -60,8 +60,47 @@ pub(super) struct WireCall<'a> {
     pub idempotent: bool,
 }
 
+fn extract_sse_text_delta(data_line: &str) -> Option<String> {
+    let payload = data_line.strip_prefix("data:")?.trim();
+    if payload.is_empty() || payload == "[DONE]" {
+        return None;
+    }
+    let val: Value = serde_json::from_str(payload).ok()?;
+    // Anthropic Messages: {"type":"content_block_delta","delta":{"type":"text_delta","text":"..."}}
+    if val.get("type").and_then(Value::as_str) == Some("content_block_delta")
+        && let Some(delta) = val.get("delta")
+        && delta.get("type").and_then(Value::as_str) == Some("text_delta")
+        && let Some(text) = delta.get("text").and_then(Value::as_str)
+        && !text.is_empty()
+    {
+        return Some(text.to_owned());
+    }
+    // OpenAI Responses: {"type":"response.output_text.delta","delta":"..."}
+    if val.get("type").and_then(Value::as_str) == Some("response.output_text.delta")
+        && let Some(text) = val.get("delta").and_then(Value::as_str)
+        && !text.is_empty()
+    {
+        return Some(text.to_owned());
+    }
+    // OpenAI ChatCompletions: {"choices":[{"delta":{"content":"..."}}]}
+    if let Some(text) = val
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("delta"))
+        .and_then(|d| d.get("content"))
+        .and_then(Value::as_str)
+        && !text.is_empty()
+    {
+        return Some(text.to_owned());
+    }
+    None
+}
+
 async fn read_limited(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
+    let delta_tx = crate::llm::current_stream_delta();
+    let mut sse_pos = 0usize;
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
@@ -69,6 +108,18 @@ async fn read_limited(mut response: reqwest::Response, limit: usize) -> Option<V
                     return None;
                 }
                 out.extend_from_slice(&chunk);
+                if let Some(tx) = &delta_tx {
+                    while let Some(rel) = out[sse_pos..].iter().position(|&b| b == b'\n') {
+                        let line_end = sse_pos + rel;
+                        let line = std::str::from_utf8(&out[sse_pos..line_end])
+                            .unwrap_or("")
+                            .trim_end_matches('\r');
+                        if let Some(piece) = extract_sse_text_delta(line) {
+                            let _ = tx.send(piece);
+                        }
+                        sse_pos = line_end + 1;
+                    }
+                }
             }
             Ok(None) => return Some(out),
             Err(_) => return None,

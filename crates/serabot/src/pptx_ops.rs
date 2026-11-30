@@ -1600,6 +1600,11 @@ impl Tool for PptxImportTool {
                 (stored.hash, stored.filename, info, None)
             }
             (None, Some(hash)) => {
+                if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+                    return Err(SeraError::Forbidden(
+                        "that artifact does not belong to this account".into(),
+                    ));
+                }
                 let stored = self.artifacts.load(&hash)?;
                 if !is_pptx_artifact(&stored) {
                     return Err(invalid("artifact is not a .pptx package"));
@@ -1739,6 +1744,11 @@ impl Tool for PptxPdfTool {
                 (stored.bytes, stored.filename, stored.hash)
             }
             (None, Some(hash)) => {
+                if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+                    return Err(SeraError::Forbidden(
+                        "that artifact does not belong to this account".into(),
+                    ));
+                }
                 let stored = self.artifacts.load(&hash)?;
                 if !is_pptx_artifact(&stored) {
                     return Err(invalid("artifact is not a .pptx package"));
@@ -1814,11 +1824,12 @@ impl Tool for PptxPdfTool {
 /// Read-only summary of a stored package.
 pub struct PptxInspectTool {
     artifacts: Arc<ArtifactStore>,
+    store: Store,
 }
 
 impl PptxInspectTool {
-    pub fn new(artifacts: Arc<ArtifactStore>) -> Self {
-        Self { artifacts }
+    pub fn new(artifacts: Arc<ArtifactStore>, store: Store) -> Self {
+        Self { artifacts, store }
     }
 }
 
@@ -1848,11 +1859,16 @@ impl Tool for PptxInspectTool {
         }
     }
 
-    async fn execute(&self, args: Value, _context: &ToolContext) -> Result<ToolOutput> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
         reject_unknown_keys(&args, &["artifact"])?;
         let hash = argument(&args, "artifact")
             .ok_or_else(|| invalid("artifact is required"))?
             .to_owned();
+        if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+            return Err(SeraError::Forbidden(
+                "that artifact does not belong to this account".into(),
+            ));
+        }
         let stored = self.artifacts.load(&hash)?;
         if !is_pptx_artifact(&stored) {
             return Err(invalid("artifact is not a .pptx package"));
@@ -1992,15 +2008,24 @@ pub fn read_slides(
 /// path or an imported artifact hash, with slide range pagination.
 pub struct PptxReadTool {
     artifacts: Arc<ArtifactStore>,
+    store: Store,
     inbox: PathBuf,
 }
 
 impl PptxReadTool {
-    pub fn new(artifacts: Arc<ArtifactStore>, inbox: impl Into<PathBuf>) -> Result<Self> {
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
         let inbox = inbox.into();
         std::fs::create_dir_all(&inbox)?;
         let inbox = inbox.canonicalize()?;
-        Ok(Self { artifacts, inbox })
+        Ok(Self {
+            artifacts,
+            store,
+            inbox,
+        })
     }
 
     fn resolve_bytes(&self, args: &Value, user_id: &str) -> Result<(Vec<u8>, String)> {
@@ -2033,6 +2058,11 @@ impl PptxReadTool {
                 Ok((bytes, filename))
             }
             (None, Some(hash)) => {
+                if !self.store.user_owns_artifact(user_id, hash)? {
+                    return Err(SeraError::Forbidden(
+                        "that artifact does not belong to this account".into(),
+                    ));
+                }
                 let stored = self.artifacts.load(hash)?;
                 if !is_pptx_artifact(&stored) {
                     return Err(invalid("artifact is not a .pptx package"));
@@ -2256,6 +2286,11 @@ impl Tool for PptxEditTool {
                 .ok_or_else(|| invalid("edit is required"))?,
         )
         .map_err(|error| invalid(format!("invalid edit spec: {error}")))?;
+        if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+            return Err(SeraError::Forbidden(
+                "that artifact does not belong to this account".into(),
+            ));
+        }
         let source = self.artifacts.load(&hash)?;
         if !is_pptx_artifact(&source) {
             return Err(invalid("artifact is not a .pptx package"));
@@ -2541,7 +2576,20 @@ mod tests {
             )
             .await
             .unwrap();
-        output.artifact_hash.unwrap()
+        let hash = output.artifact_hash.unwrap();
+        harness
+            .store
+            .record_conversation_artifact(
+                crate::store::ADMIN_USER_ID,
+                "conv-test",
+                None,
+                "pptx_import",
+                &hash,
+                name,
+                Some(name),
+            )
+            .unwrap();
+        hash
     }
 
     fn slide_text(presentation: &Presentation) -> String {
@@ -2572,7 +2620,7 @@ mod tests {
     }
 
     async fn inspect_data(harness: &Harness, source: &str) -> serde_json::Value {
-        PptxInspectTool::new(harness.artifacts.clone())
+        PptxInspectTool::new(harness.artifacts.clone(), harness.store.clone())
             .execute(json!({"artifact": source}), &context())
             .await
             .unwrap()
@@ -2595,7 +2643,7 @@ mod tests {
         let harness = harness();
         let source = imported(&harness, "deck.pptx", &exported()).await;
 
-        let report = PptxInspectTool::new(harness.artifacts.clone())
+        let report = PptxInspectTool::new(harness.artifacts.clone(), harness.store.clone())
             .execute(json!({"artifact": source}), &context())
             .await
             .unwrap();
@@ -2714,7 +2762,7 @@ mod tests {
         assert_eq!(slide_info["truncated"], true);
         assert_eq!(data["truncated"], true);
 
-        let report = PptxInspectTool::new(harness.artifacts.clone())
+        let report = PptxInspectTool::new(harness.artifacts.clone(), harness.store.clone())
             .execute(json!({"artifact": source}), &context())
             .await
             .unwrap();
@@ -2775,7 +2823,7 @@ mod tests {
         let harness = harness();
         let source = imported(&harness, "deck.pptx", &exported()).await;
 
-        let inspect_tool = PptxInspectTool::new(harness.artifacts.clone());
+        let inspect_tool = PptxInspectTool::new(harness.artifacts.clone(), harness.store.clone());
         let report = inspect_tool
             .execute(json!({"artifact": source}), &context())
             .await
@@ -3118,7 +3166,12 @@ mod tests {
         std::fs::write(owner.join("deck.pptx"), exported()).unwrap();
         let hash = imported(&harness, "imported.pptx", &exported()).await;
 
-        let tool = PptxReadTool::new(harness.artifacts.clone(), &harness.inbox).unwrap();
+        let tool = PptxReadTool::new(
+            harness.artifacts.clone(),
+            harness.store.clone(),
+            &harness.inbox,
+        )
+        .unwrap();
         // Read slide 2..=3 from inbox path directly without requiring pptx_import first.
         let rel = format!("{}/deck.pptx", crate::store::ADMIN_USER_ID);
         let out = tool

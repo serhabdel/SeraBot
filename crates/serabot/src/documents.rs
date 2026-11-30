@@ -62,6 +62,7 @@ enum DocumentKind {
     Image(&'static str),
     Text,
     Markdown,
+    Csv,
     #[cfg(feature = "docx")]
     Docx,
     #[cfg(feature = "pptx")]
@@ -79,6 +80,7 @@ impl DocumentKind {
             "webp" => Some(Self::Image("image/webp")),
             "txt" => Some(Self::Text),
             "md" | "markdown" => Some(Self::Markdown),
+            "csv" => Some(Self::Csv),
             #[cfg(feature = "docx")]
             "docx" => Some(Self::Docx),
             #[cfg(feature = "pptx")]
@@ -94,6 +96,7 @@ impl DocumentKind {
             Self::Image(mime) => mime,
             Self::Text => "text/plain",
             Self::Markdown => "text/markdown",
+            Self::Csv => "text/csv",
             #[cfg(feature = "docx")]
             Self::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             #[cfg(feature = "pptx")]
@@ -165,7 +168,7 @@ pub async fn ingest_file(
 
     let kind = DocumentKind::from_path(path).ok_or_else(|| {
         SeraError::Validation(format!(
-            "unsupported document type for {}; supported types are .pdf, .png, .jpg, .jpeg, .webp, .txt, .md, .markdown, \
+            "unsupported document type for {}; supported types are .pdf, .png, .jpg, .jpeg, .webp, .txt, .md, .markdown, .csv, \
              .docx, .pptx and .xlsx",
             path.display()
         ))
@@ -464,17 +467,29 @@ async fn extract_pages(kind: DocumentKind, bytes: Vec<u8>) -> Result<Vec<PageTex
             }
             Ok(vec![PageText { page: 1, text }])
         }
+        DocumentKind::Csv => {
+            let text = String::from_utf8(bytes).map_err(|_| {
+                SeraError::Validation(
+                    "CSV documents must be valid UTF-8; convert the file to UTF-8 first".into(),
+                )
+            })?;
+            extract_csv_pages(&text)
+        }
         #[cfg(feature = "docx")]
         DocumentKind::Docx => {
-            let text = tokio::task::spawn_blocking(move || {
-                crate::docx_ops::plain_text(&bytes, MAX_INDEX_TEXT_CHARS)
+            let sections = tokio::task::spawn_blocking(move || {
+                crate::docx_ops::extract_section_pages(&bytes, MAX_INDEX_TEXT_CHARS)
             })
             .await
             .map_err(|error| SeraError::Internal(format!("DOCX task failed: {error}")))??;
-            if text.trim().is_empty() {
+            let pages: Vec<PageText> = sections
+                .into_iter()
+                .map(|(page, text)| PageText { page, text })
+                .collect();
+            if pages.iter().all(|page| page.text.trim().is_empty()) {
                 return Err(empty_text_error());
             }
-            Ok(vec![PageText { page: 1, text }])
+            Ok(pages)
         }
         #[cfg(feature = "pptx")]
         DocumentKind::Pptx => {
@@ -492,17 +507,115 @@ async fn extract_pages(kind: DocumentKind, bytes: Vec<u8>) -> Result<Vec<PageTex
             Ok(pages)
         }
         DocumentKind::Xlsx => {
-            let text = tokio::task::spawn_blocking(move || {
-                crate::workbooks::plain_text(&bytes, MAX_INDEX_TEXT_CHARS)
+            let sheets = tokio::task::spawn_blocking(move || {
+                crate::workbooks::extract_sheet_pages(&bytes, MAX_INDEX_TEXT_CHARS)
             })
             .await
             .map_err(|error| SeraError::Internal(format!("workbook task failed: {error}")))??;
-            if text.trim().is_empty() {
+            let pages: Vec<PageText> = sheets
+                .into_iter()
+                .map(|(page, text)| PageText { page, text })
+                .collect();
+            if pages.iter().all(|page| page.text.trim().is_empty()) {
                 return Err(empty_text_error());
             }
-            Ok(vec![PageText { page: 1, text }])
+            Ok(pages)
         }
     }
+}
+
+fn parse_csv_row(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == ',' {
+            fields.push(current.trim().to_owned());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    fields.push(current.trim().to_owned());
+    fields
+}
+
+fn extract_csv_pages(text: &str) -> Result<Vec<PageText>> {
+    const ROWS_PER_PAGE: usize = 100;
+    let mut rows: Vec<Vec<String>> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .map(parse_csv_row)
+        .collect();
+    if rows.is_empty() {
+        return Err(empty_text_error());
+    }
+    let headers = rows.remove(0);
+    if rows.is_empty() {
+        return Ok(vec![PageText {
+            page: 1,
+            text: headers.join(" | "),
+        }]);
+    }
+
+    let mut pages = Vec::new();
+    let mut written = 0usize;
+    for (chunk_idx, chunk) in rows.chunks(ROWS_PER_PAGE).enumerate() {
+        if written >= MAX_INDEX_TEXT_CHARS {
+            break;
+        }
+        let mut page_text = String::new();
+        for (offset, row) in chunk.iter().enumerate() {
+            let row_num = chunk_idx * ROWS_PER_PAGE + offset + 2;
+            let formatted = row
+                .iter()
+                .enumerate()
+                .filter(|(_, val)| !val.is_empty())
+                .map(|(col_idx, val)| {
+                    headers
+                        .get(col_idx)
+                        .filter(|h| !h.is_empty())
+                        .map_or_else(|| val.clone(), |h| format!("{h}: {val}"))
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            if formatted.is_empty() {
+                continue;
+            }
+            let line = format!("Row {row_num}: {formatted}\n");
+            let line_chars = line.chars().count();
+            if written + line_chars > MAX_INDEX_TEXT_CHARS {
+                break;
+            }
+            written += line_chars;
+            page_text.push_str(&line);
+        }
+        if !page_text.trim().is_empty() {
+            pages.push(PageText {
+                page: chunk_idx + 1,
+                text: page_text,
+            });
+        }
+    }
+    if pages.is_empty() {
+        return Err(empty_text_error());
+    }
+    Ok(pages)
 }
 
 /// Text of a digital PDF, page by page as `(page number, text)`, for
@@ -1858,7 +1971,7 @@ mod tests {
         std::fs::write(directory.path().join("one.txt"), "alpha one").expect("write");
         std::fs::write(directory.path().join("two.md"), "omega two").expect("write");
         std::fs::write(directory.path().join(".hidden.txt"), "hidden").expect("write");
-        std::fs::write(directory.path().join("table.csv"), "a,b").expect("write");
+        std::fs::write(directory.path().join("unknown.bin"), "a,b").expect("write");
         std::fs::create_dir(directory.path().join("nested")).expect("nested dir");
         std::fs::write(directory.path().join("nested").join("three.txt"), "nested")
             .expect("write nested");
@@ -2270,5 +2383,132 @@ mod tests {
         let hits = retriever.retrieve(owner, "December 2026", 4).await.unwrap();
         assert!(!hits.is_empty());
         assert!(hits.iter().any(|h| h.text.contains("December 2026")));
+    }
+
+    #[tokio::test]
+    async fn csv_is_indexed_with_clean_rows_and_searchable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("serabot.db"), 384, 5_000).unwrap();
+        let owner = crate::store::ADMIN_USER_ID;
+        let embedder = DeterministicTestEmbedder::new(384);
+        let config = test_config();
+
+        let csv_path = dir.path().join("budget.csv");
+        std::fs::write(
+            &csv_path,
+            "City,Category,Amount\n\"Milan, IT\",Logistics,12500\nRome,Marketing,4800\n",
+        )
+        .unwrap();
+        assert_eq!(DocumentKind::from_path(&csv_path), Some(DocumentKind::Csv));
+
+        let ingested = ingest_file(&store, owner, &embedder, &csv_path, &config, None)
+            .await
+            .expect("ingest csv");
+        assert_eq!(ingested.pages, 1);
+        assert!(ingested.chunks >= 1);
+
+        let retriever = SqliteRetriever::new(store, Arc::new(embedder), 8);
+        let hits = retriever
+            .retrieve(owner, "Logistics 12500", 4)
+            .await
+            .unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits.iter().any(|h| h.text.contains("City: Milan, IT")));
+    }
+
+    #[tokio::test]
+    async fn xlsx_emits_per_sheet_pages_when_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("serabot.db"), 384, 5_000).unwrap();
+        let owner = crate::store::ADMIN_USER_ID;
+        let embedder = DeterministicTestEmbedder::new(384);
+        let config = test_config();
+
+        let spec = crate::workbooks::WorkbookSpec {
+            title: "Multi Sheet".into(),
+            language: None,
+            sheets: vec![
+                crate::workbooks::SheetSpec {
+                    name: "Summary".into(),
+                    header: vec![],
+                    rows: vec![vec![crate::workbooks::CellValue::Text("Q1 Total".into())]],
+                },
+                crate::workbooks::SheetSpec {
+                    name: "Details".into(),
+                    header: vec![],
+                    rows: vec![vec![crate::workbooks::CellValue::Text("Line Item".into())]],
+                },
+            ],
+        };
+        let bytes = crate::workbooks::build(&spec).unwrap();
+        let xlsx_path = dir.path().join("multi.xlsx");
+        std::fs::write(&xlsx_path, bytes).unwrap();
+
+        let ingested = ingest_file(&store, owner, &embedder, &xlsx_path, &config, None)
+            .await
+            .expect("ingest xlsx");
+        assert_eq!(ingested.pages, 2);
+    }
+
+    #[cfg(feature = "docx")]
+    #[tokio::test]
+    async fn docx_emits_per_section_pages_when_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("serabot.db"), 384, 5_000).unwrap();
+        let owner = crate::store::ADMIN_USER_ID;
+        let embedder = DeterministicTestEmbedder::new(384);
+        let config = test_config();
+
+        let spec = crate::docx_ops::DocxSpec {
+            title: "Sectioned Doc".into(),
+            subtitle: None,
+            language: None,
+            blocks: vec![
+                crate::docx_ops::DocxBlockSpec {
+                    kind: "heading".into(),
+                    level: Some(1),
+                    text: Some("Overview".into()),
+                    items: vec![],
+                    header: vec![],
+                    rows: vec![],
+                },
+                crate::docx_ops::DocxBlockSpec {
+                    kind: "paragraph".into(),
+                    level: None,
+                    text: Some("First section body.".into()),
+                    items: vec![],
+                    header: vec![],
+                    rows: vec![],
+                },
+                crate::docx_ops::DocxBlockSpec {
+                    kind: "heading".into(),
+                    level: Some(1),
+                    text: Some("Appendix".into()),
+                    items: vec![],
+                    header: vec![],
+                    rows: vec![],
+                },
+                crate::docx_ops::DocxBlockSpec {
+                    kind: "paragraph".into(),
+                    level: None,
+                    text: Some("Second section body.".into()),
+                    items: vec![],
+                    header: vec![],
+                    rows: vec![],
+                },
+            ],
+        };
+        let bytes = crate::docx_ops::build(&spec).unwrap();
+        let docx_path = dir.path().join("sections.docx");
+        std::fs::write(&docx_path, bytes).unwrap();
+
+        let ingested = ingest_file(&store, owner, &embedder, &docx_path, &config, None)
+            .await
+            .expect("ingest docx");
+        assert!(
+            ingested.pages >= 2,
+            "expected >=2 pages, got {}",
+            ingested.pages
+        );
     }
 }

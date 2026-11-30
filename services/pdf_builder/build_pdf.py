@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -16,26 +17,25 @@ from reportlab.graphics.charts.lineplots import LinePlot
 from reportlab.graphics.shapes import Drawing, String
 from reportlab.graphics.widgets.markers import makeMarker
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4, LETTER, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import inch
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     HRFlowable,
     Image as RLImage,
-    NextPageTemplate,
     PageBreak,
-    PageTemplate,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
     Table,
     TableStyle,
-    BaseDocTemplate,
-    Frame,
 )
 from PIL import Image as PILImage
+
+PILImage.MAX_IMAGE_PIXELS = 40_000_000
 
 
 BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
@@ -70,11 +70,112 @@ def format_inline_markup(text: Any) -> str:
 def clamp_float(value: Any, lo: float, hi: float, default: float) -> float:
     try:
         v = float(value)
-        if v != v:  # NaN
+        if not math.isfinite(v):
             return default
         return max(lo, min(hi, v))
     except (TypeError, ValueError):
         return default
+
+
+_FONT_FAMILIES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "DejaVuSans.ttf",
+        "DejaVuSans-Bold.ttf",
+        "DejaVuSans-Oblique.ttf",
+        "DejaVuSans-BoldOblique.ttf",
+    ),
+    (
+        "NotoSans-Regular.ttf",
+        "NotoSans-Bold.ttf",
+        "NotoSans-Italic.ttf",
+        "NotoSans-BoldItalic.ttf",
+    ),
+    (
+        "LiberationSans-Regular.ttf",
+        "LiberationSans-Bold.ttf",
+        "LiberationSans-Italic.ttf",
+        "LiberationSans-BoldItalic.ttf",
+    ),
+    (
+        "Arial.ttf",
+        "Arial Bold.ttf",
+        "Arial Italic.ttf",
+        "Arial Bold Italic.ttf",
+    ),
+    (
+        "arial.ttf",
+        "arialbd.ttf",
+        "ariali.ttf",
+        "arialbi.ttf",
+    ),
+    (
+        "segoeui.ttf",
+        "segoeuib.ttf",
+        "segoeuii.ttf",
+        "segoeuiz.ttf",
+    ),
+)
+
+
+def _default_font_dirs() -> list[str]:
+    dirs = [
+        "/usr/share/fonts/truetype/dejavu",
+        "/usr/share/fonts/truetype/noto",
+        "/usr/share/fonts/truetype/liberation",
+        "/usr/share/fonts/TTF",
+        "/usr/share/fonts/noto",
+        "/usr/local/share/fonts",
+        "/Library/Fonts",
+        "/System/Library/Fonts",
+        "/System/Library/Fonts/Supplemental",
+        os.path.expanduser("~/Library/Fonts"),
+    ]
+    windir = os.environ.get("WINDIR") or r"C:\Windows"
+    dirs.append(os.path.join(windir, "Fonts"))
+    return dirs
+
+
+def register_unicode_fonts(
+    search_dirs: list[str] | None = None,
+) -> tuple[str, str, str]:
+    """Discover and register a Unicode TTF family, falling back to Helvetica."""
+    dirs = _default_font_dirs() if search_dirs is None else search_dirs
+    for reg_file, bold_file, ital_file, bi_file in _FONT_FAMILIES:
+        for base_dir in dirs:
+            reg_path = os.path.join(base_dir, reg_file)
+            if not os.path.isfile(reg_path):
+                continue
+            try:
+                pdfmetrics.registerFont(TTFont("SBUnicode", reg_path))
+                bold_name = "SBUnicode"
+                bold_path = os.path.join(base_dir, bold_file)
+                if os.path.isfile(bold_path):
+                    pdfmetrics.registerFont(TTFont("SBUnicode-Bold", bold_path))
+                    bold_name = "SBUnicode-Bold"
+
+                ital_name = "SBUnicode"
+                ital_path = os.path.join(base_dir, ital_file)
+                if os.path.isfile(ital_path):
+                    pdfmetrics.registerFont(TTFont("SBUnicode-Italic", ital_path))
+                    ital_name = "SBUnicode-Italic"
+
+                bi_name = bold_name
+                bi_path = os.path.join(base_dir, bi_file)
+                if os.path.isfile(bi_path):
+                    pdfmetrics.registerFont(TTFont("SBUnicode-BoldItalic", bi_path))
+                    bi_name = "SBUnicode-BoldItalic"
+
+                pdfmetrics.registerFontFamily(
+                    "SBUnicode",
+                    normal="SBUnicode",
+                    bold=bold_name,
+                    italic=ital_name,
+                    boldItalic=bi_name,
+                )
+                return ("SBUnicode", bold_name, ital_name)
+            except Exception:
+                continue
+    return ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique")
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -113,10 +214,13 @@ class NumberedCanvas(canvas.Canvas):
 
         self.saveState()
 
+        font_regular = self._meta.get("font_regular", "Helvetica")
+        font_bold = self._meta.get("font_bold", "Helvetica-Bold")
+
         if watermark:
             self.saveState()
             self.setFillColor(colors.Color(0.55, 0.55, 0.55, alpha=0.18))
-            self.setFont("Helvetica-Bold", 48)
+            self.setFont(font_bold, 48)
             self.translate(width / 2.0, height / 2.0)
             self.rotate(45)
             self.drawCentredString(0, 0, str(watermark)[:120])
@@ -130,7 +234,7 @@ class NumberedCanvas(canvas.Canvas):
             )
 
         if header_tpl:
-            self.setFont("Helvetica", 8.5)
+            self.setFont(font_regular, 8.5)
             self.setFillColor(colors.HexColor("#64748B"))
             self.drawString(margin_l, height - 28.0, sub(str(header_tpl))[:160])
             self.setStrokeColor(colors.HexColor("#E2E8F0"))
@@ -141,7 +245,7 @@ class NumberedCanvas(canvas.Canvas):
             self.setStrokeColor(colors.HexColor("#E2E8F0"))
             self.setLineWidth(0.5)
             self.line(margin_l, 34.0, width - margin_r, 34.0)
-            self.setFont("Helvetica", 8.5)
+            self.setFont(font_regular, 8.5)
             self.setFillColor(colors.HexColor("#64748B"))
             if footer_tpl:
                 self.drawString(margin_l, 20.0, sub(str(footer_tpl))[:160])
@@ -153,13 +257,17 @@ class NumberedCanvas(canvas.Canvas):
         self.restoreState()
 
 
-def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
+def build_styles(
+    accent: colors.Color,
+    fonts: tuple[str, str, str] = ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique"),
+) -> dict[str, ParagraphStyle]:
+    font_regular, font_bold, font_italic = fonts
     base = getSampleStyleSheet()
     return {
         "cover_eyebrow": ParagraphStyle(
             "SBCoverEyebrow",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=10,
             leading=14,
             textColor=accent,
@@ -168,7 +276,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "cover_title": ParagraphStyle(
             "SBCoverTitle",
             parent=base["Title"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=26,
             leading=32,
             textColor=colors.HexColor("#0F172A"),
@@ -178,7 +286,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "cover_subtitle": ParagraphStyle(
             "SBCoverSubtitle",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=font_regular,
             fontSize=13,
             leading=18,
             textColor=colors.HexColor("#475569"),
@@ -187,7 +295,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "h1": ParagraphStyle(
             "SBH1",
             parent=base["Heading1"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=17,
             leading=22,
             textColor=accent,
@@ -198,7 +306,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "h2": ParagraphStyle(
             "SBH2",
             parent=base["Heading2"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=13.5,
             leading=18,
             textColor=colors.HexColor("#1E293B"),
@@ -209,7 +317,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "h3": ParagraphStyle(
             "SBH3",
             parent=base["Heading3"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=11,
             leading=15,
             textColor=colors.HexColor("#334155"),
@@ -220,7 +328,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "body": ParagraphStyle(
             "SBBody",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=font_regular,
             fontSize=10,
             leading=14.5,
             textColor=colors.HexColor("#1E293B"),
@@ -229,7 +337,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "bullet": ParagraphStyle(
             "SBBullet",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=font_regular,
             fontSize=10,
             leading=14.5,
             leftIndent=16,
@@ -240,7 +348,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "table_hdr": ParagraphStyle(
             "SBTableHdr",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=9,
             leading=12,
             textColor=colors.white,
@@ -248,7 +356,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "table_cell": ParagraphStyle(
             "SBTableCell",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=font_regular,
             fontSize=9,
             leading=12,
             textColor=colors.HexColor("#1E293B"),
@@ -256,7 +364,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "caption": ParagraphStyle(
             "SBCaption",
             parent=base["Normal"],
-            fontName="Helvetica-Oblique",
+            fontName=font_italic,
             fontSize=8.5,
             leading=11,
             textColor=colors.HexColor("#64748B"),
@@ -267,7 +375,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "kpi_val": ParagraphStyle(
             "SBKpiVal",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=16,
             leading=20,
             textColor=accent,
@@ -276,7 +384,7 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
         "kpi_lbl": ParagraphStyle(
             "SBKpiLbl",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=font_regular,
             fontSize=8.5,
             leading=11,
             textColor=colors.HexColor("#64748B"),
@@ -285,19 +393,40 @@ def build_styles(accent: colors.Color) -> dict[str, ParagraphStyle]:
     }
 
 
-def make_bar_chart(block: dict[str, Any], content_w: float, accent: colors.Color) -> Drawing:
+def _parse_chart_values(raw_values: Any) -> list[float]:
+    vals: list[float] = []
+    for v in raw_values or []:
+        if isinstance(v, bool):
+            raise ValueError(f"chart value must be numeric, got bool: {v!r}")
+        try:
+            fv = float(v)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"chart value must be numeric, got {v!r}") from exc
+        if not math.isfinite(fv):
+            raise ValueError(f"chart value must be finite, got {v!r}")
+        vals.append(fv)
+    return vals
+
+
+def make_bar_chart(
+    block: dict[str, Any],
+    content_w: float,
+    accent: colors.Color,
+    fonts: tuple[str, str, str] = ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique"),
+) -> Drawing:
+    font_regular, font_bold, _ = fonts
     width = min(content_w, 460.0)
     height = 190.0
     d = Drawing(width, height)
     title = block.get("title")
     if title:
-        d.add(String(0, height - 14, str(title)[:90], fontName="Helvetica-Bold", fontSize=10.5, fillColor=colors.HexColor("#0F172A")))
+        d.add(String(0, height - 14, str(title)[:90], fontName=font_bold, fontSize=10.5, fillColor=colors.HexColor("#0F172A")))
 
     categories = [str(c)[:24] for c in (block.get("categories") or [])]
     series = block.get("series") or []
     data = []
     for s in series[:6]:
-        vals = [float(v) for v in (s.get("values") or [])]
+        vals = _parse_chart_values(s.get("values"))
         if vals:
             data.append(vals)
     if not data:
@@ -310,11 +439,13 @@ def make_bar_chart(block: dict[str, Any], content_w: float, accent: colors.Color
     bc.height = height - 56
     bc.data = data
     bc.categoryAxis.categoryNames = categories or [str(i + 1) for i in range(len(data[0]))]
-    bc.categoryAxis.labels.fontName = "Helvetica"
+    bc.categoryAxis.labels.fontName = font_regular
     bc.categoryAxis.labels.fontSize = 8
-    bc.valueAxis.labels.fontName = "Helvetica"
+    bc.valueAxis.labels.fontName = font_regular
     bc.valueAxis.labels.fontSize = 8
-    bc.valueAxis.valueMin = 0
+    min_val = min(min(series_vals) for series_vals in data)
+    if min_val >= 0:
+        bc.valueAxis.valueMin = 0
     for i in range(len(data)):
         col = accent if i == 0 else colors.HexColor(PALETTE[i % len(PALETTE)])
         bc.bars[i].fillColor = col
@@ -323,18 +454,24 @@ def make_bar_chart(block: dict[str, Any], content_w: float, accent: colors.Color
     return d
 
 
-def make_line_chart(block: dict[str, Any], content_w: float, accent: colors.Color) -> Drawing:
+def make_line_chart(
+    block: dict[str, Any],
+    content_w: float,
+    accent: colors.Color,
+    fonts: tuple[str, str, str] = ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique"),
+) -> Drawing:
+    font_regular, font_bold, _ = fonts
     width = min(content_w, 460.0)
     height = 190.0
     d = Drawing(width, height)
     title = block.get("title")
     if title:
-        d.add(String(0, height - 14, str(title)[:90], fontName="Helvetica-Bold", fontSize=10.5, fillColor=colors.HexColor("#0F172A")))
+        d.add(String(0, height - 14, str(title)[:90], fontName=font_bold, fontSize=10.5, fillColor=colors.HexColor("#0F172A")))
 
     series = block.get("series") or []
     data = []
     for s in series[:6]:
-        vals = [float(v) for v in (s.get("values") or [])]
+        vals = _parse_chart_values(s.get("values"))
         if vals:
             data.append([(float(idx), val) for idx, val in enumerate(vals)])
     if not data:
@@ -346,9 +483,9 @@ def make_line_chart(block: dict[str, Any], content_w: float, accent: colors.Colo
     lp.width = width - 56
     lp.height = height - 56
     lp.data = data
-    lp.xValueAxis.labels.fontName = "Helvetica"
+    lp.xValueAxis.labels.fontName = font_regular
     lp.xValueAxis.labels.fontSize = 8
-    lp.yValueAxis.labels.fontName = "Helvetica"
+    lp.yValueAxis.labels.fontName = font_regular
     lp.yValueAxis.labels.fontSize = 8
     for i in range(len(data)):
         col = accent if i == 0 else colors.HexColor(PALETTE[i % len(PALETTE)])
@@ -373,8 +510,9 @@ def build_pdf(spec: dict[str, Any], out_path: str, images_map: dict[str, str]) -
     margin_b = clamp_float(margins.get("bottom"), 24.0, 144.0, 54.0)
     margin_l = clamp_float(margins.get("left"), 24.0, 144.0, 54.0)
 
+    fonts = register_unicode_fonts()
     accent = safe_hex_color(spec.get("accent_color"))
-    styles = build_styles(accent)
+    styles = build_styles(accent, fonts)
 
     page_w, _page_h = pagesize
     content_w = page_w - margin_l - margin_r
@@ -561,12 +699,12 @@ def build_pdf(spec: dict[str, Any], out_path: str, images_map: dict[str, str]) -
 
         elif btype == "bar_chart":
             story.append(Spacer(1, 4))
-            story.append(make_bar_chart(block, content_w, accent))
+            story.append(make_bar_chart(block, content_w, accent, fonts))
             story.append(Spacer(1, 8))
 
         elif btype == "line_chart":
             story.append(Spacer(1, 4))
-            story.append(make_line_chart(block, content_w, accent))
+            story.append(make_line_chart(block, content_w, accent, fonts))
             story.append(Spacer(1, 8))
 
         elif btype == "image":
@@ -622,6 +760,8 @@ def build_pdf(spec: dict[str, Any], out_path: str, images_map: dict[str, str]) -
         "footer": spec.get("footer"),
         "page_numbers": spec.get("page_numbers", True),
         "watermark": spec.get("watermark"),
+        "font_regular": fonts[0],
+        "font_bold": fonts[1],
     }
 
     doc.build(

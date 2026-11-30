@@ -63,6 +63,7 @@ mod cards;
 mod composio;
 mod connectors;
 mod conversations;
+mod documents;
 mod files;
 mod handoffs;
 mod job_search;
@@ -81,6 +82,7 @@ mod ops;
 mod preview;
 mod profiles;
 mod projects;
+mod prompts;
 mod provider_accounts;
 mod provider_quota;
 mod relay;
@@ -118,6 +120,7 @@ use memories::*;
 use messages::*;
 use monitoring::*;
 use preview::*;
+use prompts::*;
 use provider_accounts::*;
 use routines::*;
 use settings::*;
@@ -168,6 +171,26 @@ impl Notifier for ApiNotifier {
                 "summary": notice.approval.summary,
                 "destination": notice.action.destination,
                 "expires_at": notice.approval.expires_at,
+            }),
+        )?;
+        Ok(())
+    }
+
+    async fn send_voice(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        text: &str,
+        audio: &[u8],
+    ) -> Result<()> {
+        self.send_text(user_id, conversation_id, text).await?;
+        self.store.append_event(
+            user_id,
+            "voice.reply",
+            &json!({
+                "conversation_id": conversation_id,
+                "text": text,
+                "audio_bytes": audio.len(),
             }),
         )?;
         Ok(())
@@ -248,9 +271,6 @@ pub struct ApiState {
     quota_read_at: Arc<std::sync::Mutex<QuotaReadTimes>>,
     /// Process supervisor for the loopback Claude Agent SDK gateway.
     claude_gateway: Arc<crate::claude_gateway_proc::ClaudeGatewaySupervisor>,
-    /// Wake-up signal for the outbound mail send worker.
-    #[allow(dead_code)]
-    mail_wake: Arc<tokio::sync::Notify>,
     /// Negative cooldown cache for calendar providers returning 401/403.
     calendar_cooldowns: CalendarCooldownMap,
 }
@@ -379,16 +399,9 @@ impl ApiState {
             quota_readers: Arc::new(provider_quota::standard_readers()),
             quota_read_at: Arc::default(),
             claude_gateway: Arc::new(crate::claude_gateway_proc::ClaudeGatewaySupervisor::new()),
-            mail_wake: Arc::new(tokio::sync::Notify::new()),
             calendar_cooldowns: Arc::default(),
             config,
         })
-    }
-
-    /// Wake-up handle for the background mail send worker.
-    #[allow(dead_code)]
-    pub(crate) fn mail_wake(&self) -> Arc<tokio::sync::Notify> {
-        self.mail_wake.clone()
     }
 
     /// Share the account refresher the model clients use, so a token renewed
@@ -642,6 +655,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/handoffs/{id}/cancel", post(cancel_handoff))
         .route("/v1/skills", get(list_skills).post(create_skill_pack))
         .route(
+            "/v1/skills/{id}",
+            get(get_skill).put(update_skill).delete(delete_skill),
+        )
+        .route(
             "/v1/conversations",
             get(list_conversations).post(create_conversation),
         )
@@ -656,6 +673,7 @@ pub fn router(state: ApiState) -> Router {
             delete(unpin_message),
         )
         .route("/v1/conversations/{id}/branch", post(branch_conversation))
+        .route("/v1/conversations/{id}/export", get(export_conversation))
         .route(
             "/v1/conversations/{id}",
             patch(rename_conversation).delete(archive_conversation),
@@ -928,6 +946,9 @@ pub fn router(state: ApiState) -> Router {
             put(put_routine).delete(delete_routine),
         )
         .route("/v1/routines/{name}/run", post(run_routine))
+        .route("/v1/routines/{name}/runs", get(list_routine_runs))
+        .route("/v1/prompts", get(list_prompts).post(upsert_prompt))
+        .route("/v1/prompts/{slash}", delete(delete_prompt))
         .route("/v1/monitoring/sources", get(list_monitoring_sources))
         .route("/v1/digest", get(get_digest))
         .route("/v1/monitoring/run", post(run_all_sources))
@@ -944,6 +965,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/users", get(list_users))
         .route("/v1/users/{id}/disable", post(disable_user))
         .route("/v1/users/{id}/enable", post(enable_user))
+        .route("/v1/audio/speak", post(audio_speak))
+        .merge(documents::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,
         ));

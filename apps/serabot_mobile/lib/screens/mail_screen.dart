@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
+import '../bot_library_models.dart';
 import '../mail_models.dart';
 import '../widgets.dart';
 
@@ -255,6 +258,7 @@ class _MailScreenState extends State<MailScreen> {
           app: widget.app,
           account: _selectedAccount,
           folder: _selectedFolder,
+          folders: _folders,
           initial: msg,
         ),
       ),
@@ -336,7 +340,10 @@ class _MailScreenState extends State<MailScreen> {
     });
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final resp = await widget.app.client.mailConnect(req);
+      final resp = await widget.app.client.mailConnect(
+        req,
+        isUpdate: _isConnected,
+      );
       if (!mounted) return;
       setState(() {
         _lastConnect = resp;
@@ -424,6 +431,27 @@ class _MailScreenState extends State<MailScreen> {
                 _showSettings ? Icons.inbox_outlined : Icons.settings_outlined,
               ),
             ),
+          if (connected)
+            PopupMenuButton<String>(
+              key: const Key('mail-more-menu'),
+              onSelected: (v) {
+                if (v == 'identity') {
+                  _showIdentitySheet();
+                } else if (v == 'deliverability') {
+                  _showDeliverabilitySheet();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem<String>(
+                  value: 'identity',
+                  child: Text('Sender & Delivery'),
+                ),
+                PopupMenuItem<String>(
+                  value: 'deliverability',
+                  child: Text('DNS Deliverability'),
+                ),
+              ],
+            ),
           IconButton(
             tooltip: 'Refresh',
             onPressed: _loading ? null : _load,
@@ -436,6 +464,204 @@ class _MailScreenState extends State<MailScreen> {
           : showInbox
           ? _buildInboxView(context)
           : _buildSettingsView(context),
+    );
+  }
+
+  Future<void> _showIdentitySheet() async {
+    final status = _status;
+    final acct = _selectedAccount ?? '';
+    final activeAcct = status?.accounts.where((a) => a.account == acct).firstOrNull;
+    final fromNameCtrl = TextEditingController(
+      text: activeAcct?.fromName ?? status?.fromName ?? '',
+    );
+    final fromCtrl = TextEditingController(
+      text: activeAcct?.from ?? status?.from ?? '',
+    );
+    final replyToCtrl = TextEditingController(
+      text: activeAcct?.replyTo ?? status?.replyTo ?? '',
+    );
+    final sigCtrl = TextEditingController(
+      text: activeAcct?.signature ?? status?.signature ?? '',
+    );
+    final testToCtrl = TextEditingController(
+      text: activeAcct?.username ?? status?.username ?? '',
+    );
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) {
+        var saving = false;
+        String? err;
+        return StatefulBuilder(
+          builder: (ctx, setSheet) => Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              16 + MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('Sender & Delivery',
+                      style: Theme.of(ctx).textTheme.titleMedium),
+                  const SizedBox(height: 12),
+                  if (err != null) ...[
+                    ErrorBanner(err!),
+                    const SizedBox(height: 8),
+                  ],
+                  TextField(
+                    controller: fromNameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'From name',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: fromCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'From address',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: replyToCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Reply-To address',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: sigCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'Signature',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            setSheet(() {
+                              saving = true;
+                              err = null;
+                            });
+                            try {
+                              await widget.app.client.mailSetIdentity(
+                                account: acct.isEmpty ? null : acct,
+                                fromName: fromNameCtrl.text.trim(),
+                                from: fromCtrl.text.trim(),
+                                replyTo: replyToCtrl.text.trim(),
+                                signature: sigCtrl.text,
+                              );
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              await _load();
+                            } on ApiException catch (e) {
+                              setSheet(() {
+                                saving = false;
+                                err = e.messageForUser();
+                              });
+                            }
+                          },
+                    child: const Text('Save identity'),
+                  ),
+                  const Divider(height: 24),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: testToCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Test recipient',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: saving
+                            ? null
+                            : () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                try {
+                                  await widget.app.client.mailTest(
+                                    account: acct.isEmpty ? null : acct,
+                                    to: testToCtrl.text.trim(),
+                                  );
+                                  messenger.showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Test email sent'),
+                                    ),
+                                  );
+                                } on ApiException catch (e) {
+                                  setSheet(() => err = e.messageForUser());
+                                }
+                              },
+                        child: const Text('Send test'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _showDeliverabilitySheet() async {
+    final acct = _selectedAccount;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => FutureBuilder<MailDeliverabilityReport>(
+        future: widget.app.client.mailDeliverability(account: acct),
+        builder: (ctx, snap) {
+          if (snap.connectionState != ConnectionState.done) {
+            return const Padding(
+              padding: EdgeInsets.all(32),
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          if (snap.hasError) {
+            return Padding(
+              padding: const EdgeInsets.all(16),
+              child: ErrorBanner('${snap.error}'),
+            );
+          }
+          final r = snap.data!;
+          return ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(
+                'DNS Deliverability${r.domain.isNotEmpty ? ' · ${r.domain}' : ''}',
+                style: Theme.of(ctx).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
+              ListTile(title: const Text('SPF'), subtitle: Text(r.spf ?? 'Unknown')),
+              ListTile(title: const Text('DKIM'), subtitle: Text(r.dkim ?? 'Unknown')),
+              ListTile(title: const Text('DMARC'), subtitle: Text(r.dmarc ?? 'Unknown')),
+              ListTile(title: const Text('MX'), subtitle: Text(r.mx ?? 'Unknown')),
+              for (final w in r.warnings)
+                ListTile(
+                  leading: const Icon(Icons.warning_amber_rounded),
+                  title: Text(w),
+                ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -951,12 +1177,14 @@ class _MailMessageDetailScreen extends StatefulWidget {
     required this.app,
     required this.account,
     required this.folder,
+    this.folders = const [],
     required this.initial,
   });
 
   final AppState app;
   final String? account;
   final String folder;
+  final List<String> folders;
   final MailMessageInfo initial;
 
   @override
@@ -1164,6 +1392,83 @@ class _MailMessageDetailScreenState extends State<_MailMessageDetailScreen> {
               icon: const Icon(Icons.delete_outline),
               onPressed: _delete,
             ),
+            PopupMenuButton<String>(
+              key: const Key('mail-detail-more'),
+              onSelected: (v) async {
+                final messenger = ScaffoldMessenger.of(context);
+                final nav = Navigator.of(context);
+                if (v == 'snooze_tomorrow') {
+                  final until = DateTime.now()
+                      .toUtc()
+                      .add(const Duration(days: 1))
+                      .toIso8601String();
+                  try {
+                    await widget.app.client.mailSnooze(
+                      account: widget.account,
+                      folder: widget.folder,
+                      uid: _msg.uid,
+                      until: until,
+                    );
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        const SnackBar(content: Text('Snoozed until tomorrow')),
+                      );
+                      nav.pop(const _DetailOutcome(deleted: true));
+                    }
+                  } on ApiException catch (e) {
+                    messenger.showSnackBar(SnackBar(content: Text(e.messageForUser())));
+                  }
+                } else if (v == 'unsubscribe') {
+                  try {
+                    await widget.app.client.mailUnsubscribe(
+                      account: widget.account,
+                      folder: widget.folder,
+                      uid: _msg.uid,
+                    );
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('Unsubscribe request sent')),
+                    );
+                  } on ApiException catch (e) {
+                    messenger.showSnackBar(SnackBar(content: Text(e.messageForUser())));
+                  }
+                } else if (v.startsWith('move:')) {
+                  final dest = v.substring(5);
+                  try {
+                    await widget.app.client.mailMove(
+                      account: widget.account,
+                      folder: widget.folder,
+                      uid: _msg.uid,
+                      destination: dest,
+                    );
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(content: Text('Moved to $dest')),
+                      );
+                      nav.pop(const _DetailOutcome(deleted: true));
+                    }
+                  } on ApiException catch (e) {
+                    messenger.showSnackBar(SnackBar(content: Text(e.messageForUser())));
+                  }
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem<String>(
+                  value: 'snooze_tomorrow',
+                  child: Text('Snooze until tomorrow'),
+                ),
+                if (_msg.unsubscribeMailto != null || _msg.unsubscribeUrl != null)
+                  const PopupMenuItem<String>(
+                    value: 'unsubscribe',
+                    child: Text('Unsubscribe'),
+                  ),
+                for (final f in widget.folders)
+                  if (f != widget.folder)
+                    PopupMenuItem<String>(
+                      value: 'move:$f',
+                      child: Text('Move to $f'),
+                    ),
+              ],
+            ),
           ],
         ),
         body: ListView(
@@ -1249,25 +1554,87 @@ class _ComposeMailSheet extends StatefulWidget {
 
 class _ComposeMailSheetState extends State<_ComposeMailSheet> {
   late final _to = TextEditingController(text: widget.initialTo);
+  final _cc = TextEditingController();
+  final _bcc = TextEditingController();
   late final _subject = TextEditingController(text: widget.initialSubject);
   late final _body = TextEditingController(text: widget.initialBody);
+  bool _showCcBcc = false;
   bool _sending = false;
   String? _error;
+  final List<BotLibraryItem> _attachedLibrary = [];
+  MailDeliverabilityCheck? _spamCheck;
+  Timer? _checkTimer;
 
   @override
   void dispose() {
+    _checkTimer?.cancel();
     _to.dispose();
+    _cc.dispose();
+    _bcc.dispose();
     _subject.dispose();
     _body.dispose();
     super.dispose();
   }
 
+  void _scheduleSpamCheck() {
+    _checkTimer?.cancel();
+    if (_subject.text.trim().isEmpty && _body.text.trim().isEmpty) return;
+    _checkTimer = Timer(const Duration(milliseconds: 700), () async {
+      try {
+        final res = await widget.client.mailDeliverabilityCheck(
+          account: widget.account,
+          subject: _subject.text,
+          body: _body.text,
+        );
+        if (mounted) {
+          setState(() => _spamCheck = res);
+        }
+      } catch (_) {
+        // Optional live check.
+      }
+    });
+  }
+
+  List<String> _splitAddrs(String raw) => raw
+      .split(RegExp(r'[,;]'))
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+
+  Future<void> _pickLibraryAttachment() async {
+    try {
+      final resp = await widget.client.getGlobalLibrary();
+      if (!mounted) return;
+      final picked = await showModalBottomSheet<BotLibraryItem>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) => ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(title: Text('Attach from Library')),
+            for (final item in resp.items.where((i) => i.isArtifactHash))
+              ListTile(
+                leading: const Icon(Icons.insert_drive_file_outlined),
+                title: Text(item.label),
+                onTap: () => Navigator.pop(ctx, item),
+              ),
+          ],
+        ),
+      );
+      if (picked != null && mounted) {
+        if (!_attachedLibrary.any((x) => x.id == picked.id)) {
+          setState(() => _attachedLibrary.add(picked));
+        }
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _error = e.messageForUser());
+      }
+    }
+  }
+
   Future<void> _send() async {
-    final recipients = _to.text
-        .split(RegExp(r'[,;]'))
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
+    final recipients = _splitAddrs(_to.text);
     setState(() {
       _sending = true;
       _error = null;
@@ -1276,11 +1643,57 @@ class _ComposeMailSheetState extends State<_ComposeMailSheet> {
       await widget.client.mailSend(
         account: widget.account,
         to: recipients,
+        cc: _splitAddrs(_cc.text),
+        bcc: _splitAddrs(_bcc.text),
         subject: _subject.text,
         body: _body.text,
+        artifactHashes: _attachedLibrary.map((e) => e.id).toList(),
       );
       if (!mounted) return;
       Navigator.of(context).pop(true);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = e.messageForUser();
+      });
+    }
+  }
+
+  Future<void> _scheduleSend(Duration delay) async {
+    final recipients = _splitAddrs(_to.text);
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final sendAt = DateTime.now().toUtc().add(delay).toIso8601String();
+      final id = await widget.client.mailSchedule(
+        account: widget.account,
+        to: recipients,
+        cc: _splitAddrs(_cc.text),
+        bcc: _splitAddrs(_bcc.text),
+        subject: _subject.text,
+        body: _body.text,
+        artifactHashes: _attachedLibrary.map((e) => e.id).toList(),
+        sendAt: sendAt,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text('Email scheduled'),
+          action: id == null
+              ? null
+              : SnackBarAction(
+                  label: 'Undo',
+                  onPressed: () {
+                    unawaited(widget.client.mailCancelScheduled(id));
+                  },
+                ),
+        ),
+      );
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -1308,6 +1721,10 @@ class _ComposeMailSheetState extends State<_ComposeMailSheet> {
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
+                TextButton(
+                  onPressed: () => setState(() => _showCcBcc = !_showCcBcc),
+                  child: Text(_showCcBcc ? 'Hide Cc/Bcc' : 'Cc / Bcc'),
+                ),
                 IconButton(
                   tooltip: 'Close',
                   onPressed: _sending ? null : () => Navigator.of(context).pop(),
@@ -1331,10 +1748,33 @@ class _ComposeMailSheetState extends State<_ComposeMailSheet> {
                 border: OutlineInputBorder(),
               ),
             ),
+            if (_showCcBcc) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: _cc,
+                keyboardType: TextInputType.emailAddress,
+                autocorrect: false,
+                decoration: const InputDecoration(
+                  labelText: 'Cc',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _bcc,
+                keyboardType: TextInputType.emailAddress,
+                autocorrect: false,
+                decoration: const InputDecoration(
+                  labelText: 'Bcc',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             TextField(
               key: const Key('mail-compose-subject'),
               controller: _subject,
+              onChanged: (_) => _scheduleSpamCheck(),
               decoration: const InputDecoration(
                 labelText: 'Subject',
                 border: OutlineInputBorder(),
@@ -1345,18 +1785,88 @@ class _ComposeMailSheetState extends State<_ComposeMailSheet> {
               key: const Key('mail-compose-body'),
               controller: _body,
               maxLines: 6,
+              onChanged: (_) => _scheduleSpamCheck(),
               decoration: const InputDecoration(
                 labelText: 'Message',
                 border: OutlineInputBorder(),
                 alignLabelWithHint: true,
               ),
             ),
+            if (_spamCheck != null && _spamCheck!.warnings.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Card(
+                elevation: 0,
+                color: Theme.of(context).colorScheme.tertiaryContainer,
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Deliverability (${_spamCheck!.grade})',
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      for (final w in _spamCheck!.warnings)
+                        Text('• $w', style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (_attachedLibrary.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final item in _attachedLibrary)
+                    InputChip(
+                      label: Text(item.label),
+                      onDeleted: () =>
+                          setState(() => _attachedLibrary.remove(item)),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
-            FilledButton.icon(
-              key: const Key('mail-compose-send'),
-              onPressed: _sending ? null : _send,
-              icon: const Icon(Icons.send),
-              label: Text(_sending ? 'Sending...' : 'Send'),
+            Row(
+              children: [
+                IconButton(
+                  key: const Key('mail-compose-attach-library'),
+                  tooltip: 'Attach from Library',
+                  onPressed: _sending ? null : _pickLibraryAttachment,
+                  icon: const Icon(Icons.attach_file),
+                ),
+                PopupMenuButton<Duration>(
+                  key: const Key('mail-compose-schedule'),
+                  tooltip: 'Schedule send',
+                  enabled: !_sending,
+                  onSelected: _scheduleSend,
+                  icon: const Icon(Icons.schedule_send_outlined),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: Duration(seconds: 15),
+                      child: Text('Send in 15s (Undoable)'),
+                    ),
+                    PopupMenuItem(
+                      value: Duration(hours: 1),
+                      child: Text('In 1 hour'),
+                    ),
+                    PopupMenuItem(
+                      value: Duration(days: 1),
+                      child: Text('Tomorrow'),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    key: const Key('mail-compose-send'),
+                    onPressed: _sending ? null : _send,
+                    icon: const Icon(Icons.send),
+                    label: Text(_sending ? 'Sending...' : 'Send'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

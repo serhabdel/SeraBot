@@ -7,6 +7,16 @@ pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(bytes.as_ref()))
 }
 
+pub fn sanitize_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '\0'))
+        .collect();
+    let cleaned = cleaned.trim_matches('.').trim();
+    cleaned.chars().take(180).collect()
+}
+
 /// Content type for a stored artifact, derived from its filename.
 ///
 /// Every delivery path used to hardcode `application/pdf`, which mislabelled

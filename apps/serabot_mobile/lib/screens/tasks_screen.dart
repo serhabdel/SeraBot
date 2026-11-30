@@ -9,9 +9,10 @@ import 'approvals_screen.dart';
 /// Personal tasks and calendar agenda (`/v1/tasks`, `/v1/tasks/sync/run`,
 /// `/v1/tasks/calendar`).
 class TasksScreen extends StatefulWidget {
-  const TasksScreen({super.key, required this.app});
+  const TasksScreen({super.key, required this.app, this.onQuickJump});
 
   final AppState app;
+  final VoidCallback? onQuickJump;
 
   @override
   State<TasksScreen> createState() => _TasksScreenState();
@@ -247,6 +248,12 @@ class _TasksScreenState extends State<TasksScreen> {
       appBar: AppBar(
         title: const Text('Tasks'),
         actions: [
+          if (widget.onQuickJump != null)
+            IconButton(
+              tooltip: 'Quick Jump',
+              onPressed: widget.onQuickJump,
+              icon: const Icon(Icons.bolt_rounded),
+            ),
           ListenableBuilder(
             listenable: widget.app,
             builder: (context, _) {

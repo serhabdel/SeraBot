@@ -11,9 +11,15 @@ import 'bot_library_screen.dart';
 
 /// The user's bots (same `GET /v1/bots` as the desktop) and their settings.
 class BotsScreen extends StatelessWidget {
-  const BotsScreen({super.key, required this.app, required this.device});
+  const BotsScreen({
+    super.key,
+    required this.app,
+    required this.device,
+    this.onQuickJump,
+  });
   final AppState app;
   final DeviceActions device;
+  final VoidCallback? onQuickJump;
 
   Future<void> _create(BuildContext context) async {
     final name = await showDialog<String>(
@@ -46,7 +52,17 @@ class BotsScreen extends StatelessWidget {
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) => Scaffold(
-        appBar: AppBar(title: const Text('Bots')),
+        appBar: AppBar(
+          title: const Text('Bots'),
+          actions: [
+            if (onQuickJump != null)
+              IconButton(
+                tooltip: 'Quick Jump',
+                onPressed: onQuickJump,
+                icon: const Icon(Icons.bolt_rounded),
+              ),
+          ],
+        ),
         floatingActionButton: FloatingActionButton.extended(
             heroTag: null,
           onPressed: () => _create(context),

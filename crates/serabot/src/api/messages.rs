@@ -269,3 +269,81 @@ pub(super) fn audio_payload_too_large(limit: u64) -> Response {
     )
         .into_response()
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SpeakRequest {
+    text: String,
+}
+
+/// `POST /v1/audio/speak` — synthesize spoken audio for an owner-visible
+/// reply ("Read aloud"), policy-scanned and bounded.
+pub(super) async fn audio_speak(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Json(request): Json<SpeakRequest>,
+) -> Response {
+    let text = request.text.trim();
+    if text.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "text is required", "code": "validation"})),
+        )
+            .into_response();
+    }
+    if text.chars().count() > 4000 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "text must be at most 4000 characters", "code": "validation"})),
+        )
+            .into_response();
+    }
+    if let Err(error) = state.runtime.scan_owner_output(&user.id, text) {
+        return error.into_response();
+    }
+    if let crate::audio::AudioProviderState::Unavailable(message) =
+        crate::audio::speech_provider_state(&state.config)
+        && !crate::audio::user_can_transcribe(&state.config, &state.store, &user.id)
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": message, "code": "audio_unavailable"})),
+        )
+            .into_response();
+    }
+    match crate::audio::synthesize_speech_for_user(&state.config, &state.store, &user.id, text)
+        .await
+    {
+        Ok(bytes) => {
+            let _ = state.store.record_audit(
+                &user.id,
+                "audio.speak",
+                None,
+                None,
+                None,
+                None,
+                Some(state.runtime.policy_version()),
+                Some(&json!({"chars": text.chars().count(), "bytes": bytes.len()})),
+            );
+            (
+                StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "audio/mpeg")],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(SeraError::Config(message)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": message, "code": "audio_unavailable"})),
+        )
+            .into_response(),
+        Err(error) => {
+            warn!(%error, "speech synthesis failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": "speech synthesis failed", "code": "audio_failed"})),
+            )
+                .into_response()
+        }
+    }
+}

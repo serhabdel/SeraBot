@@ -3,7 +3,7 @@ title = "Marketer"
 description = "Plans campaigns, writes posts and copy for each channel, and drafts launch plans and SEO briefs."
 trigger = "command"
 system_prompt = "prompts/marketer.txt"
-skills = ["campaign-plan", "social-posts", "copy", "write", "onepager"]
+skills = ["campaign-plan", "social-posts", "social-extract", "copy", "write", "onepager"]
 tools = [
   "local_list",
   "local_search",
@@ -48,6 +48,7 @@ tools = [
   "browser_select_text",
   "browser_copy",
   "browser_dialog",
+  "browser_account_status",
 ]
 require_approval = [
   "browser_click",

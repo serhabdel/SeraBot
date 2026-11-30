@@ -322,23 +322,6 @@ pub fn LiveView(
                 if streaming {
                     span { class: "chip live-chrome-chip", "Live stream" }
                 }
-                if in_control {
-                    button {
-                        class: "btn ghost sm live-chrome-btn",
-                        r#type: "button",
-                        disabled: busy,
-                        title: "Reload this tab",
-                        "aria-label": "Reload this tab",
-                        onclick: move |_| {
-                            session
-                                .write()
-                                .panel
-                                .history_or_takeover(serabot_desktop::BrowserHistory::Reload);
-                        },
-                        Icon { name: "refresh", size: 13 }
-                        span { class: "live-chip-text", "Reload" }
-                    }
-                }
             }
             if loading {
                 div { class: "live-loading", role: "progressbar", "aria-label": "Page is loading" }

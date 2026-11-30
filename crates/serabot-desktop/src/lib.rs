@@ -1,4 +1,3 @@
-pub mod acp;
 pub mod activity;
 mod api;
 /// Microphone capture through the webview. Needs Dioxus, so it is only built
@@ -325,5 +324,25 @@ mod tests {
             epoch: 3,
             conversation: old.conversation.clone()
         }));
+    }
+
+    #[test]
+    fn no_css_asset_uses_backdrop_filter_blur() {
+        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let entries = std::fs::read_dir(&assets_dir).expect("read assets dir");
+        let mut checked = 0usize;
+        for entry in entries {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|e| e.to_str()) == Some("css") {
+                checked += 1;
+                let css = std::fs::read_to_string(&path).expect("read css file");
+                assert!(
+                    !css.contains("backdrop-filter: blur"),
+                    "{} must not contain backdrop-filter: blur",
+                    path.display()
+                );
+            }
+        }
+        assert!(checked > 0, "expected at least one CSS file in assets/");
     }
 }

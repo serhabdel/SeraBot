@@ -154,25 +154,139 @@ impl Retriever for SqliteRetriever {
             ))
         })?;
 
-        let mut chunks = Vec::new();
+        let mut chunks_by_id: std::collections::HashMap<String, (RetrievedChunk, f64, f64)> =
+            std::collections::HashMap::new();
         for row in rows {
             let (chunk_id, document_id, document_title, page, text, distance) = row?;
             if page < 1 || text.trim().is_empty() || !distance.is_finite() {
                 continue;
             }
             // Monotonic in distance: closer vectors always score higher.
-            let score = 1.0 / (1.0 + distance.max(0.0));
-            chunks.push(RetrievedChunk {
-                chunk_id,
-                document_id,
-                document_title,
-                page: page as usize,
-                text,
-                score: score as f32,
-            });
+            let vec_score = 1.0 / (1.0 + distance.max(0.0));
+            chunks_by_id.insert(
+                chunk_id.clone(),
+                (
+                    RetrievedChunk {
+                        chunk_id,
+                        document_id,
+                        document_title,
+                        page: page as usize,
+                        text,
+                        score: vec_score as f32,
+                    },
+                    vec_score,
+                    0.0,
+                ),
+            );
         }
+
+        // Blend with FTS5 BM25 over `chunks_fts` so exact codes, invoice numbers,
+        // and acronyms rank accurately alongside semantic similarity.
+        let fts_tokens = fts_query_tokens(query);
+        if !fts_tokens.is_empty() {
+            let matcher = fts_tokens
+                .iter()
+                .map(|t| format!("\"{t}\""))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let fts_limit = (limit * 4).max(50) as i64;
+            let mut fts_stmt = connection.prepare(
+                "SELECT c.id, c.document_id, d.title, c.page, c.text, -bm25(chunks_fts)
+                 FROM chunks_fts
+                 JOIN chunks c ON c.rowid = chunks_fts.rowid
+                 JOIN documents d ON d.id = c.document_id
+                 WHERE chunks_fts MATCH ?1
+                   AND d.status = 'ready' AND d.user_id = ?2
+                   AND c.page >= 1 AND length(trim(c.text)) > 0
+                 ORDER BY bm25(chunks_fts) ASC, c.id ASC
+                 LIMIT ?3",
+            )?;
+            let fts_rows = fts_stmt.query_map(params![matcher, user_id, fts_limit], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, f64>(5)?,
+                ))
+            })?;
+            let mut raw_hits = Vec::new();
+            let mut max_bm25 = 0.0_f64;
+            for row in fts_rows {
+                let (chunk_id, document_id, document_title, page, text, raw_bm25) = row?;
+                if page < 1 || text.trim().is_empty() || !raw_bm25.is_finite() {
+                    continue;
+                }
+                let positive = raw_bm25.max(0.0);
+                max_bm25 = max_bm25.max(positive);
+                raw_hits.push((chunk_id, document_id, document_title, page, text, positive));
+            }
+            for (chunk_id, document_id, document_title, page, text, raw_bm25) in raw_hits {
+                let bm25_norm = if max_bm25 > 0.0 {
+                    (raw_bm25 / max_bm25).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                chunks_by_id
+                    .entry(chunk_id.clone())
+                    .and_modify(|(_, _, lex)| *lex = bm25_norm)
+                    .or_insert_with(|| {
+                        (
+                            RetrievedChunk {
+                                chunk_id,
+                                document_id,
+                                document_title,
+                                page: page as usize,
+                                text,
+                                score: 0.0,
+                            },
+                            0.0,
+                            bm25_norm,
+                        )
+                    });
+            }
+        }
+
+        let mut chunks: Vec<RetrievedChunk> = chunks_by_id
+            .into_values()
+            .map(|(mut chunk, vec_score, bm25_norm)| {
+                let blended = if fts_tokens.is_empty() {
+                    vec_score
+                } else {
+                    0.55 * vec_score + 0.45 * bm25_norm
+                };
+                chunk.score = blended as f32;
+                chunk
+            })
+            .collect();
+        chunks.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+        });
+        chunks.truncate(limit);
         Ok(chunks)
     }
+}
+
+fn fts_query_tokens(query: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for token in query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 2)
+    {
+        let owned = token.to_owned();
+        if seen.insert(owned.clone()) {
+            out.push(owned);
+            if out.len() >= 12 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn encode_vector(vector: &[f32]) -> Vec<u8> {
@@ -434,5 +548,50 @@ mod tests {
         };
         let block = evidence_block(&[chunk]);
         assert!(block.contains("[doc:doc-a p.3]"));
+    }
+
+    #[tokio::test]
+    async fn hybrid_retrieval_ranks_exact_code_match_above_unmatched_neighbor() {
+        let store = Store::open_in_memory(384).expect("store");
+        let user = store.admin_user_id().expect("admin");
+        let embedder = DeterministicTestEmbedder::new(384);
+        let texts = vec![
+            "General quarterly budget overview without codes".to_owned(),
+            "Detailed line item for INV-2026-8841 settlement".to_owned(),
+        ];
+        let vectors = embedder.embed(texts.clone()).await.expect("vectors");
+        let connection = store.connection().expect("connection");
+        connection
+            .execute(
+                "INSERT INTO documents(id, source_path, sha256, title, mime, pages, status, error, created_at, updated_at, user_id)
+                 VALUES ('doc-inv', '/tmp/inv.txt', 'sha-inv', 'Invoices', 'text/plain', 2, 'ready', NULL, ?1, ?1, ?2)",
+                params![NOW, user],
+            )
+            .expect("doc");
+        for (idx, (text, vec)) in texts.iter().zip(vectors.iter()).enumerate() {
+            let cid = format!("c-inv-{idx}");
+            connection
+                .execute(
+                    "INSERT INTO chunks(id, document_id, page, ordinal, text, created_at)
+                     VALUES (?1, 'doc-inv', ?2, ?2, ?3, ?4)",
+                    params![cid, (idx + 1) as i64, text, NOW],
+                )
+                .expect("chunk");
+            connection
+                .execute(
+                    "INSERT INTO chunk_vectors(chunk_id, embedding) VALUES (?1, ?2)",
+                    params![cid, encode_vector(vec)],
+                )
+                .expect("vec");
+        }
+        drop(connection);
+
+        let retriever = SqliteRetriever::new(store, Arc::new(embedder), 5);
+        let hits = retriever
+            .retrieve(&user, "INV-2026-8841", 2)
+            .await
+            .expect("retrieve");
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].chunk_id, "c-inv-1");
     }
 }

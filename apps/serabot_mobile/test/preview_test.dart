@@ -98,6 +98,83 @@ void main() {
       expect(preview!.imageDataUrl, 'data:image/png;base64,aGk=');
     });
 
+    test('parses nested payload.preview fields', () {
+      final img = ArtifactPreview.fromJson({
+        'content_type': 'text/plain; charset=utf-8',
+        'payload': {
+          'content_type': 'application/json',
+          'encoding': 'json',
+          'preview': {
+            'content_type': 'image/jpeg',
+            'image_b64': 'aGk=',
+          },
+        },
+      })!;
+      expect(img.imageDataUrl, 'data:image/jpeg;base64,aGk=');
+      expect(img.hasContent, isTrue);
+
+      final xlsx = ArtifactPreview.fromJson({
+        'content_type': 'text/plain; charset=utf-8',
+        'text': 'Sheet: Sales (A1:B2)\nItem | Qty\nPen | 3',
+        'payload': {
+          'content_type': 'application/json',
+          'preview': {
+            'sheets': [
+              {
+                'name': 'Sales',
+                'range': 'A1:B2',
+                'rows': [
+                  ['Item', 'Qty'],
+                  ['Pen', 3],
+                ],
+              },
+            ],
+          },
+        },
+      })!;
+      expect(xlsx.sheets, hasLength(1));
+      expect(xlsx.hasContent, isTrue);
+
+      final pdf = ArtifactPreview.fromJson({
+        'content_type': 'text/plain; charset=utf-8',
+        'payload': {
+          'preview': {
+            'pages': [
+              {'page': 1, 'text': 'Hello'},
+            ],
+          },
+        },
+      })!;
+      expect(pdf.pages, hasLength(1));
+      expect(pdf.hasContent, isTrue);
+
+      final pptx = ArtifactPreview.fromJson({
+        'content_type': 'text/plain; charset=utf-8',
+        'payload': {
+          'preview': {
+            'slides': [
+              {'number': 1, 'title': 'Intro'},
+            ],
+          },
+        },
+      })!;
+      expect(pptx.slides, hasLength(1));
+      expect(pptx.hasContent, isTrue);
+
+      final docx = ArtifactPreview.fromJson({
+        'content_type': 'text/plain; charset=utf-8',
+        'payload': {
+          'preview': {
+            'rich_blocks': [
+              {'kind': 'heading', 'level': 1, 'text': 'Title'},
+            ],
+          },
+        },
+      })!;
+      expect(docx.richBlocks, hasLength(1));
+      expect(docx.hasContent, isTrue);
+    });
+
     test('404 means no preview (fall back to download)', () async {
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final port = server!.port;

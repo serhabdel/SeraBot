@@ -855,7 +855,7 @@ fn FocusView(session: Signal<Session>, overlay: Signal<Overlay>, id: String) -> 
                         "aria-label": "Home",
                         disabled: !active,
                         onclick: move |_| {
-                            session.write().panel.navigate_omnibox("https://www.google.com");
+                            session.write().panel.navigate_omnibox("https://duckduckgo.com");
                         },
                         svg {
                             width: "16",

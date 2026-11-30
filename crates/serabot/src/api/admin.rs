@@ -733,7 +733,13 @@ pub(super) async fn get_reply_mode(
     let mode = state.store.reply_mode(&user.id, &id).map_err(admin_error)?;
     let (voice_ready, detail) = match crate::audio::speech_provider_state(&state.config) {
         crate::audio::AudioProviderState::Ready => (true, None),
-        crate::audio::AudioProviderState::Unavailable(reason) => (false, Some(reason)),
+        crate::audio::AudioProviderState::Unavailable(reason) => {
+            if crate::audio::user_can_transcribe(&state.config, &state.store, &user.id) {
+                (true, None)
+            } else {
+                (false, Some(reason))
+            }
+        }
     };
     Ok(Json(ReplyModeResponse {
         conversation_id: id,
@@ -760,7 +766,13 @@ pub(super) async fn set_reply_mode(
         .map_err(admin_error)?;
     let (voice_ready, detail) = match crate::audio::speech_provider_state(&state.config) {
         crate::audio::AudioProviderState::Ready => (true, None),
-        crate::audio::AudioProviderState::Unavailable(reason) => (false, Some(reason)),
+        crate::audio::AudioProviderState::Unavailable(reason) => {
+            if crate::audio::user_can_transcribe(&state.config, &state.store, &user.id) {
+                (true, None)
+            } else {
+                (false, Some(reason))
+            }
+        }
     };
     Ok(Json(ReplyModeResponse {
         conversation_id: id,

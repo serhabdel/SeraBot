@@ -1103,10 +1103,10 @@ class ApiClient {
         detail: 'That file is empty.',
       );
     }
-    if (bytes.length > maxAttachmentBytes) {
+    if (bytes.length > 100 * 1024 * 1024) {
       throw ApiException(
         ApiErrorKind.validation,
-        detail: 'Files must be 25 MB or smaller.',
+        detail: 'Files must be 100 MiB or smaller.',
       );
     }
     final response = await _send(
@@ -1314,8 +1314,11 @@ class ApiClient {
   /// Saves per-user SMTP/IMAP credentials and runs the live SMTP + IMAP
   /// login tests (`POST /v1/mail/connect`). Validated locally first, so a
   /// plain-text remote host never leaves the phone.
-  Future<MailConnectResponse> mailConnect(MailConnectRequest req) async {
-    final problem = validateMailConnect(req);
+  Future<MailConnectResponse> mailConnect(
+    MailConnectRequest req, {
+    bool isUpdate = false,
+  }) async {
+    final problem = validateMailConnect(req, isUpdate: isUpdate);
     if (problem != null) {
       throw ApiException(ApiErrorKind.validation, detail: problem);
     }
@@ -1524,6 +1527,8 @@ class ApiClient {
   Future<void> mailSend({
     String? account,
     required List<String> to,
+    List<String> cc = const [],
+    List<String> bcc = const [],
     required String subject,
     required String body,
     List<String> artifactHashes = const [],
@@ -1549,6 +1554,9 @@ class ApiClient {
         detail: 'Invalid artifact hash.',
       );
     }
+    final cleanCc = cc.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final cleanBcc =
+        bcc.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     final a = account?.trim();
     await _request(
       'POST',
@@ -1556,9 +1564,179 @@ class ApiClient {
       body: {
         if (a != null && a.isNotEmpty) 'account': a,
         'to': recipients,
+        if (cleanCc.isNotEmpty) 'cc': cleanCc,
+        if (cleanBcc.isNotEmpty) 'bcc': cleanBcc,
         'subject': cleanSubject,
         'body': body,
         if (artifactHashes.isNotEmpty) 'artifact_hashes': artifactHashes,
+      },
+    );
+  }
+
+  /// `PUT /v1/mail/identity` & optional `PUT /v1/mail/signature`.
+  Future<void> mailSetIdentity({
+    String? account,
+    String? fromName,
+    String? from,
+    String? replyTo,
+    String? signature,
+  }) async {
+    final a = account?.trim();
+    await _request(
+      'PUT',
+      ['v1', 'mail', 'identity'],
+      body: {
+        if (a != null && a.isNotEmpty) 'account': a,
+        'from_name': ?fromName,
+        'from': ?from,
+        'reply_to': ?replyTo,
+      },
+    );
+    if (signature != null) {
+      await _request(
+        'PUT',
+        ['v1', 'mail', 'signature'],
+        body: {
+          if (a != null && a.isNotEmpty) 'account': a,
+          'signature': signature,
+        },
+      );
+    }
+  }
+
+  /// `POST /v1/mail/test`.
+  Future<void> mailTest({String? account, String? to}) async {
+    final a = account?.trim();
+    final t = to?.trim();
+    await _request(
+      'POST',
+      ['v1', 'mail', 'test'],
+      body: {
+        if (a != null && a.isNotEmpty) 'account': a,
+        if (t != null && t.isNotEmpty) 'to': t,
+      },
+    );
+  }
+
+  /// `GET /v1/mail/deliverability`.
+  Future<MailDeliverabilityReport> mailDeliverability({String? account}) async {
+    final a = account?.trim();
+    final json = await _request(
+      'GET',
+      ['v1', 'mail', 'deliverability'],
+      query: a != null && a.isNotEmpty ? {'account': a} : null,
+    );
+    return MailDeliverabilityReport.fromJson(json);
+  }
+
+  /// `POST /v1/mail/deliverability/check`.
+  Future<MailDeliverabilityCheck> mailDeliverabilityCheck({
+    String? account,
+    required String subject,
+    required String body,
+  }) async {
+    final a = account?.trim();
+    final json = await _request(
+      'POST',
+      ['v1', 'mail', 'deliverability', 'check'],
+      body: {
+        if (a != null && a.isNotEmpty) 'account': a,
+        'subject': subject,
+        'body': body,
+      },
+    );
+    return MailDeliverabilityCheck.fromJson(json);
+  }
+
+  /// `POST /v1/mail/messages/{uid}/move`.
+  Future<void> mailMove({
+    String? account,
+    String folder = 'INBOX',
+    required int uid,
+    required String destination,
+  }) async {
+    final a = account?.trim();
+    await _request(
+      'POST',
+      ['v1', 'mail', 'messages', '$uid', 'move'],
+      query: {
+        if (a != null && a.isNotEmpty) 'account': a,
+        'folder': folder,
+      },
+      body: {'destination': destination},
+    );
+  }
+
+  /// `POST /v1/mail/messages/{uid}/snooze`.
+  Future<void> mailSnooze({
+    String? account,
+    String folder = 'INBOX',
+    required int uid,
+    required String until,
+  }) async {
+    final a = account?.trim();
+    await _request(
+      'POST',
+      ['v1', 'mail', 'messages', '$uid', 'snooze'],
+      query: {
+        if (a != null && a.isNotEmpty) 'account': a,
+        'folder': folder,
+      },
+      body: {'until': until},
+    );
+  }
+
+  /// `POST /v1/mail/schedule`.
+  Future<String?> mailSchedule({
+    String? account,
+    required List<String> to,
+    List<String> cc = const [],
+    List<String> bcc = const [],
+    required String subject,
+    required String body,
+    List<String> artifactHashes = const [],
+    required String sendAt,
+  }) async {
+    final a = account?.trim();
+    final cleanCc = cc.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final cleanBcc =
+        bcc.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final json = await _request(
+      'POST',
+      ['v1', 'mail', 'schedule'],
+      body: {
+        if (a != null && a.isNotEmpty) 'account': a,
+        'to': to.map((e) => e.trim()).where((e) => e.isNotEmpty).toList(),
+        if (cleanCc.isNotEmpty) 'cc': cleanCc,
+        if (cleanBcc.isNotEmpty) 'bcc': cleanBcc,
+        'subject': subject.trim(),
+        'body': body,
+        if (artifactHashes.isNotEmpty) 'artifact_hashes': artifactHashes,
+        'send_at': sendAt,
+      },
+    );
+    return json['id'] as String?;
+  }
+
+  /// `DELETE /v1/mail/scheduled/{id}`.
+  Future<void> mailCancelScheduled(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'mail', 'scheduled', id]);
+  }
+
+  /// `POST /v1/mail/messages/{uid}/unsubscribe`.
+  Future<void> mailUnsubscribe({
+    String? account,
+    String folder = 'INBOX',
+    required int uid,
+  }) async {
+    final a = account?.trim();
+    await _request(
+      'POST',
+      ['v1', 'mail', 'messages', '$uid', 'unsubscribe'],
+      query: {
+        if (a != null && a.isNotEmpty) 'account': a,
+        'folder': folder,
       },
     );
   }
@@ -2095,6 +2273,388 @@ class ApiClient {
     } catch (_) {
       throw ApiException(ApiErrorKind.invalidResponse);
     }
+  }
+
+  /// Paginated message history (`GET /v1/conversations/{id}/messages`).
+  Future<({List<ChatMessage> messages, bool hasMore})> historyPage(
+    String conversationId, {
+    int limit = 100,
+    String? before,
+  }) async {
+    _checkId(conversationId);
+    final query = <String, String>{'limit': '${limit.clamp(1, 200)}'};
+    if (before != null && before.isNotEmpty) {
+      query['before'] = before;
+    }
+    final json = await _request(
+      'GET',
+      ['v1', 'conversations', conversationId, 'messages'],
+      query: query,
+    );
+    final list = json['messages'] as List<dynamic>? ?? [];
+    return (
+      messages: list
+          .whereType<Map<String, dynamic>>()
+          .map(ChatMessage.fromJson)
+          .toList(),
+      hasMore: json['has_more'] as bool? ?? false,
+    );
+  }
+
+  /// `PUT /v1/conversations/{id}/thinking` — set conversation thinking level.
+  Future<String?> setThinking(
+    String conversationId,
+    String? level, {
+    String? bot,
+  }) async {
+    _checkId(conversationId);
+    final body = <String, dynamic>{
+      'level': (level == null || level.isEmpty) ? null : level,
+      if (bot != null && bot.isNotEmpty) 'bot': bot,
+    };
+    final json = await _request(
+      'PUT',
+      ['v1', 'conversations', conversationId, 'thinking'],
+      body: body,
+    );
+    final t = json['thinking'];
+    if (t is Map<String, dynamic>) {
+      return t['level'] as String?;
+    }
+    return null;
+  }
+
+  /// `GET /v1/conversations/{id}/cards` — interactive cards (`ask_user`, `request_secret`).
+  Future<List<ChatCard>> conversationCards(String conversationId) async {
+    _checkId(conversationId);
+    final json = await _request(
+      'GET',
+      ['v1', 'conversations', conversationId, 'cards'],
+    );
+    final list = json['cards'] as List<dynamic>? ?? [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(ChatCard.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/cards/{id}/answer`.
+  Future<ChatCard?> answerCard(String cardId, String answer) async {
+    _checkId(cardId);
+    final json = await _request(
+      'POST',
+      ['v1', 'cards', cardId, 'answer'],
+      body: {'answer': answer},
+    );
+    final raw = json['card'];
+    return raw is Map<String, dynamic> ? ChatCard.fromJson(raw) : null;
+  }
+
+  /// `POST /v1/cards/{id}/decline`.
+  Future<ChatCard?> declineCard(String cardId) async {
+    _checkId(cardId);
+    final json = await _request(
+      'POST',
+      ['v1', 'cards', cardId, 'decline'],
+      body: const <String, dynamic>{},
+    );
+    final raw = json['card'];
+    return raw is Map<String, dynamic> ? ChatCard.fromJson(raw) : null;
+  }
+
+  /// `POST /v1/cards/{id}/secret` — never logs the secret value.
+  Future<ChatCard?> submitSecretCard(String cardId, String value) async {
+    _checkId(cardId);
+    final json = await _request(
+      'POST',
+      ['v1', 'cards', cardId, 'secret'],
+      body: {'value': value},
+    );
+    final raw = json['card'];
+    return raw is Map<String, dynamic> ? ChatCard.fromJson(raw) : null;
+  }
+
+  /// `GET /v1/conversations/{id}/pins`.
+  Future<List<ChatMessage>> listPins(String conversationId) async {
+    _checkId(conversationId);
+    final json = await _request(
+      'GET',
+      ['v1', 'conversations', conversationId, 'pins'],
+    );
+    final list = json['pins'] as List<dynamic>? ?? [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(ChatMessage.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/conversations/{id}/pins`.
+  Future<bool> pinMessage(String conversationId, String messageId) async {
+    _checkId(conversationId);
+    final json = await _request(
+      'POST',
+      ['v1', 'conversations', conversationId, 'pins'],
+      body: {'message_id': messageId},
+    );
+    return json['pinned'] as bool? ?? true;
+  }
+
+  /// `DELETE /v1/conversations/{id}/pins/{message_id}`.
+  Future<bool> unpinMessage(String conversationId, String messageId) async {
+    _checkId(conversationId);
+    final json = await _request(
+      'DELETE',
+      ['v1', 'conversations', conversationId, 'pins', messageId],
+    );
+    return json['removed'] as bool? ?? true;
+  }
+
+  /// `POST /v1/conversations/{id}/branch`.
+  Future<ConversationSummary?> branchConversation(
+    String conversationId,
+    String messageId,
+  ) async {
+    _checkId(conversationId);
+    final json = await _request(
+      'POST',
+      ['v1', 'conversations', conversationId, 'branch'],
+      body: {'message_id': messageId},
+    );
+    final raw = json['conversation'];
+    return raw is Map<String, dynamic>
+        ? ConversationSummary.fromJson(raw)
+        : null;
+  }
+
+  /// `GET /v1/handoffs`.
+  Future<List<HandoffEntry>> listHandoffs({String? conversationId}) async {
+    if (conversationId != null && conversationId.isNotEmpty) {
+      _checkId(conversationId);
+    }
+    final json = await _request(
+      'GET',
+      ['v1', 'handoffs'],
+      query: conversationId != null && conversationId.isNotEmpty
+          ? {'conversation_id': conversationId}
+          : null,
+    );
+    final list = json['handoffs'] as List<dynamic>? ?? [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(HandoffEntry.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/handoffs/{id}/retry`.
+  Future<void> retryHandoff(String id) async {
+    _checkId(id);
+    await _request('POST', ['v1', 'handoffs', id, 'retry']);
+  }
+
+  /// `POST /v1/handoffs/{id}/cancel`.
+  Future<void> cancelHandoff(String id) async {
+    _checkId(id);
+    await _request('POST', ['v1', 'handoffs', id, 'cancel']);
+  }
+
+  /// `POST /v1/conversations/{id}/continue`.
+  Future<String?> continueConversation(String conversationId) async {
+    _checkId(conversationId);
+    final json = await _request(
+      'POST',
+      ['v1', 'conversations', conversationId, 'continue'],
+    );
+    return json['task_id'] as String?;
+  }
+
+  /// `GET /v1/conversations/{id}/auto-approve`.
+  Future<bool> getAutoApprove(String conversationId) async {
+    _checkId(conversationId);
+    final json = await _request(
+      'GET',
+      ['v1', 'conversations', conversationId, 'auto-approve'],
+    );
+    return json['enabled'] as bool? ?? false;
+  }
+
+  /// `PUT /v1/conversations/{id}/auto-approve`.
+  Future<bool> setAutoApprove(String conversationId, bool enabled) async {
+    _checkId(conversationId);
+    final json = await _request(
+      'PUT',
+      ['v1', 'conversations', conversationId, 'auto-approve'],
+      body: {'enabled': enabled},
+    );
+    return json['enabled'] as bool? ?? enabled;
+  }
+
+  /// `GET /v1/artifacts/{hash}/preview-pdf` (0.74.40): returns PDF bytes, or
+  /// null on 404.
+  Future<List<int>?> artifactPreviewPdf(String hash) async {
+    if (!validHash(hash)) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Invalid artifact hash.',
+      );
+    }
+    final response = await _send(
+      'GET',
+      _uri(['v1', 'artifacts', hash, 'preview-pdf']),
+      timeout: const Duration(seconds: 45),
+    );
+    if (response.statusCode == 404) {
+      return null;
+    }
+    if (response.statusCode == 200) {
+      return response.bodyBytes;
+    }
+    _decode(response);
+    return null;
+  }
+
+  /// `GET /v1/browser/sessions` (0.74.38).
+  Future<List<BrowserSessionInfo>> browserSessions() async {
+    final json = await _request('GET', ['v1', 'browser', 'sessions']);
+    final list = json['sessions'] as List<dynamic>? ?? [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(BrowserSessionInfo.fromJson)
+        .toList();
+  }
+
+  /// `GET /v1/browser/social/status`.
+  Future<List<BrowserSocialStatus>> browserSocialStatus() async {
+    final response = await _send(
+      'GET',
+      _uri(['v1', 'browser', 'social', 'status']),
+    );
+    if (response.statusCode == 404) {
+      return const [];
+    }
+    final json = _decode(response);
+    final list = (json['accounts'] ?? json['platforms'] ?? json['social'])
+            as List<dynamic>? ??
+        [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(BrowserSocialStatus.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/browser/social/open`.
+  Future<BrowserSessionInfo?> browserSocialOpen(String platform) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'browser', 'social', 'open'],
+      body: {'platform': platform},
+    );
+    final raw = json['session'];
+    return raw is Map<String, dynamic>
+        ? BrowserSessionInfo.fromJson(raw)
+        : null;
+  }
+
+  /// `POST /v1/browser/sessions/{id}/takeover`.
+  Future<void> browserSessionTakeover(String sessionId) async {
+    _checkId(sessionId);
+    await _request('POST', ['v1', 'browser', 'sessions', sessionId, 'takeover']);
+  }
+
+  /// `POST /v1/browser/sessions/{id}/handback`.
+  Future<void> browserSessionHandback(String sessionId) async {
+    _checkId(sessionId);
+    await _request('POST', ['v1', 'browser', 'sessions', sessionId, 'handback']);
+  }
+
+  /// `POST /v1/browser/sessions/{id}/input`.
+  Future<void> browserSessionInput(
+    String sessionId,
+    Map<String, dynamic> input,
+  ) async {
+    _checkId(sessionId);
+    await _request(
+      'POST',
+      ['v1', 'browser', 'sessions', sessionId, 'input'],
+      body: input,
+    );
+  }
+
+  /// `GET /v1/browser/sessions/{id}/screenshot` -> raw PNG/JPEG bytes.
+  Future<List<int>?> browserSessionScreenshot(String sessionId) async {
+    _checkId(sessionId);
+    final response = await _send(
+      'GET',
+      _uri(['v1', 'browser', 'sessions', sessionId, 'screenshot']),
+    );
+    if (response.statusCode == 404) return null;
+    if (response.statusCode == 200) return response.bodyBytes;
+    _decode(response);
+    return null;
+  }
+
+  /// `GET /v1/browser/sessions/{id}/frames` -> SSE stream of base64 JPEG frames.
+  Stream<ServerEvent> browserSessionFrames(String sessionId) async* {
+    _checkId(sessionId);
+    final request = http.Request(
+      'GET',
+      _uri(['v1', 'browser', 'sessions', sessionId, 'frames']),
+    )..headers.addAll({
+        'Authorization': 'Bearer $_token',
+        'Accept': 'text/event-stream',
+      });
+    final response = await _http.send(request);
+    if (response.statusCode == 401) {
+      _onUnauthorized?.call();
+      throw ApiException(ApiErrorKind.http, statusCode: 401);
+    }
+    if (response.statusCode >= 400) {
+      throw ApiException(ApiErrorKind.http, statusCode: response.statusCode);
+    }
+    final parser = SseParser();
+    await for (final chunk in response.stream.transform(utf8.decoder)) {
+      for (final frame in parser.feed(chunk)) {
+        final e = ServerEvent.fromFrame(frame);
+        if (e != null) {
+          yield e;
+        }
+      }
+    }
+  }
+
+  /// `POST /v1/browser/sessions/{id}/tabs/{tab}/switch`.
+  Future<void> browserSessionTabSwitch(String sessionId, String tabId) async {
+    _checkId(sessionId);
+    await _request(
+      'POST',
+      ['v1', 'browser', 'sessions', sessionId, 'tabs', tabId, 'switch'],
+    );
+  }
+
+  /// `POST /v1/browser/sessions/{id}/open`.
+  Future<void> browserSessionOpenUrl(String sessionId, String url) async {
+    _checkId(sessionId);
+    await _request(
+      'POST',
+      ['v1', 'browser', 'sessions', sessionId, 'open'],
+      body: {'url': url},
+    );
+  }
+
+  /// `POST /v1/browser/sessions/{id}/dialog`.
+  Future<void> browserSessionDialog(
+    String sessionId, {
+    required bool accept,
+    String? promptText,
+  }) async {
+    _checkId(sessionId);
+    await _request(
+      'POST',
+      ['v1', 'browser', 'sessions', sessionId, 'dialog'],
+      body: {
+        'accept': accept,
+        if (promptText != null && promptText.isNotEmpty) 'prompt_text': promptText,
+      },
+    );
   }
 }
 

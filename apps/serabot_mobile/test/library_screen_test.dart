@@ -277,7 +277,7 @@ void main() {
     device.throwTooLarge = true;
     await tester.tap(find.byKey(const Key('global-library-upload')));
     await tester.pumpAndSettle();
-    expect(find.text('Files must be 25 MB or smaller.'), findsOneWidget);
+    expect(find.text('Files must be 100 MiB or smaller.'), findsOneWidget);
   });
 
   testWidgets('ChatScreen shows turn.progress heartbeat and needs_review banner with dismiss', (

@@ -30,7 +30,3 @@ Allowed extensions: wav, mp3, mpeg, ogg, oga, opus, m4a, aac, flac, webm. Paths 
 - Mark unclear audio as unclear. Do not fill gaps with likely words.
 - Do not claim speaker names the audio result did not establish.
 - For a cited write-up after transcription, load `transcript` or `synthesis` if those ids are allowlisted.
-
-## ElevenLabs
-
-`elevenlabs_key_transcribe` is a different tool. Use it only when that skill is loaded and the tool is allowlisted.

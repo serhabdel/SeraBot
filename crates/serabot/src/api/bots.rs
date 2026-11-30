@@ -430,7 +430,19 @@ pub(super) async fn bot_detail(
         // Over the cap the content is withheld entirely; the byte count is kept.
         (None, prompt.len())
     };
-    let memory_count = state.store.count_memories(&user.id)?;
+    let memory_count = crate::memory::list(&state.store, &user.id, 1000)
+        .map(|list| {
+            list.into_iter()
+                .filter(|m| {
+                    m.source == id
+                        || m.source.ends_with(&format!(":{id}"))
+                        || m.source.starts_with(&format!("{id}:"))
+                })
+                .count()
+        })
+        .unwrap_or_else(|_| {
+            usize::try_from(state.store.count_memories(&user.id).unwrap_or(0)).unwrap_or(0)
+        });
     let artifact_count = state.store.count_bot_artifacts(&user.id, &id)?;
     let body = json!({
         "id": entry.id,
@@ -489,6 +501,9 @@ pub(super) struct UpdateBotRequest {
     /// default. Applied only when the chosen model supports it.
     #[serde(default, deserialize_with = "double_option")]
     pub(super) thinking: Option<Option<String>>,
+    /// Sampling temperature in 0.0..=2.0, or `null` for provider default.
+    #[serde(default, deserialize_with = "double_option")]
+    pub(super) temperature: Option<Option<f32>>,
     /// A browser profile id, or `null` for the default profile.
     #[serde(default, deserialize_with = "double_option")]
     pub(super) browser_profile: Option<Option<String>>,
@@ -528,6 +543,7 @@ pub(super) async fn update_bot(
         description: request.description,
         model: request.model,
         thinking: request.thinking,
+        temperature: request.temperature,
         browser_profile: request.browser_profile,
         ..BotPatch::default()
     };
@@ -545,6 +561,7 @@ pub(super) async fn update_bot(
             "description": mutation.settings.description,
             "model": mutation.config.model,
             "thinking": mutation.config.thinking,
+            "temperature": mutation.config.temperature,
             "browser_profile": mutation
                 .settings
                 .browser_profile

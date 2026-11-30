@@ -72,6 +72,12 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                         )
                     })
                     .collect::<Vec<_>>(),
+                state
+                    .state
+                    .pins
+                    .iter()
+                    .map(|pin| (pin.id.as_str(), pin.content.as_str()))
+                    .collect::<Vec<_>>(),
             ),
             state.state.turns.revision(),
             &state.state.activity,
@@ -1427,11 +1433,24 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                             for pin in &pins {
                                 {
                                     let id = pin.id.clone();
+                                    let jump_id = pin.id.clone();
                                     let preview: String = pin.content.chars().take(120).collect();
                                     rsx! {
                                         div { class: "pinned-chip", key: "{id}",
-                                            Icon { name: "pin", size: 12 }
-                                            span { class: "pinned-chip-text", title: "{preview}", "{preview}" }
+                                            button {
+                                                class: "pinned-chip-jump",
+                                                r#type: "button",
+                                                title: "Jump to message: {preview}",
+                                                onclick: move |_| {
+                                                    let js = format!(
+                                                        "const el = document.querySelector('[data-msg-id=\"{}\"]'); if (el) el.scrollIntoView({{behavior:'smooth', block:'center'}});",
+                                                        jump_id.replace('"', "")
+                                                    );
+                                                    let _ = dioxus::document::eval(&js);
+                                                },
+                                                Icon { name: "pin", size: 12 }
+                                                span { class: "pinned-chip-text", "{preview}" }
+                                            }
                                             button {
                                                 class: "pinned-chip-x",
                                                 r#type: "button",

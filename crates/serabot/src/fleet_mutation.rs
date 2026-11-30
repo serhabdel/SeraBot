@@ -28,8 +28,8 @@ use crate::orchestration::{BotRole, safe_bot_label};
 use crate::policy::Policy;
 use crate::store::{Store, StoredBot};
 
-/// Every console ability on at once is ~95 tools plus `delegate`.
-pub const MAX_BOT_CONFIG_TOOLS: usize = 128;
+/// Every console ability on at once fits well inside 256 tools.
+pub const MAX_BOT_CONFIG_TOOLS: usize = 256;
 pub const MAX_BOT_CONFIG_SKILLS: usize = 16;
 /// Spec cap for a bot system prompt.
 pub const MAX_BOT_PROMPT_BYTES: usize = 100_000;
@@ -59,6 +59,7 @@ pub struct BotPatch {
     pub description: Option<String>,
     pub model: Option<Option<ModelChoice>>,
     pub thinking: Option<Option<String>>,
+    pub temperature: Option<Option<f32>>,
     pub browser_profile: Option<Option<String>>,
     pub route: Option<Option<BotRoute>>,
     pub fallbacks: Option<Vec<BotRoute>>,
@@ -78,6 +79,7 @@ impl BotPatch {
             && self.description.is_none()
             && self.model.is_none()
             && self.thinking.is_none()
+            && self.temperature.is_none()
             && self.browser_profile.is_none()
             && self.route.is_none()
             && self.fallbacks.is_none()
@@ -476,6 +478,18 @@ pub async fn apply(
                     code: "thinking_unavailable",
                     message: "That thinking level isn't available".into(),
                 });
+            }
+        };
+    }
+
+    if let Some(temp) = patch.temperature {
+        config.temperature = match temp {
+            None => None,
+            Some(val) if val.is_finite() && (0.0..=2.0).contains(&val) => Some(val),
+            Some(_) => {
+                return Err(SeraError::Validation(
+                    "temperature must be between 0.0 and 2.0".into(),
+                ));
             }
         };
     }

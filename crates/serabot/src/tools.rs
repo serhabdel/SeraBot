@@ -1034,6 +1034,7 @@ pub fn known_tool_names() -> Vec<&'static str> {
         "browser_click",
         "browser_type",
         "browser_fill_credentials",
+        "browser_account_status",
         "browser_press",
         "browser_screenshot",
         "browser_close",
@@ -1150,10 +1151,12 @@ pub fn register_pdf_tools(
 ) -> Result<()> {
     registry.register(crate::pdf_ops::PdfInspectTool::new(
         artifacts.clone(),
+        store.clone(),
         inbox.clone(),
     )?)?;
     registry.register(crate::pdf_ops::PdfReadTool::new(
         artifacts.clone(),
+        store.clone(),
         inbox.clone(),
     )?)?;
     registry.register(crate::pdf_ops::PdfEditTool::new(
@@ -1201,11 +1204,15 @@ pub fn register_workbook_tools(
     registry.register(crate::workbooks::XlsxImportTool::new(
         artifacts.clone(),
         store.clone(),
-        inbox,
+        inbox.clone(),
     )?)?;
-    registry.register(XlsxEditTool::new(artifacts.clone(), store))?;
-    registry.register(XlsxInspectTool::new(artifacts.clone()))?;
-    registry.register(XlsxReadTool::new(artifacts))?;
+    registry.register(XlsxEditTool::new(artifacts.clone(), store.clone()))?;
+    registry.register(XlsxInspectTool::new(
+        artifacts.clone(),
+        store.clone(),
+        inbox.clone(),
+    )?)?;
+    registry.register(XlsxReadTool::new(artifacts, store, inbox)?)?;
     Ok(())
 }
 
@@ -1231,9 +1238,13 @@ pub fn register_pptx_tools(
     )?)?;
     registry.register(crate::pptx_ops::PptxReadTool::new(
         artifacts.clone(),
+        store.clone(),
         inbox,
     )?)?;
-    registry.register(crate::pptx_ops::PptxInspectTool::new(artifacts.clone()))?;
+    registry.register(crate::pptx_ops::PptxInspectTool::new(
+        artifacts.clone(),
+        store.clone(),
+    ))?;
     registry.register(crate::pptx_ops::PptxEditTool::new(artifacts, store))?;
     Ok(())
 }
@@ -1259,12 +1270,23 @@ pub fn register_docx_tools(
     registry.register(crate::docx_ops::DocxPdfTool::new(
         artifacts.clone(),
         store.clone(),
-        inbox,
+        inbox.clone(),
     )?)?;
     let store_for_report = store.clone();
-    registry.register(crate::docx_ops::DocxEditTool::new(artifacts.clone(), store))?;
-    registry.register(crate::docx_ops::DocxInspectTool::new(artifacts.clone()))?;
-    registry.register(crate::docx_ops::DocxReadTool::new(artifacts.clone()))?;
+    registry.register(crate::docx_ops::DocxEditTool::new(
+        artifacts.clone(),
+        store.clone(),
+    ))?;
+    registry.register(crate::docx_ops::DocxInspectTool::new(
+        artifacts.clone(),
+        store.clone(),
+        inbox.clone(),
+    )?)?;
+    registry.register(crate::docx_ops::DocxReadTool::new(
+        artifacts.clone(),
+        store,
+        inbox,
+    )?)?;
     registry.register(crate::research_report::ResearchReportBuildTool::new(
         artifacts,
         store_for_report,

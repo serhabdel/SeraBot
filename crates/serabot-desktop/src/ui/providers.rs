@@ -933,6 +933,25 @@ fn GatewayStatusStrip(session: Signal<Session>, provider_id: String, can_write: 
                                 class: "btn primary sm",
                                 r#type: "button",
                                 disabled: !can_write || busy.is_some(),
+                                onclick: {
+                                    let pid_start = pid_recheck.clone();
+                                    move |_| {
+                                        let Some(creds) = session.read().credentials.clone() else { return; };
+                                        let Ok(c) = serabot_desktop::ApiClient::new(creds.endpoint.clone(), creds.token.clone()) else { return; };
+                                        let pid = pid_start.clone();
+                                        spawn(async move {
+                                            let pid_req = pid.clone();
+                                            let _ = tokio::task::spawn_blocking(move || c.start_provider_gateway(&pid_req)).await;
+                                            session.write().check_gateway_status(&pid);
+                                        });
+                                    }
+                                },
+                                "Start Gateway"
+                            }
+                            button {
+                                class: "btn ghost sm",
+                                r#type: "button",
+                                disabled: !can_write || busy.is_some(),
                                 onclick: move |_| session.write().check_gateway_status(&pid_recheck),
                                 "Check again"
                             }

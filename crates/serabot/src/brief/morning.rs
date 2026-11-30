@@ -865,25 +865,21 @@ mod tests {
             w.write_all(b"* SEARCH 1 2\r\na3 OK search\r\n")
                 .await
                 .unwrap();
+            let fetch = lines.next_line().await.unwrap().unwrap();
+            assert!(fetch.contains("BODY.PEEK[HEADER]"), "{fetch}");
+            let mut resp = String::new();
             for (uid, subj, date) in [
                 (2u32, "Fresh IMAP", fresh_date.as_str()),
                 (1u32, "Stale IMAP", old_date.as_str()),
             ] {
-                let fetch = lines.next_line().await.unwrap().unwrap();
-                assert!(fetch.contains("BODY.PEEK[HEADER]"), "{fetch}");
                 let hdr = format!("Subject: {subj}\r\nFrom: a@b.example\r\nDate: {date}\r\n\r\n");
-                w.write_all(
-                    format!(
-                        "* {uid} FETCH (FLAGS (\\Seen) UID {uid} BODY[HEADER] {{{}}}\r\n{})\r\na4 OK ok\r\n",
-                        hdr.len(),
-                        hdr
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
+                resp.push_str(&format!(
+                    "* {uid} FETCH (FLAGS (\\Seen) UID {uid} BODY[HEADER] {{{}}}\r\n{hdr})\r\n",
+                    hdr.len()
+                ));
             }
-            let _ = lines.next_line().await; // a9 LOGOUT
+            resp.push_str("a5 OK ok\r\n");
+            w.write_all(resp.as_bytes()).await.unwrap();
         });
 
         let make_creds = |port: u16, user: &str| crate::mail::MailCredentials {

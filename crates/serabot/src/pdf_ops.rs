@@ -1511,15 +1511,20 @@ struct ResolvedSource {
 
 struct SourceResolver {
     artifacts: Arc<ArtifactStore>,
+    store: Store,
     inbox: PathBuf,
 }
 
 impl SourceResolver {
-    fn new(artifacts: Arc<ArtifactStore>, inbox: impl Into<PathBuf>) -> Result<Self> {
+    fn new(artifacts: Arc<ArtifactStore>, store: Store, inbox: impl Into<PathBuf>) -> Result<Self> {
         let inbox = inbox.into();
         std::fs::create_dir_all(&inbox)?;
         let inbox = inbox.canonicalize()?;
-        Ok(Self { artifacts, inbox })
+        Ok(Self {
+            artifacts,
+            store,
+            inbox,
+        })
     }
 
     /// Resolve exactly one of `artifact` (store hash) or `path` (inbox
@@ -1537,6 +1542,11 @@ impl SourceResolver {
             .filter(|value| !value.is_empty());
         match (artifact, path) {
             (Some(hash), None) => {
+                if !self.store.user_owns_artifact(user_id, hash)? {
+                    return Err(SeraError::Forbidden(
+                        "that artifact does not belong to this account".into(),
+                    ));
+                }
                 let stored = self.artifacts.load(hash)?;
                 Ok(ResolvedSource {
                     bytes: stored.bytes,
@@ -1681,9 +1691,13 @@ pub struct PdfInspectTool {
 }
 
 impl PdfInspectTool {
-    pub fn new(artifacts: Arc<ArtifactStore>, inbox: impl Into<PathBuf>) -> Result<Self> {
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
         Ok(Self {
-            sources: SourceResolver::new(artifacts, inbox)?,
+            sources: SourceResolver::new(artifacts, store, inbox)?,
         })
     }
 }
@@ -1785,7 +1799,7 @@ impl PdfEditTool {
         inbox: impl Into<PathBuf>,
     ) -> Result<Self> {
         Ok(Self {
-            sources: SourceResolver::new(artifacts.clone(), inbox)?,
+            sources: SourceResolver::new(artifacts.clone(), store.clone(), inbox)?,
             artifacts,
             store,
         })
@@ -1963,7 +1977,7 @@ impl PdfMergeTool {
         inbox: impl Into<PathBuf>,
     ) -> Result<Self> {
         Ok(Self {
-            sources: SourceResolver::new(artifacts.clone(), inbox)?,
+            sources: SourceResolver::new(artifacts.clone(), store.clone(), inbox)?,
             artifacts,
             store,
         })
@@ -2093,9 +2107,13 @@ pub struct PdfReadTool {
 }
 
 impl PdfReadTool {
-    pub fn new(artifacts: Arc<ArtifactStore>, inbox: impl Into<PathBuf>) -> Result<Self> {
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
         Ok(Self {
-            sources: SourceResolver::new(artifacts, inbox)?,
+            sources: SourceResolver::new(artifacts, store, inbox)?,
         })
     }
 }
@@ -2271,7 +2289,7 @@ impl PdfSplitTool {
         inbox: impl Into<PathBuf>,
     ) -> Result<Self> {
         Ok(Self {
-            sources: SourceResolver::new(artifacts.clone(), inbox)?,
+            sources: SourceResolver::new(artifacts.clone(), store.clone(), inbox)?,
             artifacts,
             store,
         })
@@ -2476,7 +2494,7 @@ impl PdfStampTool {
         inbox: impl Into<PathBuf>,
     ) -> Result<Self> {
         Ok(Self {
-            sources: SourceResolver::new(artifacts.clone(), inbox)?,
+            sources: SourceResolver::new(artifacts.clone(), store.clone(), inbox)?,
             artifacts,
             store,
             policy,
@@ -2653,7 +2671,7 @@ impl PdfFormsTool {
         inbox: impl Into<PathBuf>,
     ) -> Result<Self> {
         Ok(Self {
-            sources: SourceResolver::new(artifacts.clone(), inbox)?,
+            sources: SourceResolver::new(artifacts.clone(), store.clone(), inbox)?,
             artifacts,
             store,
             policy,
@@ -3176,9 +3194,6 @@ mod tests {
     fn tools_edit_an_artifact_and_record_its_source() {
         let directory = tempfile::tempdir().unwrap();
         let artifacts = Arc::new(ArtifactStore::new(directory.path()).unwrap());
-        let store = Store::open_in_memory(384).unwrap();
-        let tool = PdfEditTool::new(artifacts.clone(), store, directory.path()).unwrap();
-
         let source = artifacts
             .save(
                 &sample_pdf(3),
@@ -3186,6 +3201,23 @@ mod tests {
                 artifact_meta("synthetic.pdf", None),
             )
             .unwrap();
+        let store_ref = Store::open_in_memory(384).unwrap();
+        let _ = store_ref;
+        let tool = {
+            let tool_store = Store::open_in_memory(384).unwrap();
+            tool_store
+                .record_conversation_artifact(
+                    crate::store::ADMIN_USER_ID,
+                    "conv-edit",
+                    None,
+                    "pdf_build",
+                    &source.hash,
+                    "synthetic.pdf",
+                    None,
+                )
+                .unwrap();
+            PdfEditTool::new(artifacts.clone(), tool_store, directory.path()).unwrap()
+        };
         let context = ToolContext {
             user_id: crate::store::ADMIN_USER_ID.to_owned(),
             actor: "owner".into(),
@@ -3222,7 +3254,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let artifacts = Arc::new(ArtifactStore::new(directory.path()).unwrap());
         let store = Store::open_in_memory(384).unwrap();
-        let tool = PdfInspectTool::new(artifacts, directory.path()).unwrap();
+        let tool = PdfInspectTool::new(artifacts, store.clone(), directory.path()).unwrap();
         let context = ToolContext {
             user_id: crate::store::ADMIN_USER_ID.to_owned(),
             actor: "owner".into(),
@@ -3261,7 +3293,8 @@ mod tests {
         )
         .unwrap();
         let artifacts = Arc::new(ArtifactStore::new(directory.path().join("artifacts")).unwrap());
-        let sources = SourceResolver::new(artifacts, &inbox).unwrap();
+        let store = Store::open_in_memory(384).unwrap();
+        let sources = SourceResolver::new(artifacts, store, &inbox).unwrap();
         assert!(
             sources
                 .resolve(&json!({"path": "alice/local/q3.pdf"}), "alice")
@@ -3330,6 +3363,17 @@ mod tests {
         let store = Store::open_in_memory(384).unwrap();
         let source = artifacts
             .save(&sample_pdf(5), "five.pdf", artifact_meta("five.pdf", None))
+            .unwrap();
+        store
+            .record_conversation_artifact(
+                crate::store::ADMIN_USER_ID,
+                "conv-src",
+                None,
+                "pdf_build",
+                &source.hash,
+                "five.pdf",
+                None,
+            )
             .unwrap();
 
         let tool = PdfSplitTool::new(artifacts.clone(), store.clone(), directory.path()).unwrap();

@@ -20,23 +20,29 @@ class SpreadsheetSheet {
   final List<List<String>> rows;
 }
 
-/// Parses `=== Sheet: Name ===` blocks and TSV/CSV rows into [SpreadsheetSheet]s.
+/// Parses `=== Sheet: Name ===` or `Sheet: Name (range)` blocks and pipe/TSV/CSV rows into [SpreadsheetSheet]s.
 List<SpreadsheetSheet> parseSpreadsheetSheets(String text, {String? filename}) {
   final lines = const LineSplitter().convert(text);
   final sections = <({String name, List<String> lines})>[];
   var currentName = 'Sheet 1';
   var currentLines = <String>[];
-  final headerRe = RegExp(r'^===\s*Sheet:\s*(.+?)\s*===$', caseSensitive: false);
+  final headerRe = RegExp(
+    r'^(?:===\s*)?Sheet:\s*(.+?)(?:\s*===)?$',
+    caseSensitive: false,
+  );
+  final trailingRangeRe = RegExp(r'\s*\([^)]+\)\s*$');
 
   for (final line in lines) {
-    final m = headerRe.firstMatch(line.trim());
+    final trimmed = line.trim();
+    final m = headerRe.firstMatch(trimmed);
     if (m != null) {
       if (currentLines.isNotEmpty) {
         sections.add((name: currentName, lines: currentLines));
       }
-      currentName = m.group(1)?.trim().isNotEmpty == true
-          ? m.group(1)!.trim()
-          : 'Sheet ${sections.length + 1}';
+      var rawName = m.group(1)?.trim() ?? '';
+      rawName = rawName.replaceFirst(trailingRangeRe, '').trim();
+      currentName =
+          rawName.isNotEmpty ? rawName : 'Sheet ${sections.length + 1}';
       currentLines = <String>[];
     } else {
       currentLines.add(line);
@@ -54,9 +60,12 @@ List<SpreadsheetSheet> parseSpreadsheetSheets(String text, {String? filename}) {
       continue;
     }
     final useTab = preferTsv || nonEmpty.any((l) => l.contains('\t'));
-    final parsedRows = nonEmpty
-        .map((l) => useTab ? l.split('\t') : _splitCsvLine(l))
-        .toList();
+    final usePipe = !useTab && nonEmpty.any((l) => l.contains('|'));
+    final parsedRows = nonEmpty.map((l) {
+      if (useTab) return l.split('\t');
+      if (usePipe) return l.split('|').map((c) => c.trim()).toList();
+      return _splitCsvLine(l);
+    }).toList();
     final maxCols = parsedRows.fold<int>(
         0, (best, r) => r.length > best ? r.length : best);
     if (maxCols == 0) {
@@ -325,7 +334,14 @@ class _ArtifactPreviewPaneState extends State<ArtifactPreviewPane> {
   Widget _buildPdf(
       BuildContext context, ArtifactPreview preview, PreviewKind? kind) {
     final hasImage = preview.imageB64 != null;
-    final hasText = preview.text != null && preview.text!.isNotEmpty;
+    final pageTexts = preview.pages
+        .map((p) => (p['text'] as String?)?.trim() ?? '')
+        .where((t) => t.isNotEmpty)
+        .join('\n\n');
+    final displayText = (preview.text != null && preview.text!.isNotEmpty)
+        ? preview.text!
+        : pageTexts;
+    final hasText = displayText.isNotEmpty;
     final showText = (!hasImage) || (_pdfShowText && hasText);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -336,7 +352,9 @@ class _ArtifactPreviewPaneState extends State<ArtifactPreviewPane> {
             children: [
               Chip(
                 avatar: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                label: Text(kind?.label ?? 'PDF'),
+                label: Text(preview.pages.isNotEmpty
+                    ? '${kind?.label ?? 'PDF'} · ${preview.pages.length}p'
+                    : (kind?.label ?? 'PDF')),
                 visualDensity: VisualDensity.compact,
               ),
               const Spacer(),
@@ -358,7 +376,9 @@ class _ArtifactPreviewPaneState extends State<ArtifactPreviewPane> {
               ? SingleChildScrollView(
                   padding: const EdgeInsets.all(16),
                   child: SelectableText(
-                    preview.text!,
+                    displayText.isNotEmpty
+                        ? displayText
+                        : 'PDF document (${preview.pages.length} pages)',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           height: 1.5,
                         ),
@@ -377,10 +397,41 @@ class _ArtifactPreviewPaneState extends State<ArtifactPreviewPane> {
     );
   }
 
+  List<SpreadsheetSheet> _structuredSheets(ArtifactPreview preview) {
+    final out = <SpreadsheetSheet>[];
+    for (var i = 0; i < preview.sheets.length; i++) {
+      final raw = preview.sheets[i];
+      final name = (raw['name'] as String?)?.trim();
+      final rawRows = raw['rows'];
+      if (rawRows is! List || rawRows.isEmpty) continue;
+      final parsedRows = <List<String>>[];
+      for (final r in rawRows) {
+        if (r is List) {
+          parsedRows.add(r.map((c) => '${c ?? ''}'.trim()).toList());
+        }
+      }
+      if (parsedRows.isEmpty) continue;
+      final maxCols = parsedRows.fold<int>(
+          0, (best, r) => r.length > best ? r.length : best);
+      if (maxCols == 0) continue;
+      List<String> pad(List<String> row) => [
+            for (var c = 0; c < maxCols; c++) c < row.length ? row[c] : '',
+          ];
+      out.add(SpreadsheetSheet(
+        name: (name != null && name.isNotEmpty) ? name : 'Sheet ${i + 1}',
+        headers: pad(parsedRows.first),
+        rows: parsedRows.skip(1).map(pad).toList(),
+      ));
+    }
+    return out;
+  }
+
   Widget _buildSheet(BuildContext context, ArtifactPreview preview) {
+    final structured = _structuredSheets(preview);
     final text = preview.text ?? '';
-    final sheets =
-        parseSpreadsheetSheets(text, filename: widget.entry.label);
+    final sheets = structured.isNotEmpty
+        ? structured
+        : parseSpreadsheetSheets(text, filename: widget.entry.label);
     if (sheets.isEmpty) {
       return _buildCode(context, preview);
     }
@@ -449,7 +500,30 @@ class _ArtifactPreviewPaneState extends State<ArtifactPreviewPane> {
   }
 
   Widget _buildSlides(BuildContext context, ArtifactPreview preview) {
-    final slides = parsePresentationSlides(preview.text ?? '');
+    var slides = parsePresentationSlides(preview.text ?? '');
+    if (slides.isEmpty && preview.slides.isNotEmpty) {
+      slides = [
+        for (var i = 0; i < preview.slides.length; i++)
+          () {
+            final s = preview.slides[i];
+            final slideNum = (s['number'] as num?)?.toInt() ?? (i + 1);
+            final title = (s['title'] as String?)?.trim() ?? '';
+            final lines = <String>[];
+            final shapes = s['shapes'];
+            if (shapes is List) {
+              for (final sh in shapes.whereType<Map<String, dynamic>>()) {
+                final t = (sh['text'] as String?)?.trim();
+                if (t != null && t.isNotEmpty) lines.add(t);
+              }
+            }
+            return PresentationSlide(
+              number: slideNum,
+              title: title.isNotEmpty ? title : 'Slide $slideNum',
+              lines: lines,
+            );
+          }(),
+      ];
+    }
     if (slides.isEmpty) {
       return _buildCode(context, preview);
     }
@@ -512,7 +586,18 @@ class _ArtifactPreviewPaneState extends State<ArtifactPreviewPane> {
   }
 
   Widget _buildDoc(BuildContext context, ArtifactPreview preview) {
-    final blocks = parseDocumentBlocks(preview.text ?? '');
+    var blocks = parseDocumentBlocks(preview.text ?? '');
+    if (blocks.isEmpty && preview.richBlocks.isNotEmpty) {
+      blocks = [
+        for (final b in preview.richBlocks)
+          if ((b['text'] as String?)?.trim().isNotEmpty == true)
+            DocumentBlock(
+              text: (b['text'] as String).trim(),
+              headingLevel: (b['level'] as num?)?.toInt() ?? 0,
+              isBullet: b['kind'] == 'list_item' || b['is_bullet'] == true,
+            ),
+      ];
+    }
     if (blocks.isEmpty) {
       return _buildCode(context, preview);
     }

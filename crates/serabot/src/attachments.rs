@@ -32,6 +32,7 @@ const MIN_PDF_TEXT_CHARS: usize = 40;
 
 const TEXT_EXTENSIONS: [&str; 4] = ["txt", "md", "markdown", "csv"];
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+const AUDIO_EXTENSIONS: [&str; 5] = ["mp3", "wav", "m4a", "ogg", "flac"];
 const OFFICE_EXTENSIONS: [&str; 3] = ["docx", "xlsx", "pptx"];
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,6 +57,7 @@ impl StoredAttachment {
             "mime": self.mime,
             "size_bytes": self.size_bytes,
             "is_image": self.mime.starts_with("image/"),
+            "is_audio": self.mime.starts_with("audio/"),
         })
     }
 }
@@ -69,15 +71,32 @@ fn allowed_extension(filename: &str) -> Result<String> {
         .to_ascii_lowercase();
     let ok = TEXT_EXTENSIONS.contains(&extension.as_str())
         || IMAGE_EXTENSIONS.contains(&extension.as_str())
+        || AUDIO_EXTENSIONS.contains(&extension.as_str())
         || OFFICE_EXTENSIONS.contains(&extension.as_str())
         || extension == "pdf";
     if !ok {
         return Err(SeraError::Validation(
-            "unsupported attachment type; use an image, PDF, DOCX, XLSX, PPTX, TXT, MD or CSV file"
+            "unsupported attachment type; use an image, audio (MP3, WAV, M4A, OGG, FLAC), PDF, DOCX, XLSX, PPTX, TXT, MD or CSV file"
                 .into(),
         ));
     }
     Ok(extension)
+}
+
+fn attachment_mime(filename: &str) -> &'static str {
+    let extension = Path::new(filename)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        _ => mime_for_filename(filename),
+    }
 }
 
 /// The content must look like what the extension claims. This is a sanity
@@ -89,6 +108,14 @@ pub(crate) fn sniff_matches(extension: &str, bytes: &[u8]) -> bool {
         "jpg" | "jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
         "gif" => bytes.starts_with(b"GIF8"),
         "webp" => bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "mp3" => {
+            bytes.starts_with(b"ID3")
+                || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+        }
+        "wav" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
+        "m4a" => bytes.len() >= 8 && &bytes[4..8] == b"ftyp",
+        "ogg" => bytes.starts_with(b"OggS"),
+        "flac" => bytes.starts_with(b"fLaC"),
         "docx" | "xlsx" | "pptx" => bytes.starts_with(b"PK\x03\x04"),
         _ => !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok(),
     }
@@ -181,7 +208,7 @@ pub fn save_upload(
         conversation_id: conversation_id.to_owned(),
         filename: filename.to_owned(),
         rel_path,
-        mime: mime_for_filename(filename).to_owned(),
+        mime: attachment_mime(filename).to_owned(),
         size_bytes: bytes.len() as u64,
         sha256: sha256_hex(bytes),
         turn_id: None,
@@ -345,6 +372,13 @@ pub fn render_for_model(
                      path to read text via OCR)\n",
                 );
             }
+            continue;
+        }
+        if AUDIO_EXTENSIONS.contains(&extension.as_str()) {
+            out.push_str(
+                "  (audio file attached; call audio_transcribe or audio_understand on this \
+                 inbox path to transcribe or analyze it)\n",
+            );
             continue;
         }
         // Defence in depth: the stored path must stay under this user's inbox
@@ -827,5 +861,49 @@ mod tests {
         let vision = load_images_for_model(&config, "u1", &[img_att]);
         assert_eq!(vision.len(), 1);
         assert_eq!(vision[0].mime, "image/png");
+    }
+
+    #[test]
+    fn audio_attachments_validate_metadata_and_render_safe_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.documents.watch_dir = dir.path().to_string_lossy().into_owned();
+
+        let wav = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        assert_eq!(validate_upload("note.wav", wav).unwrap(), "wav");
+        assert_eq!(
+            validate_upload("note.mp3", b"ID3\x03\x00\x00").unwrap(),
+            "mp3"
+        );
+        assert_eq!(
+            validate_upload("note.m4a", b"\x00\x00\x00\x18ftypM4A ").unwrap(),
+            "m4a"
+        );
+        assert_eq!(validate_upload("note.ogg", b"OggS\x00\x02").unwrap(), "ogg");
+        assert_eq!(
+            validate_upload("note.flac", b"fLaC\x00\x00\x00\x22").unwrap(),
+            "flac"
+        );
+        assert!(validate_upload("bad.wav", b"not-a-wav").is_err());
+
+        let att = StoredAttachment {
+            id: "a-aud".into(),
+            conversation_id: "c1".into(),
+            filename: "note.ogg".into(),
+            rel_path: "u1/chat/c1/note.ogg".into(),
+            mime: attachment_mime("note.ogg").into(),
+            size_bytes: 6,
+            sha256: String::new(),
+            turn_id: None,
+            created_at: String::new(),
+        };
+        let view = att.view();
+        assert_eq!(view["is_audio"], serde_json::json!(true));
+        assert_eq!(view["is_image"], serde_json::json!(false));
+        assert_eq!(view["mime"], serde_json::json!("audio/ogg"));
+
+        let rendered = render_for_model(&config, "u1", &[att]);
+        assert!(rendered.contains("audio_transcribe"), "{rendered}");
+        assert!(rendered.contains("audio_understand"), "{rendered}");
     }
 }

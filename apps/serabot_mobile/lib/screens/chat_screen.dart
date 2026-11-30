@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -38,7 +40,9 @@ class _ChatScreenState extends State<ChatScreen> {
   int _unseen = 0;
   int _lastCount = 0;
   final Set<String> _busyApprovals = <String>{};
+  final Set<String> _busyCards = <String>{};
   bool _showOtherApprovals = false;
+  bool _pinsExpanded = false;
 
   @override
   void initState() {
@@ -351,10 +355,72 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
                 icon: const Icon(Icons.timeline_outlined),
               ),
+              PopupMenuButton<String>(
+                key: const Key('chat-more-menu'),
+                onSelected: (value) async {
+                  if (value == 'auto-approve') {
+                    await chat.setAutoApprove(!chat.autoApprove);
+                  } else if (value == 'continue') {
+                    await chat.continueTurn();
+                  }
+                },
+                itemBuilder: (_) => [
+                  CheckedPopupMenuItem<String>(
+                    value: 'auto-approve',
+                    checked: chat.autoApprove,
+                    child: const Text('Auto-approve tools'),
+                  ),
+                  if (chat.hitToolLimit)
+                    const PopupMenuItem<String>(
+                      value: 'continue',
+                      child: Text('Continue turn'),
+                    ),
+                ],
+              ),
             ],
           ),
           body: Column(
             children: [
+              if (c.branchedFrom != null || chat.turnContext?.percent != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+                  child: Row(
+                    children: [
+                      if (c.branchedFrom != null)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Chip(
+                            key: const Key('branched-from-chip'),
+                            avatar: const Icon(Icons.call_split, size: 14),
+                            label: const Text('Branched'),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                      if (chat.turnContext?.percent != null)
+                        _ContextMeterPill(ctx: chat.turnContext!),
+                    ],
+                  ),
+                ),
+              if (chat.pins.isNotEmpty)
+                _PinnedStrip(
+                  pins: chat.pins,
+                  expanded: _pinsExpanded,
+                  onToggle: () =>
+                      setState(() => _pinsExpanded = !_pinsExpanded),
+                  onUnpin: (m) => chat.togglePin(m),
+                  onJump: (m) {
+                    final idx = chat.messages.indexWhere((x) => x.id == m.id);
+                    if (idx >= 0 && _scroll.hasClients) {
+                      final revIdx = chat.messages.length - 1 - idx;
+                      _scroll.animateTo(
+                        (revIdx * 96.0)
+                            .clamp(0.0, _scroll.position.maxScrollExtent),
+                        duration: const Duration(milliseconds: 250),
+                        curve: Curves.easeOut,
+                      );
+                    }
+                  },
+                ),
               if (chat.plan != null) _PlanCard(plan: chat.plan!),
               Expanded(
                 child: Stack(
@@ -399,6 +465,32 @@ class _ChatScreenState extends State<ChatScreen> {
                         : () => _onErrorAction(context),
                   ),
                 ),
+              if (chat.hitToolLimit)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Card(
+                    key: const Key('continue-limit-banner'),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.pause_circle_outline, size: 18),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text('Turn reached the tool step limit.'),
+                          ),
+                          FilledButton.tonal(
+                            onPressed: chat.continueTurn,
+                            child: const Text('Continue'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              _handoffsSection(context),
+              _cardsSection(context),
               _approvalsSection(context),
               Composer(chat: chat, device: widget.device),
             ],
@@ -408,29 +500,187 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _handoffsSection(BuildContext context) {
+    final visible =
+        chat.handoffs.where((h) => h.isActive || h.isFailed).toList();
+    if (visible.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final h in visible)
+            Card(
+              elevation: 0,
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              child: ListTile(
+                dense: true,
+                leading: Icon(
+                  h.isFailed
+                      ? Icons.error_outline
+                      : Icons.sync_outlined,
+                  size: 18,
+                ),
+                title: Text(
+                  '${h.toBot.isNotEmpty ? h.toBot : 'Teammate'} · ${h.status}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: h.goal.isNotEmpty
+                    ? Text(h.goal, maxLines: 1, overflow: TextOverflow.ellipsis)
+                    : null,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (h.isFailed)
+                      TextButton(
+                        onPressed: () => chat.retryHandoff(h.id),
+                        child: const Text('Retry'),
+                      ),
+                    if (h.isActive)
+                      TextButton(
+                        onPressed: () => chat.cancelHandoff(h.id),
+                        child: const Text('Cancel'),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _cardsSection(BuildContext context) {
+    final pending = chat.cards.where((c) => c.isPending).toList();
+    if (pending.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final card in pending)
+            _InlineChatCard(
+              key: Key('chat-card-${card.id}'),
+              card: card,
+              busy: _busyCards.contains(card.id),
+              onAnswer: (ans) async {
+                final messenger = ScaffoldMessenger.of(context);
+                setState(() => _busyCards.add(card.id));
+                final err = await chat.answerCard(card.id, ans);
+                if (mounted) {
+                  setState(() => _busyCards.remove(card.id));
+                  if (err != null) {
+                    messenger.showSnackBar(SnackBar(content: Text(err)));
+                  }
+                }
+              },
+              onDecline: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                setState(() => _busyCards.add(card.id));
+                final err = await chat.declineCard(card.id);
+                if (mounted) {
+                  setState(() => _busyCards.remove(card.id));
+                  if (err != null) {
+                    messenger.showSnackBar(SnackBar(content: Text(err)));
+                  }
+                }
+              },
+              onSubmitSecret: (val) async {
+                final messenger = ScaffoldMessenger.of(context);
+                setState(() => _busyCards.add(card.id));
+                final err = await chat.submitSecretCard(card.id, val);
+                if (mounted) {
+                  setState(() => _busyCards.remove(card.id));
+                  if (err != null) {
+                    messenger.showSnackBar(SnackBar(content: Text(err)));
+                  }
+                }
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _messages(BuildContext context) {
     if (chat.loading && chat.messages.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
     final items = chat.messages.reversed.toList();
+    final showStreaming = chat.streamingText.isNotEmpty;
     final showActivity =
         chat.running ||
         chat.needsReview ||
         !chat.activity.isEmpty ||
         !chat.currentMemory.isEmpty;
+    final prefixCount = (showActivity ? 1 : 0) + (showStreaming ? 1 : 0);
+    final totalCount =
+        items.length + prefixCount + (chat.hasMoreMessages ? 1 : 0);
     return ListView.builder(
       controller: _scroll,
       reverse: true,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      itemCount: items.length + (showActivity ? 1 : 0),
+      itemCount: totalCount,
       itemBuilder: (context, i) {
         if (showActivity && i == 0) {
           return ActivityPanel(chat: chat);
         }
-        final m = items[i - (showActivity ? 1 : 0)];
+        final streamIdx = showActivity ? 1 : 0;
+        if (showStreaming && i == streamIdx) {
+          return MessageBubble(
+            message: ChatMessage(
+              id: 'streaming',
+              role: MessageRole.assistant,
+              content: chat.streamingText,
+              createdAt: '',
+              bot: chat.streamingBot,
+            ),
+            app: widget.app,
+          );
+        }
+        final msgIdx = i - prefixCount;
+        if (chat.hasMoreMessages && msgIdx == items.length) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Center(
+              child: chat.loadingMore
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : OutlinedButton(
+                      key: const Key('load-earlier-button'),
+                      onPressed: chat.loadEarlierMessages,
+                      child: const Text('Load earlier messages'),
+                    ),
+            ),
+          );
+        }
+        final m = items[msgIdx];
         return MessageBubble(
           message: m,
           app: widget.app,
+          pinned: chat.isPinned(m.id),
+          onPin: m.id.startsWith('local-') ? null : () => chat.togglePin(m),
+          onBranch: m.id.startsWith('local-')
+              ? null
+              : () async {
+                  final nav = Navigator.of(context);
+                  final branched = await chat.branchFromMessage(m.id);
+                  if (branched != null && mounted) {
+                    nav.push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ChatScreen(
+                          app: widget.app,
+                          conversation: branched,
+                          device: widget.device,
+                        ),
+                      ),
+                    );
+                  }
+                },
           onAttachment: (a) => _download(
             a.filename,
             () => widget.app.client.attachmentBytes(a.id),
@@ -490,11 +740,17 @@ class MessageBubble extends StatelessWidget {
     super.key,
     required this.message,
     required this.app,
+    this.pinned = false,
+    this.onPin,
+    this.onBranch,
     this.onAttachment,
   });
 
   final ChatMessage message;
   final AppState app;
+  final bool pinned;
+  final VoidCallback? onPin;
+  final VoidCallback? onBranch;
   final void Function(AttachmentInfo)? onAttachment;
 
   @override
@@ -544,7 +800,12 @@ class MessageBubble extends StatelessWidget {
                 onPressed: onAttachment == null ? null : () => onAttachment!(a),
               ),
             ),
-          _BubbleFooter(message: message),
+          _BubbleFooter(
+            message: message,
+            pinned: pinned,
+            onPin: onPin,
+            onBranch: onBranch,
+          ),
         ],
       ),
     );
@@ -574,17 +835,25 @@ class MessageBubble extends StatelessWidget {
   }
 }
 
-/// Send time and a Copy action under a message, like the desktop bubbles.
+/// Send time and Copy / Pin / Branch actions under a message.
 class _BubbleFooter extends StatelessWidget {
-  const _BubbleFooter({required this.message});
+  const _BubbleFooter({
+    required this.message,
+    this.pinned = false,
+    this.onPin,
+    this.onBranch,
+  });
 
   final ChatMessage message;
+  final bool pinned;
+  final VoidCallback? onPin;
+  final VoidCallback? onBranch;
 
   @override
   Widget build(BuildContext context) {
     final time = shortTime(message.createdAt);
     final canCopy = message.content.isNotEmpty;
-    if (time.isEmpty && !canCopy) {
+    if (time.isEmpty && !canCopy && onPin == null && onBranch == null) {
       return const SizedBox.shrink();
     }
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
@@ -613,6 +882,24 @@ class _BubbleFooter extends StatelessWidget {
                 await Clipboard.setData(ClipboardData(text: message.content));
                 messenger.showSnackBar(const SnackBar(content: Text('Copied')));
               },
+            ),
+          if (onPin != null)
+            IconButton(
+              tooltip: pinned ? 'Unpin' : 'Pin',
+              visualDensity: VisualDensity.compact,
+              iconSize: 16,
+              color: pinned ? Theme.of(context).colorScheme.primary : muted,
+              icon: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
+              onPressed: onPin,
+            ),
+          if (onBranch != null)
+            IconButton(
+              tooltip: 'Branch chat',
+              visualDensity: VisualDensity.compact,
+              iconSize: 16,
+              color: muted,
+              icon: const Icon(Icons.call_split),
+              onPressed: onBranch,
             ),
         ],
       ),
@@ -1022,6 +1309,11 @@ class _ComposerState extends State<Composer> {
   final _text = TextEditingController();
   bool _recording = false;
   bool _transcribing = false;
+  Timer? _recTimer;
+  int _recSecs = 0;
+  RecordedAudio? _pendingAudio;
+  String? _transcribeError;
+  String _replyMode = 'text';
   int _seenSends = 0;
   bool _draftRestored = false;
   bool _limitToastShown = false;
@@ -1038,10 +1330,23 @@ class _ComposerState extends State<Composer> {
       _draftRestored = true;
     }
     _text.addListener(_onTextChanged);
+    _loadReplyMode();
+  }
+
+  Future<void> _loadReplyMode() async {
+    try {
+      final rm = await chat.client.replyMode(chat.conversationId);
+      if (mounted) {
+        setState(() => _replyMode = rm.mode);
+      }
+    } catch (_) {
+      // Optional on older servers / test stubs.
+    }
   }
 
   @override
   void dispose() {
+    _recTimer?.cancel();
     _text.removeListener(_onTextChanged);
     _text.dispose();
     super.dispose();
@@ -1139,30 +1444,91 @@ class _ComposerState extends State<Composer> {
         );
         return;
       }
-      setState(() => _recording = true);
+      _recTimer?.cancel();
+      setState(() {
+        _recording = true;
+        _recSecs = 0;
+        _transcribeError = null;
+      });
+      _recTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted && _recording) {
+          setState(() => _recSecs++);
+        }
+      });
       return;
     }
+    _recTimer?.cancel();
     setState(() {
       _recording = false;
       _transcribing = true;
+      _transcribeError = null;
+    });
+    final audio = await widget.device.stopRecording();
+    if (audio != null) {
+      _pendingAudio = audio;
+      await _transcribePending(messenger);
+    } else if (mounted) {
+      setState(() => _transcribing = false);
+    }
+  }
+
+  Future<void> _cancelRecording() async {
+    _recTimer?.cancel();
+    await widget.device.cancelRecording();
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _recSecs = 0;
+      });
+    }
+  }
+
+  Future<void> _transcribePending(ScaffoldMessengerState messenger) async {
+    final audio = _pendingAudio;
+    if (audio == null) return;
+    setState(() {
+      _transcribing = true;
+      _transcribeError = null;
     });
     try {
-      final audio = await widget.device.stopRecording();
-      if (audio != null) {
-        final text = await chat.client.transcribe(audio.name, audio.bytes);
-        if (text.trim().isNotEmpty) {
-          final sep = _text.text.isEmpty ? '' : ' ';
-          _text.text = '${_text.text}$sep${text.trim()}';
-          _text.selection = TextSelection.collapsed(offset: _text.text.length);
-        }
+      final text = await chat.client.transcribe(audio.name, audio.bytes);
+      _pendingAudio = null;
+      _transcribeError = null;
+      if (text.trim().isNotEmpty) {
+        final sep = _text.text.isEmpty ? '' : ' ';
+        _text.text = '${_text.text}$sep${text.trim()}';
+        _text.selection = TextSelection.collapsed(offset: _text.text.length);
+        chat.noteDraft(_text.text);
       }
     } on ApiException catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      _transcribeError = e.messageForUser();
+      messenger.showSnackBar(SnackBar(content: Text(_transcribeError!)));
     } finally {
       if (mounted) {
         setState(() => _transcribing = false);
       }
     }
+  }
+
+  Future<void> _toggleReplyMode() async {
+    final next = _replyMode == 'voice' ? 'text' : 'voice';
+    try {
+      final res = await chat.client.setReplyMode(chat.conversationId, next);
+      if (mounted) {
+        setState(() => _replyMode = res.mode);
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    }
+  }
+
+  String _formatRecTime(int secs) {
+    final m = secs ~/ 60;
+    final s = (secs % 60).toString().padLeft(2, '0');
+    return '$m:$s';
   }
 
   void _insertMention(String id) {
@@ -1336,6 +1702,42 @@ class _ComposerState extends State<Composer> {
                       ],
                     ),
                   ),
+                if (_pendingAudio != null && _transcribeError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.mic_off, size: 16),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _transcribeError!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('retry-transcribe-button'),
+                          onPressed: _transcribing
+                              ? null
+                              : () => _transcribePending(
+                                    ScaffoldMessenger.of(context),
+                                  ),
+                          child: const Text('Retry'),
+                        ),
+                        IconButton(
+                          tooltip: 'Discard recording',
+                          iconSize: 18,
+                          onPressed: () => setState(() {
+                            _pendingAudio = null;
+                            _transcribeError = null;
+                          }),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                  ),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
@@ -1356,7 +1758,9 @@ class _ComposerState extends State<Composer> {
                         onSubmitted: (_) => _send(),
                         textCapitalization: TextCapitalization.sentences,
                         decoration: InputDecoration(
-                          hintText: _recording ? 'Recording…' : 'Message',
+                          hintText: _recording
+                              ? 'Recording ${_formatRecTime(_recSecs)}…'
+                              : 'Message',
                           counterText:
                               _text.text.length >= maxMessageChars - 800
                               ? '${_text.text.length} / $maxMessageChars'
@@ -1365,6 +1769,28 @@ class _ComposerState extends State<Composer> {
                           filled: true,
                         ),
                         onChanged: chat.noteDraft,
+                      ),
+                    ),
+                    if (_recording)
+                      IconButton(
+                        key: const Key('cancel-recording-button'),
+                        tooltip: 'Cancel recording',
+                        onPressed: _cancelRecording,
+                        icon: const Icon(Icons.close),
+                      ),
+                    IconButton(
+                      key: const Key('reply-mode-button'),
+                      tooltip: _replyMode == 'voice'
+                          ? 'Voice replies on'
+                          : 'Text replies',
+                      onPressed: _toggleReplyMode,
+                      color: _replyMode == 'voice'
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                      icon: Icon(
+                        _replyMode == 'voice'
+                            ? Icons.record_voice_over
+                            : Icons.record_voice_over_outlined,
                       ),
                     ),
                     IconButton(
@@ -1434,6 +1860,7 @@ class ModelSheet extends StatefulWidget {
 class _ModelSheetState extends State<ModelSheet> {
   String? _error;
   bool _busy = false;
+  String? _thinkingLevel;
 
   Future<void> _pick(Selection s) async {
     setState(() {
@@ -1451,6 +1878,32 @@ class _ModelSheetState extends State<ModelSheet> {
         _error = err;
         _busy = false;
       });
+    }
+  }
+
+  Future<void> _pickThinking(String? level) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final saved = await widget.chat.client.setThinking(
+        widget.chat.conversationId,
+        level,
+      );
+      if (mounted) {
+        setState(() {
+          _thinkingLevel = saved ?? level;
+          _busy = false;
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
     }
   }
 
@@ -1475,6 +1928,37 @@ class _ModelSheetState extends State<ModelSheet> {
               padding: const EdgeInsets.all(12),
               child: ErrorBanner(_error!),
             ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Thinking level',
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final opt in const [
+                      (null, 'Default'),
+                      ('off', 'Off'),
+                      ('low', 'Low'),
+                      ('medium', 'Medium'),
+                      ('high', 'High'),
+                    ])
+                      ChoiceChip(
+                        label: Text(opt.$2),
+                        selected: _thinkingLevel == opt.$1,
+                        onSelected: _busy ? null : (_) => _pickThinking(opt.$1),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
           ListTile(
             leading: Icon(
               current.isAuto
@@ -1932,6 +2416,267 @@ class _OtherApprovalsBanner extends StatelessWidget {
             ),
         ],
       ],
+    );
+  }
+}
+
+class _ContextMeterPill extends StatelessWidget {
+  const _ContextMeterPill({required this.ctx});
+  final TurnContext ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = ctx.percent ?? 0;
+    final scheme = Theme.of(context).colorScheme;
+    final color = pct >= 100
+        ? scheme.error
+        : (pct >= 80 ? scheme.tertiary : scheme.primary);
+    return Chip(
+      key: const Key('context-meter-pill'),
+      visualDensity: VisualDensity.compact,
+      avatar: Icon(Icons.memory_outlined, size: 14, color: color),
+      label: Text(
+        '$pct% ctx',
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color),
+      ),
+    );
+  }
+}
+
+class _PinnedStrip extends StatelessWidget {
+  const _PinnedStrip({
+    required this.pins,
+    required this.expanded,
+    required this.onToggle,
+    required this.onJump,
+    required this.onUnpin,
+  });
+
+  final List<ChatMessage> pins;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final void Function(ChatMessage) onJump;
+  final void Function(ChatMessage) onUnpin;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('pinned-strip'),
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            onTap: onToggle,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.push_pin, size: 16, color: scheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${pins.length} pinned',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                  Icon(
+                    expanded ? Icons.expand_less : Icons.expand_more,
+                    size: 18,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded)
+            for (final p in pins)
+              ListTile(
+                dense: true,
+                title: Text(
+                  p.content,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: () => onJump(p),
+                trailing: IconButton(
+                  tooltip: 'Unpin',
+                  icon: const Icon(Icons.close, size: 16),
+                  onPressed: () => onUnpin(p),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InlineChatCard extends StatefulWidget {
+  const _InlineChatCard({
+    super.key,
+    required this.card,
+    required this.busy,
+    required this.onAnswer,
+    required this.onDecline,
+    required this.onSubmitSecret,
+  });
+
+  final ChatCard card;
+  final bool busy;
+  final Future<void> Function(String) onAnswer;
+  final Future<void> Function() onDecline;
+  final Future<void> Function(String) onSubmitSecret;
+
+  @override
+  State<_InlineChatCard> createState() => _InlineChatCardState();
+}
+
+class _InlineChatCardState extends State<_InlineChatCard> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.card;
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      color: scheme.secondaryContainer.withValues(alpha: 0.45),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  c.isSecretRequest
+                      ? Icons.key_outlined
+                      : Icons.help_outline_rounded,
+                  size: 18,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    c.isSecretRequest
+                        ? 'Secret requested: ${c.secretName}'
+                        : (c.bot.isNotEmpty ? c.bot : 'Question'),
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            if (c.isQuestion) ...[
+              Text(c.question, style: Theme.of(context).textTheme.bodyMedium),
+              if (c.options.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final opt in c.options)
+                      ActionChip(
+                        label: Text(opt),
+                        onPressed:
+                            widget.busy ? null : () => widget.onAnswer(opt),
+                      ),
+                  ],
+                ),
+              ],
+              if (c.allowFreeText) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _ctrl,
+                        decoration: const InputDecoration(
+                          hintText: 'Your answer',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: widget.busy
+                          ? null
+                          : () {
+                              final txt = _ctrl.text.trim();
+                              if (txt.isNotEmpty) widget.onAnswer(txt);
+                            },
+                      child: const Text('Answer'),
+                    ),
+                  ],
+                ),
+              ],
+            ] else if (c.isSecretRequest) ...[
+              if (c.secretReason != null && c.secretReason!.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    c.secretReason!,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              TextField(
+                controller: _ctrl,
+                obscureText: true,
+                enableSuggestions: false,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  hintText: 'Enter ${c.secretKind}',
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  FilledButton(
+                    onPressed: widget.busy
+                        ? null
+                        : () {
+                            final val = _ctrl.text;
+                            if (val.isNotEmpty) widget.onSubmitSecret(val);
+                          },
+                    child: const Text('Save secret'),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: widget.busy ? null : widget.onDecline,
+                    child: const Text('Decline'),
+                  ),
+                ],
+              ),
+            ],
+            if (c.isQuestion)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: widget.busy ? null : widget.onDecline,
+                  child: const Text('Decline'),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

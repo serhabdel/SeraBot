@@ -91,6 +91,22 @@ class QueuedMessage {
 
   /// Ids of files already uploaded for this message.
   final List<String> attachmentIds;
+
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'attachment_ids': attachmentIds,
+      };
+
+  static QueuedMessage? fromJson(Object? v) {
+    if (v is! Map<String, dynamic>) return null;
+    final t = v['text'];
+    if (t is! String || t.trim().isEmpty || t.length > maxMessageChars) {
+      return null;
+    }
+    final rawIds = v['attachment_ids'];
+    final ids = rawIds is List ? rawIds.whereType<String>().toList() : const <String>[];
+    return QueuedMessage(t, attachmentIds: ids);
+  }
 }
 
 /// Drafts saved on this device, one per conversation, as a small JSON file
@@ -101,10 +117,16 @@ class DraftStore {
 
   final Future<Directory> Function() _directory;
   static const _fileName = 'serabot_drafts.json';
+  static const _queuedFileName = 'serabot_queued.json';
 
   Future<File> _file() async {
     final dir = await _directory();
     return File('${dir.path}/$_fileName');
+  }
+
+  Future<File> _queuedFile() async {
+    final dir = await _directory();
+    return File('${dir.path}/$_queuedFileName');
   }
 
   /// All saved drafts, or empty when nothing was saved yet.
@@ -152,6 +174,50 @@ class DraftStore {
       await file.writeAsString(jsonEncode(clean), flush: true);
     } catch (_) {
       // Drafts are best effort; the chat works without them.
+    }
+  }
+
+  Future<Map<String, List<QueuedMessage>>> loadAllQueued() async {
+    try {
+      final raw = await (await _queuedFile()).readAsString();
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return {};
+      final out = <String, List<QueuedMessage>>{};
+      for (final entry in decoded.entries) {
+        final list = entry.value;
+        if (list is List) {
+          final items = list
+              .map(QueuedMessage.fromJson)
+              .whereType<QueuedMessage>()
+              .take(maxQueuedMessages)
+              .toList();
+          if (items.isNotEmpty) {
+            out[entry.key] = items;
+          }
+        }
+        if (out.length >= maxPersistedDraftConversations) break;
+      }
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveAllQueued(Map<String, List<QueuedMessage>> all) async {
+    try {
+      final file = await _queuedFile();
+      final clean = <String, List<Map<String, dynamic>>>{};
+      for (final entry in all.entries) {
+        if (entry.value.isEmpty) continue;
+        clean[entry.key] = entry.value
+            .take(maxQueuedMessages)
+            .map((q) => q.toJson())
+            .toList();
+        if (clean.length >= maxPersistedDraftConversations) break;
+      }
+      await file.writeAsString(jsonEncode(clean), flush: true);
+    } catch (_) {
+      // Best effort.
     }
   }
 }
@@ -215,6 +281,16 @@ class ChatController extends ChangeNotifier {
   final List<AttachmentInfo> attachments = [];
   List<LibraryEntry> library = const [];
   Catalog? catalog;
+  List<ChatCard> cards = const [];
+  List<ChatMessage> pins = const [];
+  List<HandoffEntry> handoffs = const [];
+  TurnContext? turnContext;
+  String streamingText = '';
+  String? streamingBot;
+  bool hasMoreMessages = false;
+  bool loadingMore = false;
+  bool autoApprove = false;
+  bool hitToolLimit = false;
 
   bool loading = true;
   bool uploading = false;
@@ -291,6 +367,18 @@ class ChatController extends ChangeNotifier {
     });
   }
 
+  Future<void> _saveQueued() async {
+    final store = draftStore;
+    if (store == null) return;
+    final all = await store.loadAllQueued();
+    if (queued.isEmpty) {
+      all.remove(conversationId);
+    } else {
+      all[conversationId] = List.of(queued);
+    }
+    await store.saveAllQueued(all);
+  }
+
   /// Read the saved draft for this chat into [draft]. A no-op without a
   /// [draftStore], and a saved draft never overwrites text already typed.
   Future<void> restoreDraft() async {
@@ -303,6 +391,11 @@ class ChatController extends ChangeNotifier {
     final saved = drafts[conversationId];
     if (saved != null && saved.isNotEmpty && draft.trim().isEmpty) {
       draft = saved;
+    }
+    final allQueued = await store.loadAllQueued();
+    final savedQueued = allQueued[conversationId];
+    if (savedQueued != null && savedQueued.isNotEmpty && queued.isEmpty) {
+      queued.addAll(savedQueued);
     }
     draftLoaded = true;
     _notify();
@@ -328,6 +421,7 @@ class ChatController extends ChangeNotifier {
     attachments.clear();
     draft = '';
     _scheduleDraftSave();
+    unawaited(_saveQueued());
     _notify();
     return true;
   }
@@ -337,6 +431,7 @@ class ChatController extends ChangeNotifier {
       return;
     }
     queued.removeAt(index);
+    unawaited(_saveQueued());
     _notify();
   }
 
@@ -347,6 +442,7 @@ class ChatController extends ChangeNotifier {
       return;
     }
     final next = queued.removeAt(0);
+    unawaited(_saveQueued());
     _notify();
     await send(next.text, attachmentIds: next.attachmentIds);
   }
@@ -372,7 +468,9 @@ class ChatController extends ChangeNotifier {
     loading = true;
     _notify();
     try {
-      messages = await client.history(conversationId);
+      final page = await client.historyPage(conversationId);
+      messages = page.messages;
+      hasMoreMessages = page.hasMore;
       error = null;
       app.markReadLocally(conversationId);
     } on ApiException catch (e) {
@@ -384,6 +482,178 @@ class ChatController extends ChangeNotifier {
     unawaited(loadLibrary());
     unawaited(loadPlan());
     unawaited(loadMemory());
+    unawaited(loadCards());
+    unawaited(loadPins());
+    unawaited(loadHandoffs());
+    unawaited(loadAutoApprove());
+  }
+
+  Future<void> loadEarlierMessages() async {
+    if (loadingMore || !hasMoreMessages || messages.isEmpty) return;
+    loadingMore = true;
+    _notify();
+    try {
+      final page = await client.historyPage(
+        conversationId,
+        before: messages.first.id,
+      );
+      final existingIds = messages.map((m) => m.id).toSet();
+      final older =
+          page.messages.where((m) => !existingIds.contains(m.id)).toList();
+      if (older.isNotEmpty) {
+        messages = [...older, ...messages];
+      }
+      hasMoreMessages = page.hasMore;
+    } on ApiException catch (e) {
+      _fail(e);
+    } finally {
+      loadingMore = false;
+      _notify();
+    }
+  }
+
+  Future<void> loadCards() async {
+    try {
+      cards = await client.conversationCards(conversationId);
+      _notify();
+    } on ApiException {
+      // Optional on older servers.
+    }
+  }
+
+  Future<String?> answerCard(String cardId, String answer) async {
+    try {
+      await client.answerCard(cardId, answer);
+      await loadCards();
+      await _reload();
+      return null;
+    } on ApiException catch (e) {
+      return e.messageForUser();
+    }
+  }
+
+  Future<String?> declineCard(String cardId) async {
+    try {
+      await client.declineCard(cardId);
+      await loadCards();
+      await _reload();
+      return null;
+    } on ApiException catch (e) {
+      return e.messageForUser();
+    }
+  }
+
+  Future<String?> submitSecretCard(String cardId, String value) async {
+    try {
+      await client.submitSecretCard(cardId, value);
+      await loadCards();
+      await _reload();
+      return null;
+    } on ApiException catch (e) {
+      return e.messageForUser();
+    }
+  }
+
+  Future<void> loadPins() async {
+    try {
+      pins = await client.listPins(conversationId);
+      _notify();
+    } on ApiException {
+      // Optional on older servers.
+    }
+  }
+
+  bool isPinned(String messageId) => pins.any((p) => p.id == messageId);
+
+  Future<void> togglePin(ChatMessage msg) async {
+    try {
+      if (isPinned(msg.id)) {
+        await client.unpinMessage(conversationId, msg.id);
+      } else {
+        await client.pinMessage(conversationId, msg.id);
+      }
+      await loadPins();
+    } on ApiException catch (e) {
+      _fail(e);
+      _notify();
+    }
+  }
+
+  Future<ConversationSummary?> branchFromMessage(String messageId) async {
+    try {
+      final created = await client.branchConversation(conversationId, messageId);
+      if (created != null) {
+        unawaited(app.refreshConversations());
+      }
+      return created;
+    } on ApiException catch (e) {
+      _fail(e);
+      _notify();
+      return null;
+    }
+  }
+
+  Future<void> loadHandoffs() async {
+    try {
+      handoffs = await client.listHandoffs(conversationId: conversationId);
+      _notify();
+    } on ApiException {
+      // Optional on older servers.
+    }
+  }
+
+  Future<void> retryHandoff(String id) async {
+    try {
+      await client.retryHandoff(id);
+      await loadHandoffs();
+    } on ApiException catch (e) {
+      _fail(e);
+      _notify();
+    }
+  }
+
+  Future<void> cancelHandoff(String id) async {
+    try {
+      await client.cancelHandoff(id);
+      await loadHandoffs();
+    } on ApiException catch (e) {
+      _fail(e);
+      _notify();
+    }
+  }
+
+  Future<void> continueTurn() async {
+    try {
+      final taskId = await client.continueConversation(conversationId);
+      hitToolLimit = false;
+      if (taskId != null) {
+        runningTaskId = taskId;
+        _startPoll();
+      }
+      _notify();
+    } on ApiException catch (e) {
+      _fail(e);
+      _notify();
+    }
+  }
+
+  Future<void> loadAutoApprove() async {
+    try {
+      autoApprove = await client.getAutoApprove(conversationId);
+      _notify();
+    } on ApiException {
+      // Optional on older servers.
+    }
+  }
+
+  Future<void> setAutoApprove(bool enabled) async {
+    try {
+      autoApprove = await client.setAutoApprove(conversationId, enabled);
+      _notify();
+    } on ApiException catch (e) {
+      _fail(e);
+      _notify();
+    }
   }
 
   /// Replays the stored memory of recent replies, so the last reply's memories
@@ -599,9 +869,29 @@ class ChatController extends ChangeNotifier {
             _notify();
           }
         }
+      case 'turn.context':
+        final ctx = TurnContext.fromJson(e.payload);
+        if (ctx != null) {
+          turnContext = ctx;
+          _notify();
+        }
+      case 'turn.delta':
+        final delta = (e.payload['delta'] ?? e.payload['text']) as String?;
+        if (delta != null && delta.isNotEmpty) {
+          streamingText += delta;
+          final bot = e.payload['bot'] as String?;
+          if (bot != null && bot.isNotEmpty) {
+            streamingBot = bot;
+          }
+          _notify();
+        }
       case 'turn.completed':
       case 'task.failed':
         if (runningTaskId == null || e.taskId == runningTaskId) {
+          if (e.payload['hit_limit'] == true ||
+              e.payload['limit_reached'] == true) {
+            hitToolLimit = true;
+          }
           final statusRaw = e.payload['status'];
           if (e.kind == 'task.failed' && statusRaw == 'needs_review') {
             _markNeedsReview();
@@ -632,6 +922,9 @@ class ChatController extends ChangeNotifier {
           plan = next;
           _notify();
         }
+      case 'card.created':
+      case 'card.resolved':
+        unawaited(loadCards());
       case 'message':
         if (e.conversationId == conversationId && !running) {
           unawaited(_reload());
@@ -643,6 +936,8 @@ class ChatController extends ChangeNotifier {
         } else {
           unawaited(_reload());
         }
+        unawaited(loadCards());
+        unawaited(loadHandoffs());
     }
   }
 
@@ -733,10 +1028,16 @@ class ChatController extends ChangeNotifier {
     }
     runningTaskId = null;
     progressElapsedSecs = null;
+    streamingText = '';
+    streamingBot = null;
     _poll?.cancel();
     if (failed) {
       final text =
           detail ?? 'The turn failed. The steps above say what went wrong.';
+      if (text.toLowerCase().contains('tool limit') ||
+          text.toLowerCase().contains('max_steps')) {
+        hitToolLimit = true;
+      }
       error = presentError(text);
       errorAction = ChatAction.none;
       sendFailed = false;
@@ -744,6 +1045,8 @@ class ChatController extends ChangeNotifier {
     _notify();
     await _reload();
     unawaited(loadLibrary());
+    unawaited(loadCards());
+    unawaited(loadHandoffs());
     unawaited(pumpQueue());
   }
 

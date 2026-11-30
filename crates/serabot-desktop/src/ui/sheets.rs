@@ -781,6 +781,13 @@ pub(super) fn CommandPaletteSheet(session: Signal<Session>, overlay: Signal<Over
         let mut out = Vec::new();
         for (section, icon, label, sub, keywords) in [
             (
+                Section::Home,
+                "sparkles",
+                "Today",
+                "Command center: approvals, runs, mail & tasks",
+                "home today dashboard summary overview",
+            ),
+            (
                 Section::Chat,
                 "chat",
                 "Chats",

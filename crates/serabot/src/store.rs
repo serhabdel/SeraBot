@@ -93,6 +93,7 @@ const MIGRATION_51: &str = include_str!("../migrations/0051_scheduled_mail.sql")
 const MIGRATION_52: &str = include_str!("../migrations/0052_mail_ux.sql");
 const MIGRATION_53: &str = include_str!("../migrations/0053_scheduled_mail_attachments.sql");
 const MIGRATION_54: &str = include_str!("../migrations/0054_pinned_messages.sql");
+const MIGRATION_55: &str = include_str!("../migrations/0055_fts_and_productivity.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -960,6 +961,11 @@ impl Store {
                     .execute_batch("ALTER TABLE conversations ADD COLUMN branched_from TEXT;")?;
             }
             connection.pragma_update(None, "user_version", 54)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 55 {
+            connection.execute_batch(MIGRATION_55)?;
+            connection.pragma_update(None, "user_version", 55)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
@@ -2440,7 +2446,11 @@ impl Store {
                         (SELECT COUNT(*) FROM messages m
                           WHERE m.conversation_id = c.id AND m.user_id = ?2
                            AND m.role = 'assistant'
-                           AND (c.last_read_rowid IS NULL OR m.rowid > c.last_read_rowid))
+                           AND (c.last_read_rowid IS NULL OR m.rowid > c.last_read_rowid)),
+                        c.branched_from,
+                        (SELECT COUNT(*) FROM conversations b
+                          WHERE b.user_id = ?2
+                            AND substr(b.branched_from, 1, length(c.id) + 1) = c.id || ':')
                  FROM conversations c WHERE c.id = ?1 AND c.user_id = ?2",
                 params![id, user_id],
                 conversation_from_row,
@@ -2465,7 +2475,11 @@ impl Store {
                     (SELECT COUNT(*) FROM messages m
                       WHERE m.conversation_id = c.id AND m.user_id = ?2
                        AND m.role = 'assistant'
-                       AND (c.last_read_rowid IS NULL OR m.rowid > c.last_read_rowid))
+                       AND (c.last_read_rowid IS NULL OR m.rowid > c.last_read_rowid)),
+                    c.branched_from,
+                    (SELECT COUNT(*) FROM conversations b
+                      WHERE b.user_id = ?2
+                        AND substr(b.branched_from, 1, length(c.id) + 1) = c.id || ':')
              FROM conversations c
              WHERE c.user_id = ?2
                AND (?4 = 1 OR c.archived_at IS NULL)
@@ -2919,22 +2933,19 @@ impl Store {
     }
 
     /// 0.74.39: branch — a new conversation of the user that remembers which
-    /// message of which conversation it started from.
+    /// message of which conversation it started from, copies messages up through
+    /// `message_id` (plus `conversation_artifacts` links), and preserves any
+    /// `bot_chats` specialist binding.
     pub fn branch_conversation(
         &self,
         user_id: &str,
-        new_id: &str,
+        new_conv_id: &str,
         kind: &str,
         title: Option<&str>,
         from_conversation: &str,
         message_id: &str,
     ) -> Result<()> {
-        if !self.message_owned(user_id, from_conversation, message_id)? {
-            return Err(SeraError::NotFound(
-                "message not found in this conversation".into(),
-            ));
-        }
-        let scope = crate::orchestration::parse_conversation_scope(new_id)?;
+        let scope = crate::orchestration::parse_conversation_scope(new_conv_id)?;
         let expected = conversation_kind_str(scope.kind);
         if kind != expected {
             return Err(SeraError::Validation(
@@ -2942,14 +2953,83 @@ impl Store {
             ));
         }
         let branched_from = format!("{from_conversation}:{message_id}");
-        let connection = self.connection()?;
-        connection
-            .execute(
-                "INSERT INTO conversations(id, kind, parent_id, title, user_id, created_at, updated_at, branched_from)
-                  VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?5, ?6)",
-                params![new_id, kind, title, user_id, now_string(), branched_from],
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let target: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT rowid, created_at FROM messages
+                 WHERE user_id = ?1 AND conversation_id = ?2 AND id = ?3",
+                params![user_id, from_conversation, message_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .map_err(map_conversation_write)?;
+            .optional()?;
+        let Some((target_rowid, target_created_at)) = target else {
+            return Err(SeraError::NotFound(
+                "message not found in this conversation".into(),
+            ));
+        };
+        let now = now_string();
+        tx.execute(
+            "INSERT INTO conversations(id, kind, parent_id, title, user_id, created_at, updated_at, branched_from)
+              VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?5, ?6)",
+            params![new_conv_id, kind, title, user_id, now, branched_from],
+        )
+        .map_err(map_conversation_write)?;
+
+        type ParentMsgRow = (String, String, Option<String>, Option<String>, String);
+        let parent_messages: Vec<ParentMsgRow> = {
+            let mut stmt = tx.prepare(
+                "SELECT role, content, name, tool_call_id, created_at
+                 FROM messages
+                 WHERE user_id = ?1 AND conversation_id = ?2 AND rowid <= ?3
+                 ORDER BY rowid ASC",
+            )?;
+            let rows =
+                stmt.query_map(params![user_id, from_conversation, target_rowid], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (role, content, name, tool_call_id, created_at) in parent_messages {
+            tx.execute(
+                "INSERT INTO messages(id, conversation_id, turn_id, role, content, name, tool_call_id, created_at, user_id)
+                 VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![new_id(), new_conv_id, role, content, name, tool_call_id, created_at, user_id],
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO conversation_artifacts
+                 (hash, conversation_id, user_id, turn_id, tool, filename, title, created_at)
+             SELECT hash, ?1, user_id, NULL, tool, filename, title, created_at
+             FROM conversation_artifacts
+             WHERE user_id = ?2 AND conversation_id = ?3 AND created_at <= ?4
+             ON CONFLICT(hash, conversation_id, user_id) DO NOTHING",
+            params![new_conv_id, user_id, from_conversation, target_created_at],
+        )?;
+
+        if let Some(bot_id) = tx
+            .query_row(
+                "SELECT bot_id FROM bot_chats WHERE conversation_id = ?1 AND user_id = ?2",
+                params![from_conversation, user_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO bot_chats(conversation_id, user_id, bot_id, carried_from, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![new_conv_id, user_id, bot_id, from_conversation, now],
+            )?;
+        }
+
+        tx.commit()?;
         Ok(())
     }
 
@@ -3236,8 +3316,9 @@ impl Store {
     }
 
     /// Full-text search across the acting user's visible messages (`user` and
-    /// `assistant`) and conversation titles, deduplicated to the newest match
-    /// per conversation and ordered newest first.
+    /// `assistant`) via `messages_fts` (BM25 ranked, with safe `LIKE` fallback
+    /// for punctuation/short tokens) and conversation titles, deduplicated to
+    /// the newest match per conversation.
     pub fn search_conversations(
         &self,
         user_id: &str,
@@ -3252,8 +3333,112 @@ impl Store {
         let limit = limit.clamp(1, 50);
         let bot_filter = bot.map(str::trim).filter(|value| !value.is_empty());
         let pattern = format!("%{}%", escape_like_pattern(&trimmed.to_lowercase()));
+        let fts_tokens = fts_query_tokens(trimmed);
+        let has_special = trimmed
+            .chars()
+            .any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+        let fts_expr = if fts_tokens.is_empty() {
+            None
+        } else {
+            Some(
+                fts_tokens
+                    .iter()
+                    .map(|t| format!("\"{t}\""))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        };
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
+        let sql = if fts_expr.is_some() {
+            let special_clause = if has_special {
+                "AND LOWER(m.content) LIKE ?2 ESCAPE '\\'"
+            } else {
+                ""
+            };
+            format!(
+                "WITH matched AS (
+                    SELECT
+                        c.id AS conversation_id,
+                        COALESCE(c.title, '') AS title,
+                        COALESCE(
+                            bc.bot_id,
+                            (SELECT t2.bot FROM turns t2
+                              WHERE t2.conversation_id = c.id AND t2.user_id = ?1
+                              ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1),
+                            CASE
+                                WHEN c.id LIKE 'dir:%' AND c.id NOT LIKE 'dir:chat-%' THEN substr(c.id, 5)
+                                ELSE ''
+                            END
+                        ) AS resolved_bot,
+                        m.id AS message_id,
+                        m.role AS role,
+                        m.content AS content,
+                        m.created_at AS sort_at,
+                        m.rowid AS sort_rowid,
+                        1 AS source_rank,
+                        1 AS content_hit,
+                        bm25(messages_fts) AS bm25_score
+                    FROM messages_fts
+                    JOIN messages m ON m.rowid = messages_fts.rowid
+                    JOIN conversations c ON c.id = m.conversation_id
+                    LEFT JOIN bot_chats bc ON bc.conversation_id = c.id AND bc.user_id = ?1
+                    WHERE messages_fts MATCH ?5
+                      AND c.user_id = ?1
+                      AND m.user_id = ?1
+                      AND m.role IN ('user', 'assistant')
+                      {special_clause}
+                    UNION ALL
+                    SELECT
+                        c.id AS conversation_id,
+                        COALESCE(c.title, '') AS title,
+                        COALESCE(
+                            bc.bot_id,
+                            (SELECT t2.bot FROM turns t2
+                              WHERE t2.conversation_id = c.id AND t2.user_id = ?1
+                              ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1),
+                            CASE
+                                WHEN c.id LIKE 'dir:%' AND c.id NOT LIKE 'dir:chat-%' THEN substr(c.id, 5)
+                                ELSE ''
+                            END
+                        ) AS resolved_bot,
+                        '' AS message_id,
+                        '' AS role,
+                        '' AS content,
+                        COALESCE(c.updated_at, c.created_at) AS sort_at,
+                        0 AS sort_rowid,
+                        0 AS source_rank,
+                        0 AS content_hit,
+                        0.0 AS bm25_score
+                    FROM conversations c
+                    LEFT JOIN bot_chats bc ON bc.conversation_id = c.id AND bc.user_id = ?1
+                    WHERE c.user_id = ?1
+                      AND LOWER(COALESCE(c.title, '')) LIKE ?2 ESCAPE '\\'
+                ),
+                ranked AS (
+                    SELECT
+                        conversation_id,
+                        title,
+                        resolved_bot,
+                        message_id,
+                        role,
+                        content,
+                        sort_at,
+                        content_hit,
+                        bm25_score,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY conversation_id
+                            ORDER BY content_hit DESC, source_rank DESC, sort_at DESC, sort_rowid DESC
+                        ) AS rn
+                    FROM matched
+                    WHERE (?3 IS NULL OR resolved_bot = ?3)
+                )
+                SELECT conversation_id, resolved_bot, title, message_id, role, content, sort_at, content_hit
+                FROM ranked
+                WHERE rn = 1
+                ORDER BY content_hit DESC, bm25_score ASC, sort_at DESC, conversation_id DESC
+                LIMIT ?4"
+            )
+        } else {
             "WITH matched AS (
                 SELECT
                     c.id AS conversation_id,
@@ -3268,6 +3453,7 @@ impl Store {
                             ELSE ''
                         END
                     ) AS resolved_bot,
+                    m.id AS message_id,
                     m.role AS role,
                     m.content AS content,
                     m.created_at AS sort_at,
@@ -3298,6 +3484,7 @@ impl Store {
                             ELSE ''
                         END
                     ) AS resolved_bot,
+                    '' AS message_id,
                     '' AS role,
                     '' AS content,
                     COALESCE(c.updated_at, c.created_at) AS sort_at,
@@ -3320,6 +3507,7 @@ impl Store {
                     conversation_id,
                     title,
                     resolved_bot,
+                    message_id,
                     role,
                     content,
                     sort_at,
@@ -3331,37 +3519,51 @@ impl Store {
                 FROM matched
                 WHERE (?3 IS NULL OR resolved_bot = ?3)
             )
-            SELECT conversation_id, resolved_bot, title, role, content, sort_at, content_hit
+            SELECT conversation_id, resolved_bot, title, message_id, role, content, sort_at, content_hit
             FROM ranked
             WHERE rn = 1
             ORDER BY sort_at DESC, conversation_id DESC
-            LIMIT ?4",
-        )?;
-        let rows =
-            statement.query_map(params![user_id, pattern, bot_filter, limit as i64], |row| {
-                let conversation_id: String = row.get(0)?;
-                let bot: String = row.get(1)?;
-                let title: String = row.get(2)?;
-                let role: String = row.get(3)?;
-                let content: String = row.get(4)?;
-                let created_at: String = row.get(5)?;
-                let content_hit: i64 = row.get(6)?;
-                let snippet_source = if content_hit != 0 || !content.is_empty() {
-                    content.as_str()
-                } else {
-                    title.as_str()
-                };
-                let snippet = build_search_snippet(snippet_source, trimmed);
-                Ok(ConversationSearchHit {
-                    conversation_id,
-                    bot,
-                    title,
-                    role,
-                    snippet,
-                    created_at,
-                })
-            })?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+            LIMIT ?4".to_owned()
+        };
+        let mut statement = connection.prepare(&sql)?;
+        let map_row = |row: &Row<'_>| -> rusqlite::Result<ConversationSearchHit> {
+            let conversation_id: String = row.get(0)?;
+            let bot: String = row.get(1)?;
+            let title: String = row.get(2)?;
+            let message_id: String = row.get(3)?;
+            let role: String = row.get(4)?;
+            let content: String = row.get(5)?;
+            let created_at: String = row.get(6)?;
+            let content_hit: i64 = row.get(7)?;
+            let snippet_source = if content_hit != 0 || !content.is_empty() {
+                content.as_str()
+            } else {
+                title.as_str()
+            };
+            let snippet = build_search_snippet(snippet_source, trimmed);
+            Ok(ConversationSearchHit {
+                conversation_id,
+                bot,
+                title,
+                message_id,
+                role,
+                snippet,
+                created_at,
+            })
+        };
+        let rows = if let Some(ref fts) = fts_expr {
+            statement
+                .query_map(
+                    params![user_id, pattern, bot_filter, limit as i64, fts],
+                    map_row,
+                )?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            statement
+                .query_map(params![user_id, pattern, bot_filter, limit as i64], map_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
     }
 
     /// History for the model: the newest `limit` messages, further trimmed
@@ -6159,6 +6361,321 @@ impl Store {
         connection.execute("VACUUM INTO ?1", params![destination.to_string_lossy()])?;
         Ok(())
     }
+
+    // ── Prompt templates (0.75) ───────────────────────────────────────────────
+
+    pub fn list_prompt_templates(&self, user_id: &str) -> Result<Vec<PromptTemplateRow>> {
+        let connection = self.connection()?;
+        let mut stmt = connection.prepare(
+            "SELECT id, user_id, slash, title, body, bot_name, created_at, updated_at
+             FROM prompt_templates
+             WHERE user_id = ?1
+             ORDER BY slash ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], prompt_template_from_row)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_prompt_template(
+        &self,
+        user_id: &str,
+        slash: &str,
+    ) -> Result<Option<PromptTemplateRow>> {
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT id, user_id, slash, title, body, bot_name, created_at, updated_at
+                 FROM prompt_templates
+                 WHERE user_id = ?1 AND slash = ?2",
+                params![user_id, slash],
+                prompt_template_from_row,
+            )
+            .optional()
+            .map_err(SeraError::from)
+    }
+
+    pub fn upsert_prompt_template(
+        &self,
+        user_id: &str,
+        slash: &str,
+        title: &str,
+        body: &str,
+        bot_name: Option<&str>,
+    ) -> Result<PromptTemplateRow> {
+        let slash = slash.trim().trim_start_matches('/').to_lowercase();
+        if slash.is_empty()
+            || slash.len() > 64
+            || !slash
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(SeraError::Validation(
+                "slash command must be 1-64 alphanumeric, '-' or '_' characters".into(),
+            ));
+        }
+        if title.trim().is_empty() || title.chars().count() > 128 {
+            return Err(SeraError::Validation("invalid template title".into()));
+        }
+        if body.trim().is_empty() || body.chars().count() > 8_000 {
+            return Err(SeraError::Validation("invalid template body".into()));
+        }
+        let now = now_string();
+        let id = new_id();
+        let connection = self.connection()?;
+        connection.execute(
+            "INSERT INTO prompt_templates(id, user_id, slash, title, body, bot_name, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(user_id, slash) DO UPDATE SET
+                 title = excluded.title,
+                 body = excluded.body,
+                 bot_name = excluded.bot_name,
+                 updated_at = excluded.updated_at",
+            params![id, user_id, slash, title.trim(), body, bot_name, now],
+        )?;
+        self.get_prompt_template(user_id, &slash)?
+            .ok_or_else(|| SeraError::Internal("upserted prompt template missing".into()))
+    }
+
+    pub fn delete_prompt_template(&self, user_id: &str, slash: &str) -> Result<bool> {
+        let slash = slash.trim().trim_start_matches('/').to_lowercase();
+        let connection = self.connection()?;
+        let changed = connection.execute(
+            "DELETE FROM prompt_templates WHERE user_id = ?1 AND slash = ?2",
+            params![user_id, slash],
+        )?;
+        Ok(changed > 0)
+    }
+
+    // ── Routine runs (0.75) ───────────────────────────────────────────────────
+
+    pub fn record_routine_run_start(&self, user_id: &str, routine_name: &str) -> Result<String> {
+        let id = new_id();
+        let now = now_string();
+        let connection = self.connection()?;
+        connection.execute(
+            "INSERT INTO routine_runs(id, user_id, routine_name, status, started_at)
+             VALUES (?1, ?2, ?3, 'running', ?4)",
+            params![id, user_id, routine_name, now],
+        )?;
+        Ok(id)
+    }
+
+    pub fn record_routine_run_finish(
+        &self,
+        user_id: &str,
+        run_id: &str,
+        status: &str,
+        summary: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<()> {
+        let now = now_string();
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE routine_runs
+             SET status = ?1, summary = ?2, error = ?3, finished_at = ?4
+             WHERE id = ?5 AND user_id = ?6",
+            params![status, summary, error, now, run_id, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_routine_runs(
+        &self,
+        user_id: &str,
+        routine_name: &str,
+        limit: usize,
+    ) -> Result<Vec<RoutineRunRow>> {
+        let connection = self.connection()?;
+        let mut stmt = connection.prepare(
+            "SELECT id, user_id, routine_name, status, summary, error, started_at, finished_at
+             FROM routine_runs
+             WHERE user_id = ?1 AND routine_name = ?2
+             ORDER BY started_at DESC, rowid DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![user_id, routine_name, limit.clamp(1, 100) as i64],
+            |row| {
+                Ok(RoutineRunRow {
+                    id: row.get(0)?,
+                    user_id: row.get(1)?,
+                    routine_name: row.get(2)?,
+                    status: row.get(3)?,
+                    summary: row.get(4)?,
+                    error: row.get(5)?,
+                    started_at: row.get(6)?,
+                    finished_at: row.get(7)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    // ── Library metadata (0.75) ───────────────────────────────────────────────
+
+    pub fn upsert_library_meta(
+        &self,
+        user_id: &str,
+        sha256: &str,
+        display_name: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<LibraryMetaRow> {
+        let now = now_string();
+        let connection = self.connection()?;
+        let existing: Option<(Option<String>, String, Option<String>)> = connection
+            .query_row(
+                "SELECT display_name, tags_json, deleted_at
+                 FROM library_meta WHERE user_id = ?1 AND sha256 = ?2",
+                params![user_id, sha256],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let new_name = match display_name {
+            Some(name) => {
+                let t = name.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_owned())
+                }
+            }
+            None => existing.as_ref().and_then(|(n, _, _)| n.clone()),
+        };
+        let new_tags: Vec<String> = match tags {
+            Some(list) => list
+                .iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            None => existing
+                .as_ref()
+                .and_then(|(_, j, _)| serde_json::from_str(j).ok())
+                .unwrap_or_default(),
+        };
+        let tags_json = serde_json::to_string(&new_tags)?;
+        let deleted_at = existing.and_then(|(_, _, d)| d);
+        connection.execute(
+            "INSERT INTO library_meta(user_id, sha256, display_name, tags_json, deleted_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(user_id, sha256) DO UPDATE SET
+                 display_name = excluded.display_name,
+                 tags_json = excluded.tags_json,
+                 updated_at = excluded.updated_at",
+            params![user_id, sha256, new_name, tags_json, deleted_at, now],
+        )?;
+        Ok(LibraryMetaRow {
+            sha256: sha256.to_owned(),
+            display_name: new_name,
+            tags: new_tags,
+            deleted_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn mark_library_deleted(&self, user_id: &str, sha256: &str, deleted: bool) -> Result<()> {
+        let now = now_string();
+        let deleted_at = deleted.then(|| now.clone());
+        let connection = self.connection()?;
+        connection.execute(
+            "INSERT INTO library_meta(user_id, sha256, display_name, tags_json, deleted_at, updated_at)
+             VALUES (?1, ?2, NULL, '[]', ?3, ?4)
+             ON CONFLICT(user_id, sha256) DO UPDATE SET
+                 deleted_at = excluded.deleted_at,
+                 updated_at = excluded.updated_at",
+            params![user_id, sha256, deleted_at, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_library_meta_map(
+        &self,
+        user_id: &str,
+    ) -> Result<std::collections::HashMap<String, LibraryMetaRow>> {
+        let connection = self.connection()?;
+        let mut stmt = connection.prepare(
+            "SELECT sha256, display_name, tags_json, deleted_at, updated_at
+             FROM library_meta WHERE user_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![user_id], |row| {
+            let tags_json: String = row.get(2)?;
+            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            Ok(LibraryMetaRow {
+                sha256: row.get(0)?,
+                display_name: row.get(1)?,
+                tags,
+                deleted_at: row.get(3)?,
+                updated_at: row.get(4)?,
+            })
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let row = row?;
+            map.insert(row.sha256.clone(), row);
+        }
+        Ok(map)
+    }
+
+    // ── Indexed documents (0.75) ──────────────────────────────────────────────
+
+    pub fn list_indexed_documents(&self, user_id: &str) -> Result<Vec<IndexedDocumentRow>> {
+        let connection = self.connection()?;
+        let mut stmt = connection.prepare(
+            "SELECT d.id, d.source_path, d.sha256, d.title, d.mime, d.pages,
+                    d.status, d.error,
+                    (SELECT COUNT(*) FROM chunks c WHERE c.document_id = d.id),
+                    d.created_at, d.updated_at
+             FROM documents d
+             WHERE d.user_id = ?1
+             ORDER BY d.updated_at DESC, d.id ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], |row| {
+            Ok(IndexedDocumentRow {
+                id: row.get(0)?,
+                source_path: row.get(1)?,
+                sha256: row.get(2)?,
+                title: row.get(3)?,
+                mime: row.get(4)?,
+                pages: row.get::<_, Option<i64>>(5)?.map(|p| p.max(0) as usize),
+                status: row.get(6)?,
+                error: row.get(7)?,
+                chunk_count: row.get::<_, i64>(8)?.max(0) as usize,
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_indexed_document(&self, user_id: &str, document_id: &str) -> Result<bool> {
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let owned: bool = tx
+            .query_row(
+                "SELECT 1 FROM documents WHERE id = ?1 AND user_id = ?2",
+                params![document_id, user_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !owned {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM chunk_vectors
+             WHERE chunk_id IN (SELECT id FROM chunks WHERE document_id = ?1)",
+            params![document_id],
+        )?;
+        tx.execute(
+            "DELETE FROM chunks WHERE document_id = ?1",
+            params![document_id],
+        )?;
+        let changed = tx.execute(
+            "DELETE FROM documents WHERE id = ?1 AND user_id = ?2",
+            params![document_id, user_id],
+        )?;
+        tx.commit()?;
+        Ok(changed > 0)
+    }
 }
 
 /// One per-user watcher overlay row (B3).
@@ -6182,6 +6699,8 @@ pub struct StoredConversation {
     pub archived_at: Option<DateTime<Utc>>,
     pub last_message_at: Option<DateTime<Utc>>,
     pub unread_count: i64,
+    pub branched_from: Option<String>,
+    pub branch_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6233,9 +6752,90 @@ pub struct ConversationSearchHit {
     pub conversation_id: String,
     pub bot: String,
     pub title: String,
+    pub message_id: String,
     pub role: String,
     pub snippet: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PromptTemplateRow {
+    pub id: String,
+    pub user_id: String,
+    pub slash: String,
+    pub title: String,
+    pub body: String,
+    pub bot_name: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoutineRunRow {
+    pub id: String,
+    pub user_id: String,
+    pub routine_name: String,
+    pub status: String,
+    pub summary: Option<String>,
+    pub error: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LibraryMetaRow {
+    pub sha256: String,
+    pub display_name: Option<String>,
+    pub tags: Vec<String>,
+    pub deleted_at: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IndexedDocumentRow {
+    pub id: String,
+    pub source_path: String,
+    pub sha256: String,
+    pub title: String,
+    pub mime: String,
+    pub pages: Option<usize>,
+    pub status: String,
+    pub error: Option<String>,
+    pub chunk_count: usize,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn prompt_template_from_row(row: &Row<'_>) -> rusqlite::Result<PromptTemplateRow> {
+    Ok(PromptTemplateRow {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        slash: row.get(2)?,
+        title: row.get(3)?,
+        body: row.get(4)?,
+        bot_name: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+fn fts_query_tokens(query: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for token in query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 2)
+    {
+        let owned = token.to_owned();
+        if seen.insert(owned.clone()) {
+            out.push(owned);
+            if out.len() >= 12 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn sanitize_llm_history(messages: Vec<LlmMessage>) -> Vec<LlmMessage> {
@@ -6311,6 +6911,8 @@ fn conversation_from_row(row: &Row<'_>) -> rusqlite::Result<StoredConversation> 
             .as_deref()
             .map(parse_datetime),
         unread_count: row.get(8)?,
+        branched_from: row.get(9)?,
+        branch_count: row.get::<_, i64>(10)?.max(0) as usize,
     })
 }
 
@@ -7788,7 +8390,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 54);
+        assert_eq!(version, 55);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -7853,7 +8455,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 54);
+        assert_eq!(version, 55);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -7927,7 +8529,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 54);
+        assert_eq!(version, 55);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -8016,7 +8618,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 54);
+        assert_eq!(version, 55);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -8147,7 +8749,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 54);
+        assert_eq!(version, 55);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -8302,7 +8904,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 54);
+        assert_eq!(version, 55);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.
@@ -10503,5 +11105,208 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn branch_conversation_copies_messages_artifacts_and_bot_binding() {
+        let store = store();
+        let alice = store
+            .create_user("sub-branch-a", "ba@example.example", "Branch Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-branch-b", "bb@example.example", "Branch Bob")
+            .unwrap();
+
+        store
+            .create_conversation_titled(
+                &alice.id,
+                "dir:chat-parent",
+                "direct",
+                None,
+                Some("Parent"),
+            )
+            .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO bot_chats(conversation_id, user_id, bot_id, carried_from, created_at)
+                 VALUES ('dir:chat-parent', ?1, 'analyst', NULL, '2026-01-01T00:00:00.000Z')",
+                params![alice.id],
+            )
+            .unwrap();
+
+        let m1 = store
+            .append_message(&alice.id, "dir:chat-parent", None, Role::User, "first")
+            .unwrap();
+        store
+            .record_conversation_artifact(
+                &alice.id,
+                "dir:chat-parent",
+                None,
+                "report",
+                "hash-before",
+                "before.pdf",
+                Some("Before"),
+            )
+            .unwrap();
+        let m2 = store
+            .append_message(
+                &alice.id,
+                "dir:chat-parent",
+                None,
+                Role::Assistant,
+                "second",
+            )
+            .unwrap();
+        let _m3 = store
+            .append_message(
+                &alice.id,
+                "dir:chat-parent",
+                None,
+                Role::User,
+                "third after branch",
+            )
+            .unwrap();
+
+        // Cross-user branch must fail.
+        assert!(
+            store
+                .branch_conversation(
+                    &bob.id,
+                    "dir:chat-bob",
+                    "direct",
+                    Some("Steal"),
+                    "dir:chat-parent",
+                    &m2.id,
+                )
+                .is_err()
+        );
+
+        store
+            .branch_conversation(
+                &alice.id,
+                "dir:chat-branch",
+                "direct",
+                Some("Branch"),
+                "dir:chat-parent",
+                &m2.id,
+            )
+            .unwrap();
+
+        let branched = store
+            .get_conversation(&alice.id, "dir:chat-branch")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            branched.branched_from.as_deref(),
+            Some(format!("dir:chat-parent:{}", m2.id).as_str())
+        );
+        let parent = store
+            .get_conversation(&alice.id, "dir:chat-parent")
+            .unwrap()
+            .unwrap();
+        assert_eq!(parent.branch_count, 1);
+
+        let msgs = store
+            .list_messages(&alice.id, "dir:chat-branch", 50)
+            .unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].content, m1.content);
+        assert_eq!(msgs[1].content, m2.content);
+
+        let bound_bot: Option<String> = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT bot_id FROM bot_chats WHERE conversation_id = 'dir:chat-branch' AND user_id = ?1",
+                params![alice.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(bound_bot.as_deref(), Some("analyst"));
+
+        let artifacts = store
+            .list_conversation_artifacts(&alice.id, "dir:chat-branch")
+            .unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].hash, "hash-before");
+    }
+
+    #[test]
+    fn prompt_templates_routine_runs_library_meta_and_documents_are_uid_scoped() {
+        let store = store();
+        let alice = store
+            .create_user("sub-prod-a", "pa@example.example", "Prod Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-prod-b", "pb@example.example", "Prod Bob")
+            .unwrap();
+
+        // Prompt templates
+        let tpl = store
+            .upsert_prompt_template(
+                &alice.id,
+                "/brief-me",
+                "Morning Brief",
+                "Summarize my inbox",
+                Some("main"),
+            )
+            .unwrap();
+        assert_eq!(tpl.slash, "brief-me");
+        assert_eq!(store.list_prompt_templates(&alice.id).unwrap().len(), 1);
+        assert!(store.list_prompt_templates(&bob.id).unwrap().is_empty());
+        assert!(!store.delete_prompt_template(&bob.id, "brief-me").unwrap());
+        assert!(store.delete_prompt_template(&alice.id, "brief-me").unwrap());
+
+        // Routine runs
+        let run_id = store
+            .record_routine_run_start(&alice.id, "morning_brief")
+            .unwrap();
+        store
+            .record_routine_run_finish(&alice.id, &run_id, "completed", Some("All good"), None)
+            .unwrap();
+        let runs = store
+            .list_routine_runs(&alice.id, "morning_brief", 10)
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, "completed");
+        assert!(
+            store
+                .list_routine_runs(&bob.id, "morning_brief", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Library meta
+        let tags = vec!["tax".to_owned(), "2026".to_owned()];
+        let meta = store
+            .upsert_library_meta(&alice.id, "sha-123", Some("Tax Return"), Some(&tags))
+            .unwrap();
+        assert_eq!(meta.display_name.as_deref(), Some("Tax Return"));
+        assert_eq!(meta.tags, tags);
+        store
+            .mark_library_deleted(&alice.id, "sha-123", true)
+            .unwrap();
+        let map = store.get_library_meta_map(&alice.id).unwrap();
+        assert!(map["sha-123"].deleted_at.is_some());
+        assert!(store.get_library_meta_map(&bob.id).unwrap().is_empty());
+
+        // Indexed documents
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO documents(id, source_path, sha256, title, mime, pages, status, error, created_at, updated_at, user_id)
+                 VALUES ('doc-1', '/tmp/d.txt', 'sha-d1', 'Doc One', 'text/plain', 1, 'ready', NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', ?1)",
+                params![alice.id],
+            )
+            .unwrap();
+        assert_eq!(store.list_indexed_documents(&alice.id).unwrap().len(), 1);
+        assert!(store.list_indexed_documents(&bob.id).unwrap().is_empty());
+        assert!(!store.delete_indexed_document(&bob.id, "doc-1").unwrap());
+        assert!(store.delete_indexed_document(&alice.id, "doc-1").unwrap());
+        assert!(store.list_indexed_documents(&alice.id).unwrap().is_empty());
     }
 }

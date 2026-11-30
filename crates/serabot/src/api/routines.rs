@@ -183,3 +183,14 @@ pub(super) async fn run_routine(
     )?;
     Ok(Json(json!({"task_id": task.id, "kind": task_kind})))
 }
+
+/// `GET /v1/routines/{name}/runs`: recent execution history for one routine.
+pub(super) async fn list_routine_runs(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>> {
+    crate::config::classify_member_routine(&name)?;
+    let runs = state.store.list_routine_runs(&user.id, &name, 50)?;
+    Ok(Json(json!({"runs": runs})))
+}

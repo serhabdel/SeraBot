@@ -56,6 +56,7 @@ class ConversationSummary {
     this.acceptsTurns = true,
     this.lastMessage,
     this.avatarVersion,
+    this.branchedFrom,
   });
 
   factory ConversationSummary.fromJson(Map<String, dynamic> json) {
@@ -77,6 +78,7 @@ class ConversationSummary {
       acceptsTurns: json['accepts_turns'] as bool? ?? true,
       lastMessage: LastMessage.fromJson(json['last_message']),
       avatarVersion: _str(json['avatar_version']),
+      branchedFrom: _str(json['branched_from']),
     );
   }
 
@@ -92,6 +94,7 @@ class ConversationSummary {
   final bool acceptsTurns;
   final LastMessage? lastMessage;
   final String? avatarVersion;
+  final String? branchedFrom;
 
   /// Same rule as the desktop: the title, else the id.
   String get displayTitle {
@@ -118,6 +121,7 @@ class ConversationSummary {
         acceptsTurns: acceptsTurns,
         lastMessage: lastMessage,
         avatarVersion: avatarVersion,
+        branchedFrom: branchedFrom,
       );
 }
 
@@ -382,49 +386,109 @@ enum PreviewKind {
       };
 }
 
-/// One server-rendered artifact preview (0.28.0):
-/// `GET /v1/artifacts/{hash}/preview` -> `{content_type, text?, image_b64?}`.
+/// One server-rendered artifact preview (0.28.0 / 0.44.0):
+/// `GET /v1/artifacts/{hash}/preview` ->
+/// `{content_type, text?, image_b64?, payload?: {content_type?, preview?: ...}}`.
 /// Values are bounded and control characters stripped before display.
 class ArtifactPreview {
   const ArtifactPreview({
     required this.contentType,
     this.text,
     this.imageB64,
+    this.pages = const [],
+    this.sheets = const [],
+    this.slides = const [],
+    this.richBlocks = const [],
   });
 
   static const maxTextChars = 200000;
   static const maxImageB64Chars = 8 * 1024 * 1024;
 
+  static String? _sanitizeText(String? raw) {
+    if (raw == null) return null;
+    var text = raw;
+    if (text.runes.length > maxTextChars) {
+      text = String.fromCharCodes(text.runes.take(maxTextChars));
+    }
+    text = text.replaceAll(
+        RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]'), '');
+    return text.trim().isEmpty ? null : text;
+  }
+
+  static String? _sanitizeB64(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    final valid = trimmed.isNotEmpty &&
+        trimmed.runes.length <= maxImageB64Chars &&
+        RegExp(r'^[A-Za-z0-9+/]+=*$').hasMatch(trimmed);
+    return valid ? trimmed : null;
+  }
+
+  static List<Map<String, dynamic>> _mapList(Object? v) {
+    if (v is! List) return const [];
+    return v.whereType<Map<String, dynamic>>().toList();
+  }
+
   static ArtifactPreview? fromJson(Map<String, dynamic> json) {
-    final contentType = _str(json['content_type']) ?? '';
+    final payload = json['payload'];
+    final payloadMap = payload is Map<String, dynamic> ? payload : null;
+    final nestedPreview = payloadMap?['preview'];
+    final nestedMap =
+        nestedPreview is Map<String, dynamic> ? nestedPreview : null;
+
+    var contentType = _str(nestedMap?['content_type']) ??
+        _str(json['content_type']) ??
+        _str(payloadMap?['content_type']) ??
+        '';
     if (contentType.isEmpty || contentType.runes.length > 128) {
       return null;
     }
-    String? text = _str(json['text']);
-    if (text != null) {
-      if (text.runes.length > maxTextChars) {
-        text = String.fromCharCodes(text.runes.take(maxTextChars));
+
+    String? rawText = _str(json['text']);
+    if (rawText == null || rawText.trim().isEmpty) {
+      if (nestedPreview is String) {
+        rawText = nestedPreview;
+      } else if (nestedMap != null) {
+        rawText = _str(nestedMap['text']);
+        if (rawText == null && nestedMap['blocks'] is List) {
+          final blocks = (nestedMap['blocks'] as List)
+              .whereType<String>()
+              .toList();
+          if (blocks.isNotEmpty) {
+            rawText = blocks.join('\n');
+          }
+        }
       }
-      text = text.replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]'), '');
     }
-    String? imageB64 = _str(json['image_b64']);
-    if (imageB64 != null) {
-      final trimmed = imageB64.trim();
-      final valid = trimmed.isNotEmpty &&
-          trimmed.runes.length <= maxImageB64Chars &&
-          RegExp(r'^[A-Za-z0-9+/]+=*$').hasMatch(trimmed);
-      imageB64 = valid ? trimmed : null;
-    }
+    final text = _sanitizeText(rawText);
+
+    final imageB64 = _sanitizeB64(
+      _str(json['image_b64']) ?? _str(nestedMap?['image_b64']),
+    );
+
+    final pages = _mapList(nestedMap?['pages']);
+    final sheets = _mapList(nestedMap?['sheets']);
+    final slides = _mapList(nestedMap?['slides']);
+    final richBlocks = _mapList(nestedMap?['rich_blocks']);
+
     return ArtifactPreview(
       contentType: contentType,
-      text: (text != null && text.trim().isEmpty) ? null : text,
+      text: text,
       imageB64: imageB64,
+      pages: pages,
+      sheets: sheets,
+      slides: slides,
+      richBlocks: richBlocks,
     );
   }
 
   final String contentType;
   final String? text;
   final String? imageB64;
+  final List<Map<String, dynamic>> pages;
+  final List<Map<String, dynamic>> sheets;
+  final List<Map<String, dynamic>> slides;
+  final List<Map<String, dynamic>> richBlocks;
 
   /// The image as a data URL, when the server sent a valid one.
   String? get imageDataUrl {
@@ -436,7 +500,13 @@ class ArtifactPreview {
     return 'data:$mime;base64,$b64';
   }
 
-  bool get hasContent => imageB64 != null || (text != null && text!.isNotEmpty);
+  bool get hasContent =>
+      imageB64 != null ||
+      (text != null && text!.isNotEmpty) ||
+      pages.isNotEmpty ||
+      sheets.isNotEmpty ||
+      slides.isNotEmpty ||
+      richBlocks.isNotEmpty;
 }
 
 /// `GET /v1/bots` row.
@@ -1348,3 +1418,246 @@ class ChatPlan {
     return ChatPlan(goal, items);
   }
 }
+
+/// Interactive chat card (`ask_user` / `request_secret`).
+class ChatCard {
+  const ChatCard({
+    required this.id,
+    required this.conversationId,
+    required this.bot,
+    required this.kind,
+    required this.payload,
+    required this.status,
+    this.response,
+    this.createdAt = '',
+    this.resolvedAt,
+  });
+
+  factory ChatCard.fromJson(Map<String, dynamic> json) {
+    final rawPayload = json['payload'];
+    final rawResp = json['response'];
+    return ChatCard(
+      id: _str(json['id']) ?? '',
+      conversationId: _str(json['conversation_id']) ?? '',
+      bot: _str(json['bot']) ?? '',
+      kind: _str(json['kind']) ?? '',
+      payload: rawPayload is Map<String, dynamic> ? rawPayload : const {},
+      status: _str(json['status']) ?? 'pending',
+      response: rawResp is Map<String, dynamic> ? rawResp : null,
+      createdAt: _str(json['created_at']) ?? '',
+      resolvedAt: _str(json['resolved_at']),
+    );
+  }
+
+  final String id;
+  final String conversationId;
+  final String bot;
+  final String kind;
+  final Map<String, dynamic> payload;
+  final String status;
+  final Map<String, dynamic>? response;
+  final String createdAt;
+  final String? resolvedAt;
+
+  bool get isPending => status == 'pending';
+  bool get isQuestion => kind == 'question';
+  bool get isSecretRequest => kind == 'secret_request';
+
+  String get question => _str(payload['question']) ?? '';
+  List<String> get options {
+    final raw = payload['options'];
+    return raw is List ? raw.whereType<String>().toList() : const [];
+  }
+
+  bool get allowFreeText => payload['allow_free_text'] as bool? ?? true;
+
+  String get secretName => _str(payload['name']) ?? '';
+  String get secretKind => _str(payload['kind']) ?? 'password';
+  String get secretPurpose => _str(payload['purpose']) ?? 'provide';
+  String? get secretUsername => _str(payload['username']);
+  String? get secretReason => _str(payload['reason']);
+  List<String> get secretDomains {
+    final raw = payload['domains'];
+    return raw is List ? raw.whereType<String>().toList() : const [];
+  }
+
+  String? get answerText => _str(response?['answer']);
+}
+
+/// Context window meter emitted by `turn.context` SSE events.
+class TurnContext {
+  const TurnContext({
+    required this.turnId,
+    required this.conversationId,
+    this.bot = '',
+    this.promptCharsEst = 0,
+    this.window,
+    this.percent,
+  });
+
+  static TurnContext? fromJson(Map<String, dynamic> json) {
+    final conv = _str(json['conversation_id']) ?? '';
+    if (conv.isEmpty) return null;
+    final win = json['window'];
+    final pct = json['percent'];
+    return TurnContext(
+      turnId: _str(json['turn_id']) ?? '',
+      conversationId: conv,
+      bot: _str(json['bot']) ?? '',
+      promptCharsEst: _int(json['prompt_chars_est']),
+      window: win is num ? win.toInt() : null,
+      percent: pct is num ? pct.toInt() : null,
+    );
+  }
+
+  final String turnId;
+  final String conversationId;
+  final String bot;
+  final int promptCharsEst;
+  final int? window;
+  final int? percent;
+}
+
+/// Subagent handoff row from `GET /v1/handoffs`.
+class HandoffEntry {
+  const HandoffEntry({
+    required this.id,
+    this.conversationId = '',
+    this.fromBot = '',
+    this.toBot = '',
+    this.status = '',
+    this.goal = '',
+    this.error,
+    this.createdAt = '',
+    this.updatedAt = '',
+  });
+
+  factory HandoffEntry.fromJson(Map<String, dynamic> json) {
+    return HandoffEntry(
+      id: _str(json['id']) ?? '',
+      conversationId: _str(json['conversation_id']) ?? '',
+      fromBot: _str(json['from_bot']) ?? _str(json['parent_bot']) ?? '',
+      toBot: _str(json['to_bot']) ?? _str(json['bot']) ?? '',
+      status: _str(json['status']) ?? '',
+      goal: _str(json['goal']) ?? '',
+      error: _str(json['error']),
+      createdAt: _str(json['created_at']) ?? '',
+      updatedAt: _str(json['updated_at']) ?? '',
+    );
+  }
+
+  final String id;
+  final String conversationId;
+  final String fromBot;
+  final String toBot;
+  final String status;
+  final String goal;
+  final String? error;
+  final String createdAt;
+  final String updatedAt;
+
+  bool get isActive => status == 'queued' || status == 'running';
+  bool get isFailed => status == 'failed';
+}
+
+/// One browser tab inside a live browser session.
+class BrowserTabInfo {
+  const BrowserTabInfo({
+    required this.id,
+    this.title = '',
+    this.url = '',
+    this.active = false,
+  });
+
+  factory BrowserTabInfo.fromJson(Map<String, dynamic> json) {
+    return BrowserTabInfo(
+      id: _str(json['id']) ?? _str(json['tab_id']) ?? '',
+      title: _str(json['title']) ?? '',
+      url: _str(json['url']) ?? '',
+      active: json['active'] as bool? ?? false,
+    );
+  }
+
+  final String id;
+  final String title;
+  final String url;
+  final bool active;
+}
+
+/// Live browser session metadata from `GET /v1/browser/sessions`.
+class BrowserSessionInfo {
+  const BrowserSessionInfo({
+    required this.id,
+    this.title = '',
+    this.url = '',
+    this.control = 'bot',
+    this.tabs = const [],
+    this.dialogMessage,
+    this.dialogKind,
+    this.viewportWidth = 1280,
+    this.viewportHeight = 800,
+  });
+
+  factory BrowserSessionInfo.fromJson(Map<String, dynamic> json) {
+    final rawTabs = json['tabs'];
+    final dialog = json['dialog'];
+    final dialogMap = dialog is Map<String, dynamic> ? dialog : null;
+    return BrowserSessionInfo(
+      id: _str(json['id']) ?? _str(json['session_id']) ?? '',
+      title: _str(json['title']) ?? '',
+      url: _str(json['url']) ?? '',
+      control: _str(json['control']) ??
+          (json['takeover'] == true ? 'user' : 'bot'),
+      tabs: rawTabs is List
+          ? rawTabs
+              .whereType<Map<String, dynamic>>()
+              .map(BrowserTabInfo.fromJson)
+              .toList()
+          : const [],
+      dialogMessage: _str(dialogMap?['message']) ?? _str(json['dialog_message']),
+      dialogKind: _str(dialogMap?['kind']) ?? _str(json['dialog_kind']),
+      viewportWidth: (json['viewport_width'] as num?)?.toInt() ?? 1280,
+      viewportHeight: (json['viewport_height'] as num?)?.toInt() ?? 800,
+    );
+  }
+
+  final String id;
+  final String title;
+  final String url;
+  final String control;
+  final List<BrowserTabInfo> tabs;
+  final String? dialogMessage;
+  final String? dialogKind;
+  final int viewportWidth;
+  final int viewportHeight;
+
+  bool get isUserControl => control == 'user' || control == 'owner';
+}
+
+/// Social sign-in status from `GET /v1/browser/social/status`.
+class BrowserSocialStatus {
+  const BrowserSocialStatus({
+    required this.platform,
+    this.label = '',
+    this.signedIn = false,
+    this.account,
+    this.url,
+  });
+
+  factory BrowserSocialStatus.fromJson(Map<String, dynamic> json) {
+    return BrowserSocialStatus(
+      platform: _str(json['platform']) ?? _str(json['id']) ?? '',
+      label: _str(json['label']) ?? _str(json['name']) ?? '',
+      signedIn: json['signed_in'] as bool? ?? json['connected'] as bool? ?? false,
+      account: _str(json['account']) ?? _str(json['handle']),
+      url: _str(json['url']),
+    );
+  }
+
+  final String platform;
+  final String label;
+  final bool signedIn;
+  final String? account;
+  final String? url;
+}
+

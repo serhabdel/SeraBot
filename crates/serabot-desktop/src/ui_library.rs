@@ -1868,6 +1868,73 @@ fn LibraryItemDialog(
                         "Go to chat"
                     }
                 }
+                button {
+                    class: "btn ghost sm",
+                    r#type: "button",
+                    onclick: {
+                        let hash = id.clone();
+                        move |_| {
+                            let conv = session.read().conversation.clone();
+                            let hash = hash.clone();
+                            spawn(async move {
+                                let res = run_library_job(session, move |c| c.attach_library_item(&hash, &conv)).await;
+                                if let Err(e) = res {
+                                    error.set(Some(e));
+                                } else {
+                                    selected.set(None);
+                                    session.write().open_section(serabot_desktop::session::Section::Chat);
+                                }
+                            });
+                        }
+                    },
+                    Icon { name: "paperclip", size: 14 }
+                    "Attach to chat"
+                }
+                button {
+                    class: "btn ghost sm",
+                    r#type: "button",
+                    onclick: {
+                        let hash = id.clone();
+                        move |_| {
+                            let hash = hash.clone();
+                            spawn(async move {
+                                match run_library_job(session, move |c| c.index_library_item(&hash)).await {
+                                    Ok(()) => session.write().push_toast(
+                                        serabot_desktop::session::ToastTone::Ok,
+                                        "Indexed for document search.",
+                                    ),
+                                    Err(e) => error.set(Some(e)),
+                                }
+                            });
+                        }
+                    },
+                    Icon { name: "search", size: 14 }
+                    "Index for RAG"
+                }
+                button {
+                    class: "btn ghost sm danger",
+                    r#type: "button",
+                    onclick: {
+                        let hash = id.clone();
+                        move |_| {
+                            let hash = hash.clone();
+                            spawn(async move {
+                                match run_library_job(session, move |c| c.delete_library_item(&hash)).await {
+                                    Ok(()) => {
+                                        selected.set(None);
+                                        session.write().push_toast(
+                                            serabot_desktop::session::ToastTone::Ok,
+                                            "Deleted from Library.",
+                                        );
+                                    }
+                                    Err(e) => error.set(Some(e)),
+                                }
+                            });
+                        }
+                    },
+                    Icon { name: "trash", size: 14 }
+                    "Delete"
+                }
             }
         }
     }

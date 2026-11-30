@@ -180,7 +180,7 @@
   border: 1px solid var(--hairline-strong);
   background: var(--surface);
   font-family: var(--font-mono);
-  font-size: 28px;
+  font-size: var(--fs-hero);
   letter-spacing: 0.12em;
   color: var(--label-1);
   user-select: all;

@@ -1786,6 +1786,8 @@ mod tests {
             accepts_turns: matches!(kind, "direct" | "room"),
             last_message: None,
             avatar_version: None,
+            branched_from: None,
+            branch_count: 0,
         }
     }
 
@@ -2445,6 +2447,8 @@ mod tests {
             accepts_turns: true,
             last_message: None,
             avatar_version: None,
+            branched_from: None,
+            branch_count: 0,
         };
         let mut other = open.clone();
         other.id = "room:review".into();

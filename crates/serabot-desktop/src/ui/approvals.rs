@@ -1,4 +1,5 @@
 use super::*;
+use serabot_desktop::Approval;
 use serabot_desktop::standing_grants::{
     StandingGrantRow, StandingGrantsSnapshot, active_grants, grant_destination_label,
     grant_matches, short_hash,

@@ -120,6 +120,7 @@ pub(super) fn Shell(session: Signal<Session>) -> Element {
                     {match section {
                         // Kept mounted across conversation switches so the DOM,
                         // observers, and WebView bridges stay warm and instant.
+                        Section::Home => rsx! { crate::ui_home::HomeView { session } },
                         Section::Chat => rsx! {
                             ChatView { session, overlay }
                         },
@@ -277,7 +278,8 @@ pub(super) fn IconRail(
     let section = session.read().section;
     let waiting = session.read().state.approvals.len();
     let mail_unread = *crate::ui_mail_actions::MAIL_UNREAD.read() as usize;
-    let work: [(Section, &str, &str); 3] = [
+    let work: [(Section, &str, &str); 4] = [
+        (Section::Home, "sparkles", "Today"),
         (Section::Chat, "chat", "Chats"),
         (Section::Mail, "send", "Mail"),
         (Section::Tasks, "list", "Tasks"),
@@ -2239,6 +2241,27 @@ pub(super) fn Topbar(
                         }
                     }
                 }
+                {
+                    let branched_from = session
+                        .read()
+                        .state
+                        .conversations
+                        .iter()
+                        .find(|c| c.id == header_ids.0)
+                        .and_then(|c| c.branched_from.clone());
+                    rsx! {
+                        if let Some(parent_id) = branched_from {
+                            button {
+                                class: "btn ghost sm branch-crumb",
+                                r#type: "button",
+                                title: "Open parent conversation",
+                                onclick: move |_| session.write().open_conversation(parent_id.clone()),
+                                Icon { name: "git-branch", size: 12 }
+                                span { "Branched" }
+                            }
+                        }
+                    }
+                }
                 if let Some(text) = header_label {
                     span { class: "topbar-sub topbar-status", role: "status",
                         span { class: "status-dot", "aria-hidden": "true" }
@@ -2253,7 +2276,16 @@ pub(super) fn Topbar(
             }
             div { class: "chat-header-actions",
                 // 0.63: the model picker lives here, out of the composer.
-                if active_bot.is_some() && session.read().conversation.starts_with("dir:") {
+                if active_bot.is_some()
+                    && (session.read().conversation.starts_with("dir:")
+                        || session
+                            .read()
+                            .state
+                            .conversations
+                            .iter()
+                            .find(|c| c.id == header_ids.0)
+                            .is_some_and(|c| c.branched_from.is_some()))
+                {
                     super::chat::HeaderModelChip { session }
                 }
                 // The member stack belongs to groups and rooms; in a one-to-one

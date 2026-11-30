@@ -43,6 +43,17 @@ uvicorn server:app --host 127.0.0.1 --port 8791
 
 ## Endpoints
 
+All `/v1/*` routes require `Authorization: Bearer <SERABOT_CLAUDE_GATEWAY_TOKEN>`.
+
 - `GET /health` — `{"status": "ok", "sdk": "claude-agent-sdk", "auth_configured": <bool>}`
-- `GET /v1/models` — Lists supported Claude model IDs (Bearer token required).
-- `POST /v1/turn` — Runs a single model turn with `{model, system, messages, tools, max_tokens}` and returns `{content, tool_calls, usage, finish_reason}` (Bearer token required). A failed turn returns `{error, code}`: 401 `auth_failed`, 402 `billing_failed`, 404 `model_not_found`, 429 `rate_limited`, 502 `turn_failed`, or 503 `sdk_missing` / `cli_missing`.
+- `GET /v1/models` — Lists supported Claude model IDs (`{"models": [...]}`).
+- `POST /v1/turn` — Runs a single model turn with `{model, system, messages, tools, max_tokens}` (optional `profile` / `X-Claude-Profile` and `effort` / `reasoning_effort`) and returns `{content, tool_calls, usage, finish_reason}`. A failed turn returns `{error, code}`: `401` `auth_failed`, `402` `billing_failed`, `404` `model_not_found`, `429` `rate_limited`, `502` `turn_failed`, `503` `sdk_missing` / `cli_missing`, or `529` `overloaded`.
+- `GET /v1/auth/status` — Returns `{signed_in, account, cli_installed, cli_version, sdk_installed, default_cli_login, profiles}` for the default and named gateway profiles.
+- `POST /v1/auth/start` — Starts an interactive `claude auth login` sign-in flow for an optional `{profile}` (or generates `acct_<hex>`), returning `{flow_id, url, manual_url, profile, expires_in, mode}` (and `callback` / `state` when callback mode is available).
+- `GET /v1/auth/flow/{flow_id}` — Polls a pending sign-in flow; returns `{"status": "pending", "profile"}`, `{"status": "expired"}`, or the completed flow result (`404` `flow_not_found` if unknown).
+- `POST /v1/auth/complete` — Finishes a pending sign-in flow with `{flow_id, code}` (and optional `state` or pasted localhost callback URL), returning `{ok: true, profile, account}` or `{error, code}`.
+- `POST /v1/auth/import-cli` — Checks for an existing `default` `claude` CLI login and returns `{ok: true, profile: "default", account}` (`404` `not_signed_in` if none).
+- `POST /v1/auth/token` — Stores a pasted `claude setup-token` (`sk-ant-oat01-…`, plan-billed) or Console API key (`sk-ant-api…`, pay-as-you-go) for a named `{profile}` (optional `verify: true`), returning `{ok: true, profile, account, billing}` (and `quota` when verified).
+- `POST /v1/auth/verify` — Probes a stored profile's credential or CLI login (via `X-Claude-Profile` header or `{profile}` body) against Anthropic, returning `{ok: true, profile, mode, billing, quota, model_count}` (`401` if rejected or not signed in).
+- `POST /v1/auth/cancel` — Cancels and cleans up a pending sign-in flow with `{flow_id}`, returning `{ok: true}`.
+- `GET /v1/auth/usage` — Returns subscription quota windows (`{available, quota}`) for optional `?profile=`, using the Anthropic OAuth usage endpoint or cached rate-limit info from recent turns.
