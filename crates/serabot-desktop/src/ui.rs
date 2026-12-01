@@ -1612,4 +1612,35 @@ break
         assert!(COMPOSER_CARET_SETUP_JS.contains("focusin"));
         assert!(COMPOSER_CARET_SETUP_JS.contains("selectionStart"));
     }
+
+    #[test]
+    fn chatview_cards_stay_compact_and_do_not_collide() {
+        let app = include_str!("../assets/app.css");
+        let system = include_str!("../assets/system.css");
+        let jobs = include_str!("../assets/jobs.css");
+
+        // Live browser dialog cards use .live-view-card, never .live-card.
+        assert!(!app.contains("\n.live-card {"));
+        assert!(app.contains("\n.live-view-card {"));
+        assert!(app.contains("\n.live-view-chip {"));
+
+        // Chat LiveCard stays a compact horizontal row without a shadow.
+        let lc_start = system
+            .find("\n.live-card {")
+            .expect(".live-card in system.css");
+        let lc_end = lc_start + system[lc_start..].find('}').expect("closing brace");
+        let lc_block = &system[lc_start..lc_end];
+        assert!(lc_block.contains("flex-direction: row;"));
+        assert!(lc_block.contains("box-shadow: none;"));
+        assert!(system.contains(".activity > .live-card {"));
+
+        // PlanPanel & JobsPanel are height-capped and scrollable.
+        assert!(app.contains(".plan-items {"));
+        assert!(app.contains("max-height: min(180px, 24vh);"));
+        assert!(jobs.contains("max-height: min(160px, 22vh);"));
+
+        // Pinned strip & context meter have dedicated rules.
+        assert!(app.contains(".pinned-chip-jump {"));
+        assert!(system.contains(".chat-ctx-meter {"));
+    }
 }

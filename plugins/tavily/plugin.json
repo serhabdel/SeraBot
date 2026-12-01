@@ -1,13 +1,13 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "slug": "tavily",
-  "name": "Research Search",
-  "tagline": "Search and answer questions with cited sources.",
-  "description": "Run research searches that return sources and a short answer. Queries go to the research API under the owner's own key.",
+  "name": "Tavily Search",
+  "tagline": "Search and extract web content with cited sources.",
+  "description": "Run research searches and extract web pages with cited sources. Sign in with your own Tavily account in the browser; the tokens are sealed for you alone.",
   "category": "research",
-  "iconUrl": "https://tavily.example.invalid/icon.png",
-  "version": "1.0.0",
-  "minServerVersion": "0.36.0",
+  "iconUrl": "https://tavily.com/favicon.ico",
+  "version": "1.1.0",
+  "minServerVersion": "0.51.0",
   "prompts": [
     {
       "id": "tavily-0",
@@ -20,31 +20,38 @@
       "name": "Research",
       "server": {
         "transport": "http",
-        "url": "https://mcp.tavily.example.invalid/mcp"
+        "url": "https://mcp.tavily.com/mcp"
       },
       "auth": [
         {
-          "id": "key",
-          "kind": "api-key",
-          "fields": [
-            {
-              "id": "api_key",
-              "label": "API key",
-              "secretKey": "tavily.api_key",
-              "hint": "Paste the Research Search API key. It is stored only for your account.",
-              "docsUrl": "https://tavily.example.invalid/docs/keys"
-            }
-          ]
+          "id": "signin",
+          "kind": "oauth",
+          "fields": [],
+          "oauth": {
+            "scopes": [],
+            "usesCimd": false
+          }
         }
-      ]
+      ],
+      "tools": {
+        "readOnly": [
+          "tavily-search",
+          "tavily-extract",
+          "tavily-crawl",
+          "tavily-map"
+        ]
+      },
+      "accounts": {
+        "multiple": false
+      }
     }
   ],
   "permissions": {
     "egress": [
-      "mcp.tavily.example.invalid"
+      "mcp.tavily.com"
     ]
   },
-  "websiteUrl": "https://tavily.example.invalid",
-  "privacyPolicyUrl": "https://tavily.example.invalid/privacy",
-  "termsUrl": "https://tavily.example.invalid/terms"
+  "websiteUrl": "https://tavily.com",
+  "privacyPolicyUrl": "https://tavily.com/privacy",
+  "termsUrl": "https://tavily.com/terms"
 }

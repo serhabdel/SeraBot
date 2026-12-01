@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 2,
+  "slug": "agentmail",
+  "name": "AgentMail",
+  "tagline": "Give your agents dedicated email inboxes and threads.",
+  "description": "List, read, search and manage AgentMail inboxes, threads, messages and drafts. Sign in with your own AgentMail account in the browser; the tokens are sealed for you alone. Sending and changes ask for approval.",
+  "category": "communication",
+  "iconUrl": "https://www.agentmail.to/favicon.ico",
+  "version": "1.0.0",
+  "minServerVersion": "0.51.0",
+  "prompts": [
+    {
+      "id": "agentmail-0",
+      "text": "Check my AgentMail inboxes for unread messages."
+    }
+  ],
+  "apps": [
+    {
+      "id": "mail",
+      "name": "AgentMail",
+      "server": {
+        "transport": "http",
+        "url": "https://mcp.agentmail.to/mcp"
+      },
+      "auth": [
+        {
+          "id": "signin",
+          "kind": "oauth",
+          "fields": [],
+          "oauth": {
+            "scopes": [],
+            "usesCimd": false
+          }
+        }
+      ],
+      "tools": {
+        "readOnly": [
+          "list_inboxes",
+          "get_inbox",
+          "list_threads",
+          "get_thread",
+          "list_messages",
+          "get_message",
+          "list_drafts",
+          "get_draft"
+        ]
+      },
+      "accounts": {
+        "multiple": false
+      }
+    }
+  ],
+  "permissions": {
+    "egress": [
+      "mcp.agentmail.to"
+    ]
+  },
+  "websiteUrl": "https://www.agentmail.to",
+  "privacyPolicyUrl": "https://www.agentmail.to/privacy",
+  "termsUrl": "https://www.agentmail.to/terms"
+}

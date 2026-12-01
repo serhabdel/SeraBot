@@ -439,6 +439,10 @@ fn check_app_v2(app: &App, v2: bool, egress: &[String]) -> Result<()> {
 
 const BUILTIN_MANIFESTS: &[(&str, &str)] = &[
     (
+        "agentmail",
+        include_str!("../../../plugins/agentmail/plugin.json"),
+    ),
+    (
         "atlassian",
         include_str!("../../../plugins/atlassian/plugin.json"),
     ),
@@ -494,6 +498,10 @@ const BUILTIN_MANIFESTS: &[(&str, &str)] = &[
     (
         "tavily",
         include_str!("../../../plugins/tavily/plugin.json"),
+    ),
+    (
+        "todoist",
+        include_str!("../../../plugins/todoist/plugin.json"),
     ),
     (
         "workspace-files",
@@ -782,13 +790,13 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_catalog_loads_with_sixteen_valid_plugins() {
+    fn the_repository_catalog_loads_with_eighteen_valid_plugins() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let (plugins, problems) = load_catalog(&root);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(
             plugins.len(),
-            16,
+            18,
             "{:?}",
             plugins.iter().map(|p| &p.slug).collect::<Vec<_>>()
         );
@@ -814,11 +822,12 @@ mod tests {
     }
 
     #[test]
-    fn builtin_catalog_parses_all_sixteen_shipped_manifests() {
+    fn builtin_catalog_parses_all_eighteen_shipped_manifests() {
         let builtin = builtin_catalog();
-        assert_eq!(builtin.len(), 16);
+        assert_eq!(builtin.len(), 18);
         let slugs: Vec<&str> = builtin.iter().map(|p| p.slug.as_str()).collect();
         for expected in [
+            "agentmail",
             "atlassian",
             "brave-search",
             "context7",
@@ -833,6 +842,7 @@ mod tests {
             "sentry",
             "stripe",
             "tavily",
+            "todoist",
             "vercel",
             "workspace-files",
         ] {
@@ -844,15 +854,21 @@ mod tests {
         assert_eq!(builtin, sorted);
     }
 
-    /// Real remote MCP hosts shipped from v0.51: slug, MCP URL host.
+    /// Real remote MCP hosts shipped from v0.51 (and expanded in v0.74.44): slug, MCP URL host.
     const REAL_HOSTS: &[(&str, &str)] = &[
+        ("agentmail", "mcp.agentmail.to"),
         ("atlassian", "mcp.atlassian.com"),
         ("context7", "mcp.context7.com"),
+        ("exa", "mcp.exa.ai"),
+        ("firecrawl", "mcp.firecrawl.dev"),
         ("linear", "mcp.linear.app"),
         ("notion", "mcp.notion.com"),
         ("posthog", "mcp.posthog.com"),
+        ("resend", "mcp.resend.com"),
         ("sentry", "mcp.sentry.dev"),
         ("stripe", "mcp.stripe.com"),
+        ("tavily", "mcp.tavily.com"),
+        ("todoist", "ai.todoist.net"),
         ("vercel", "mcp.vercel.com"),
     ];
 
@@ -910,16 +926,16 @@ mod tests {
     }
 
     #[test]
-    fn load_catalog_with_builtin_returns_all_sixteen_when_dir_is_missing_or_empty() {
+    fn load_catalog_with_builtin_returns_all_eighteen_when_dir_is_missing_or_empty() {
         let missing = std::path::Path::new("/nonexistent/serabot-plugins-dir-xyz");
         let (plugins, problems) = load_catalog_with_builtin(missing);
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(plugins.len(), 16);
+        assert_eq!(plugins.len(), 18);
 
         let empty = tempfile::tempdir().unwrap();
         let (plugins, problems) = load_catalog_with_builtin(empty.path());
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(plugins.len(), 16);
+        assert_eq!(plugins.len(), 18);
     }
 
     #[test]
@@ -938,7 +954,7 @@ mod tests {
 
         let (plugins, problems) = load_catalog_with_builtin(dir.path());
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(plugins.len(), 16);
+        assert_eq!(plugins.len(), 18);
         let tavily = plugins.iter().find(|p| p.slug == "tavily").unwrap();
         assert_eq!(tavily.name, "Custom Tavily Override");
     }

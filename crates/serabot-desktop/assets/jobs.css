@@ -8,7 +8,7 @@
   max-width: min(var(--chat-w), 100%);
   background: var(--surface-2);
   border-radius: var(--r-md);
-  font-size: var(--fs-body-2);
+  font-size: var(--fs-caption);
   color: var(--label-2);
 }
 
@@ -16,7 +16,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 5px 10px;
   cursor: pointer;
   list-style: none;
   color: var(--label-2);
@@ -45,6 +45,9 @@
   gap: 2px;
   padding: 2px 8px 8px;
   border-top: 1px solid var(--hairline);
+  max-height: min(160px, 22vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .job {

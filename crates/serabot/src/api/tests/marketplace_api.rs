@@ -25,7 +25,7 @@ async fn the_catalog_lists_the_repository_plugins_without_secrets() {
     let (_, token) = member(&store, "v036-catalog").await;
     let listed = read_json(call(&app, &token, "GET", "/v1/marketplace/plugins", None).await).await;
     let plugins = listed["plugins"].as_array().unwrap();
-    assert_eq!(plugins.len(), 16, "{listed}");
+    assert_eq!(plugins.len(), 18, "{listed}");
     assert!(
         plugins.iter().all(|plugin| plugin["status"] == "available"),
         "{listed}"
@@ -37,13 +37,13 @@ async fn the_catalog_lists_the_repository_plugins_without_secrets() {
             &app,
             &token,
             "GET",
-            "/v1/marketplace/plugins/firecrawl",
+            "/v1/marketplace/plugins/brave-search",
             None,
         )
         .await,
     )
     .await;
-    assert_eq!(detail["plugin"]["slug"], "firecrawl", "{detail}");
+    assert_eq!(detail["plugin"]["slug"], "brave-search", "{detail}");
     assert_eq!(detail["plugin"]["apps"][0]["transport"], "http", "{detail}");
     assert_eq!(
         detail["plugin"]["apps"][0]["auth"][0]["fields"][0]["configured"], false,
@@ -64,7 +64,7 @@ async fn install_enable_disable_and_uninstall_are_per_user() {
         &app,
         &first,
         "POST",
-        "/v1/marketplace/plugins/tavily/install",
+        "/v1/marketplace/plugins/brave-search/install",
         None,
     )
     .await;
@@ -78,7 +78,7 @@ async fn install_enable_disable_and_uninstall_are_per_user() {
         &app,
         &first,
         "POST",
-        "/v1/marketplace/plugins/tavily/install",
+        "/v1/marketplace/plugins/brave-search/install",
         None,
     )
     .await;
@@ -89,7 +89,7 @@ async fn install_enable_disable_and_uninstall_are_per_user() {
             &app,
             &first,
             "POST",
-            "/v1/marketplace/plugins/tavily/enable",
+            "/v1/marketplace/plugins/brave-search/enable",
             None,
         )
         .await,
@@ -98,14 +98,23 @@ async fn install_enable_disable_and_uninstall_are_per_user() {
     assert_eq!(enabled["enabled"], true, "{enabled}");
 
     // The other user has not installed it and cannot change it.
-    let other =
-        read_json(call(&app, &second, "GET", "/v1/marketplace/plugins/tavily", None).await).await;
+    let other = read_json(
+        call(
+            &app,
+            &second,
+            "GET",
+            "/v1/marketplace/plugins/brave-search",
+            None,
+        )
+        .await,
+    )
+    .await;
     assert_eq!(other["plugin"]["installed"], false, "{other}");
     let stolen = call(
         &app,
         &second,
         "POST",
-        "/v1/marketplace/plugins/tavily/disable",
+        "/v1/marketplace/plugins/brave-search/disable",
         None,
     )
     .await;
@@ -116,7 +125,7 @@ async fn install_enable_disable_and_uninstall_are_per_user() {
             &app,
             &first,
             "POST",
-            "/v1/marketplace/plugins/tavily/disable",
+            "/v1/marketplace/plugins/brave-search/disable",
             None,
         )
         .await,
@@ -128,7 +137,7 @@ async fn install_enable_disable_and_uninstall_are_per_user() {
         &app,
         &first,
         "DELETE",
-        "/v1/marketplace/plugins/tavily",
+        "/v1/marketplace/plugins/brave-search",
         None,
     )
     .await;
@@ -137,7 +146,7 @@ async fn install_enable_disable_and_uninstall_are_per_user() {
         &app,
         &first,
         "DELETE",
-        "/v1/marketplace/plugins/tavily",
+        "/v1/marketplace/plugins/brave-search",
         None,
     )
     .await;
@@ -165,7 +174,7 @@ async fn secrets_are_written_once_and_never_read_back() {
         &app,
         &token,
         "POST",
-        "/v1/marketplace/plugins/tavily/install",
+        "/v1/marketplace/plugins/brave-search/install",
         None,
     )
     .await;
@@ -175,7 +184,7 @@ async fn secrets_are_written_once_and_never_read_back() {
         &app,
         &token,
         "PUT",
-        "/v1/marketplace/plugins/tavily/config",
+        "/v1/marketplace/plugins/brave-search/config",
         Some(json!({"values": {"api_key": synthetic}})),
     )
     .await;
@@ -189,12 +198,21 @@ async fn secrets_are_written_once_and_never_read_back() {
     assert!(
         stored
             .iter()
-            .any(|name| name == "marketplace.tavily.tavily.api_key"),
+            .any(|name| name == "marketplace.brave-search.brave-search.api_key"),
         "{stored:?}"
     );
 
-    let detail =
-        read_json(call(&app, &token, "GET", "/v1/marketplace/plugins/tavily", None).await).await;
+    let detail = read_json(
+        call(
+            &app,
+            &token,
+            "GET",
+            "/v1/marketplace/plugins/brave-search",
+            None,
+        )
+        .await,
+    )
+    .await;
     assert_eq!(
         detail["plugin"]["apps"][0]["auth"][0]["fields"][0]["configured"], true,
         "{detail}"
@@ -206,7 +224,7 @@ async fn secrets_are_written_once_and_never_read_back() {
         &app,
         &token,
         "PUT",
-        "/v1/marketplace/plugins/tavily/config",
+        "/v1/marketplace/plugins/brave-search/config",
         Some(json!({"values": {"not_a_field": "x"}})),
     )
     .await;
@@ -221,7 +239,7 @@ async fn enable_and_configure_need_an_install_first() {
         &app,
         &token,
         "POST",
-        "/v1/marketplace/plugins/tavily/enable",
+        "/v1/marketplace/plugins/brave-search/enable",
         None,
     )
     .await;
@@ -230,7 +248,7 @@ async fn enable_and_configure_need_an_install_first() {
         &app,
         &token,
         "PUT",
-        "/v1/marketplace/plugins/tavily/config",
+        "/v1/marketplace/plugins/brave-search/config",
         Some(json!({"values": {"api_key": "synthetic-key-0123456789abcdef"}})),
     )
     .await;

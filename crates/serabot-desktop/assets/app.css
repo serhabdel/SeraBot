@@ -5784,21 +5784,22 @@ html[data-reduce-transparency="true"] .chat-header {
 /* Compact plan panel at the top of the chat; collapsed until clicked. */
 
 .plan-panel {
-  margin: 8px auto 0;
+  flex: 0 0 auto;
+  margin: 6px auto 0;
   width: min(var(--chat-w), calc(100% - 24px));
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--r-md);
-  box-shadow: var(--shadow-1);
-  font-size: var(--fs-body-2);
+  box-shadow: none;
+  font-size: var(--fs-caption);
   color: var(--label-2);
 }
 
 .plan-summary {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 12px;
+  gap: 8px;
+  padding: 5px 10px;
   cursor: pointer;
   list-style: none;
   border-radius: var(--r-md);
@@ -5871,10 +5872,13 @@ html[data-reduce-transparency="true"] .chat-header {
 .plan-items {
   list-style: none;
   margin: 0;
-  padding: 2px 12px 10px 34px;
+  padding: 2px 10px 8px 30px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+  max-height: min(180px, 24vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .plan-item {
@@ -7118,9 +7122,11 @@ html[data-reduce-transparency="true"] .chat-header {
 /* 0.74.39: the pinned strip above the transcript. */
 .pinned-strip {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 4px 12px;
+  overflow-x: auto;
   border-bottom: 1px solid var(--hairline);
   position: sticky;
   top: 0;
@@ -7129,16 +7135,34 @@ html[data-reduce-transparency="true"] .chat-header {
 }
 
 .pinned-chip {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 320px;
-  padding: 3px 6px 3px 8px;
+  max-width: 280px;
+  padding: 2px 6px 2px 8px;
   border-radius: var(--r-sm);
   border: 1px solid var(--hairline-strong);
   background: var(--surface);
   font-size: var(--fs-micro);
   color: var(--label-2);
+}
+
+.pinned-chip-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pinned-chip-jump:hover {
+  color: var(--label-1);
 }
 
 .pinned-chip-text {
@@ -7221,7 +7245,7 @@ html[data-reduce-transparency="true"] .chat-header {
   pointer-events: auto;
 }
 
-.live-card {
+.live-view-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -7241,18 +7265,18 @@ html[data-reduce-transparency="true"] .chat-header {
   overflow-wrap: anywhere;
 }
 
-.live-card-actions {
+.live-view-card-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.live-chip {
+.live-view-chip {
   max-width: 100%;
   background: var(--surface);
 }
 
-.live-chip-text {
+.live-view-chip-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

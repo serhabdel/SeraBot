@@ -176,7 +176,7 @@ fn DialogSheet(session: Signal<Session>, dialog: BrowserDialog, in_control: bool
     };
     let message: String = dialog.message.chars().take(2000).collect();
     rsx! {
-        div { class: "live-card live-dialog", role: "alertdialog", "aria-label": "{title}",
+        div { class: "live-view-card live-dialog", role: "alertdialog", "aria-label": "{title}",
             strong { "{title}" }
             p { class: "live-dialog-text", "{message}" }
             if prompt {
@@ -189,7 +189,7 @@ fn DialogSheet(session: Signal<Session>, dialog: BrowserDialog, in_control: bool
                     oninput: move |event| answer.set(event.value()),
                 }
             }
-            div { class: "live-card-actions",
+            div { class: "live-view-card-actions",
                 if in_control {
                     button {
                         class: "btn primary sm",
@@ -343,9 +343,9 @@ pub fn LiveView(
                     DialogSheet { key: "{dialog.id}", session, dialog, in_control }
                 }
                 if chooser {
-                    div { class: "live-card", role: "group", "aria-label": "File request",
+                    div { class: "live-view-card", role: "group", "aria-label": "File request",
                         span { "This page asks for a file." }
-                        div { class: "live-card-actions",
+                        div { class: "live-view-card-actions",
                             if in_control {
                                 button {
                                     class: "btn primary sm",
@@ -368,9 +368,9 @@ pub fn LiveView(
                     }
                 }
                 if let Some(offer) = download.as_ref().filter(|_| !in_control) {
-                    div { class: "live-card", role: "group", "aria-label": "File download",
+                    div { class: "live-view-card", role: "group", "aria-label": "File download",
                         span { "This page offers {offer.filename}." }
-                        div { class: "live-card-actions",
+                        div { class: "live-view-card-actions",
                             button {
                                 class: "btn primary sm",
                                 r#type: "button",
@@ -382,18 +382,18 @@ pub fn LiveView(
                 }
                 if let Some(offer) = download.filter(|_| in_control) {
                     button {
-                        class: "btn sm live-chip",
+                        class: "btn sm live-view-chip",
                         r#type: "button",
                         disabled: busy,
                         title: "{offer.filename} from {offer.host}",
                         onclick: move |_| session.write().panel.save_page_download(),
                         Icon { name: "download", size: 14 }
-                        span { class: "live-chip-text", "Save {offer.filename} to this PC" }
+                        span { class: "live-view-chip-text", "Save {offer.filename} to this PC" }
                     }
                 }
                 if let Some(tab) = popup {
                     button {
-                        class: "btn sm live-chip",
+                        class: "btn sm live-view-chip",
                         r#type: "button",
                         onclick: move |_| session.write().panel.switch_tab_or_takeover(&tab),
                         "The page opened a new tab. Switch to it"
@@ -401,11 +401,11 @@ pub fn LiveView(
                 }
                 if let Some(text) = notice {
                     button {
-                        class: "btn ghost sm live-chip",
+                        class: "btn ghost sm live-view-chip",
                         r#type: "button",
                         title: "Dismiss",
                         onclick: move |_| session.write().panel.live_notice = None,
-                        span { class: "live-chip-text", "{text}" }
+                        span { class: "live-view-chip-text", "{text}" }
                     }
                 }
             }

@@ -690,8 +690,8 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
 }
 
 .jobs-panel {
-  width: min(var(--chat-w), calc(100% - 36px));
-  margin: 8px auto 4px;
+  width: min(var(--chat-w), calc(100% - 24px));
+  margin: 6px auto 2px;
   flex: 0 0 auto;
 }
 
@@ -1819,6 +1819,24 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   transition: width var(--dur-1) var(--ease);
 }
 
+.chat-ctx-meter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: min(var(--chat-w), calc(100% - 24px));
+  height: auto;
+  margin: 2px auto 4px;
+  padding: 2px 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.chat-ctx-meter .ctx-fill {
+  height: 3px;
+  max-width: calc(100% - 88px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ctx-fill {
     transition: none;
@@ -2483,15 +2501,24 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
    `.btn` (actions); the dot reuses the `pulse` keyframes of `.pill-dot`. */
 .live-card {
   display: flex;
+  flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  padding: 8px 12px;
+  width: auto;
+  padding: 6px 10px;
   border-radius: var(--r-md);
   background: var(--surface-2);
   border: 1px solid var(--hairline);
-  font-size: var(--fs-body-2);
+  box-shadow: none;
+  font-size: var(--fs-caption);
   color: var(--label-1);
+}
+
+.activity > .live-card {
+  background: transparent;
+  border: 0;
+  padding: 0;
 }
 
 .live-card .live-dot {
