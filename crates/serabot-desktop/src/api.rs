@@ -1335,6 +1335,10 @@ pub struct MemoryEntry {
     pub last_recalled_at: Option<String>,
     #[serde(default)]
     pub recall_count: i64,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
 }
 
 /// One personal task of the Tasks tab (0.25.0). `status` is the Kanban

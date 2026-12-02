@@ -4950,6 +4950,7 @@ async fn handoff_turns_inherit_the_owner_turns_attachments() {
         mime: "application/pdf".into(),
         size_bytes: 10,
         sha256: "00".into(),
+        artifact_hash: None,
         turn_id: None,
         created_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -5063,6 +5064,8 @@ fn conversation_fact(origin: &str, content: &str) -> crate::memory::Candidate {
         conversation_id: Some("dir:owner".into()),
         importance: 0.6,
         status: crate::memory::STATUS_ACTIVE.into(),
+        scope: crate::memory::SCOPE_GENERAL.into(),
+        expires_at: None,
     }
 }
 
@@ -5210,6 +5213,7 @@ async fn attached_turn_links_attachments_before_reply_finishes() {
         mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation".into(),
         size_bytes: 128,
         sha256: "00".into(),
+        artifact_hash: None,
         turn_id: None,
         created_at: chrono::Utc::now().to_rfc3339(),
     };

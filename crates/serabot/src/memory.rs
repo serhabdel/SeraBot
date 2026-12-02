@@ -57,6 +57,9 @@ pub const STATUS_ACTIVE: &str = "active";
 pub const STATUS_SUPERSEDED: &str = "superseded";
 /// Reserved for a review queue; nothing writes it yet.
 pub const STATUS_PENDING: &str = "pending";
+pub const STATUS_EXPIRED: &str = "expired";
+pub const SCOPE_GENERAL: &str = "general";
+pub const SCOPE_BOT: &str = "bot";
 pub const DEFAULT_IMPORTANCE: f64 = 0.5;
 
 /// Recency multiplies a score by between `RECENCY_FLOOR` and 1.0, halving the
@@ -78,7 +81,8 @@ const SUPERSEDE_SCAN: usize = 500;
 pub const SUMMARY_MAX_CHARS: usize = 2_000;
 
 const COLUMNS: &str = "id, kind, content, source, created_at, updated_at, origin, status, \
-    bot, conversation_id, importance, last_recalled_at, recall_count, superseded_by, pinned";
+    bot, conversation_id, importance, last_recalled_at, recall_count, superseded_by, pinned, \
+    scope, expires_at";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Memory {
@@ -111,6 +115,10 @@ pub struct Memory {
     /// (see [`recall_hybrid`]).
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default = "default_scope")]
+    pub scope: String,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 fn default_origin() -> String {
@@ -123,6 +131,10 @@ fn default_status() -> String {
 
 fn default_importance() -> f64 {
     DEFAULT_IMPORTANCE
+}
+
+fn default_scope() -> String {
+    SCOPE_GENERAL.into()
 }
 
 /// A new fact before it is stored.
@@ -138,6 +150,10 @@ pub struct Candidate {
     /// `active` (recalled) or `pending` (held for the owner to approve; never
     /// recalled until approved).
     pub status: String,
+    /// `general` (shared across bots) or `bot` (private to `bot`).
+    pub scope: String,
+    /// Optional expiry timestamp; due rows are marked `expired` before recall.
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 impl Candidate {
@@ -152,6 +168,8 @@ impl Candidate {
             conversation_id: None,
             importance: DEFAULT_IMPORTANCE,
             status: STATUS_ACTIVE.into(),
+            scope: SCOPE_GENERAL.into(),
+            expires_at: None,
         }
     }
 }
@@ -194,6 +212,10 @@ pub struct MemoryFilter {
     pub category: Option<String>,
     /// `Some(true)` is pinned only, `Some(false)` is unpinned only.
     pub pinned: Option<bool>,
+    /// `None` or `"all"` = no constraint, `"general"`, `"bot"`, or `"visible"`.
+    pub scope: Option<String>,
+    /// Active bot when `scope == Some("visible")`.
+    pub visible_bot: Option<String>,
 }
 
 struct MemoryQuery {
@@ -202,6 +224,8 @@ struct MemoryQuery {
     bot: String,
     category: String,
     pinned: i64,
+    scope: String,
+    visible_bot: String,
 }
 
 impl MemoryQuery {
@@ -213,6 +237,13 @@ impl MemoryQuery {
             && (self.bot.is_empty() || memory.bot.as_deref() == Some(self.bot.as_str()))
             && (self.category.is_empty() || memory.kind == self.category)
             && (self.pinned < 0 || i64::from(memory.pinned) == self.pinned)
+            && (self.scope == "all"
+                || (self.scope == "visible"
+                    && (memory.scope == SCOPE_GENERAL
+                        || (memory.scope == SCOPE_BOT
+                            && !self.visible_bot.is_empty()
+                            && memory.bot.as_deref() == Some(self.visible_bot.as_str()))))
+                || memory.scope == self.scope)
     }
 }
 
@@ -227,10 +258,12 @@ impl MemoryFilter {
         let status = match self.status.as_deref().map(str::trim) {
             None | Some("") => STATUS_ACTIVE.to_owned(),
             Some("all") => "all".to_owned(),
-            Some(value @ (STATUS_ACTIVE | STATUS_SUPERSEDED | STATUS_PENDING)) => value.to_owned(),
+            Some(value @ (STATUS_ACTIVE | STATUS_SUPERSEDED | STATUS_PENDING | STATUS_EXPIRED)) => {
+                value.to_owned()
+            }
             Some(_) => {
                 return Err(SeraError::Validation(
-                    "status must be one of: active, superseded, pending, all".into(),
+                    "status must be one of: active, superseded, pending, expired, all".into(),
                 ));
             }
         };
@@ -248,12 +281,28 @@ impl MemoryFilter {
             Some(true) => 1,
             Some(false) => 0,
         };
+        let scope = match self.scope.as_deref().map(str::trim) {
+            None | Some("") | Some("all") => "all".to_owned(),
+            Some("visible") => "visible".to_owned(),
+            Some(value) => normalize_scope(value)?.to_owned(),
+        };
+        let visible_bot = match self.visible_bot.as_deref().map(str::trim) {
+            None | Some("") => String::new(),
+            Some(value) if value.len() <= 64 => value.to_owned(),
+            Some(_) => {
+                return Err(SeraError::Validation(
+                    "visible_bot filter is too long".into(),
+                ));
+            }
+        };
         Ok(MemoryQuery {
             origin,
             status,
             bot,
             category,
             pinned,
+            scope,
+            visible_bot,
         })
     }
 }
@@ -271,6 +320,12 @@ pub struct MemoryPatch {
     /// Pin or unpin. Absent leaves the stored flag alone.
     #[serde(default)]
     pub pinned: Option<bool>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub clear_expires_at: bool,
 }
 
 /// One scored memory from recall or search. Higher is more relevant.
@@ -323,6 +378,7 @@ pub fn write(store: &Store, user_id: &str, candidate: &Candidate) -> Result<Writ
     let source = normalized_source(&candidate.source)?;
     let origin = normalize_origin(&candidate.origin)?;
     let importance = checked_importance(candidate.importance)?;
+    let scope = normalize_scope(&candidate.scope)?;
     let status = match candidate.status.as_str() {
         STATUS_ACTIVE => STATUS_ACTIVE,
         STATUS_PENDING => STATUS_PENDING,
@@ -338,10 +394,16 @@ pub fn write(store: &Store, user_id: &str, candidate: &Candidate) -> Result<Writ
         ));
     }
     let bot = candidate.bot.as_deref().filter(|value| !value.is_empty());
+    if scope == SCOPE_BOT && bot.is_none() {
+        return Err(SeraError::Validation(
+            "bot-scoped memory requires a bot id".into(),
+        ));
+    }
     let conversation = candidate
         .conversation_id
         .as_deref()
         .filter(|value| !value.is_empty());
+    let expires_at = candidate.expires_at.map(now_string);
     let hash = content_hash(content);
 
     let mut connection = store.connection()?;
@@ -356,7 +418,7 @@ pub fn write(store: &Store, user_id: &str, candidate: &Candidate) -> Result<Writ
     }
 
     let superseded = if status == STATUS_ACTIVE {
-        find_near_duplicate(&tx, user_id, content)?
+        find_near_duplicate(&tx, user_id, content, scope, bot)?
     } else {
         None
     };
@@ -365,8 +427,8 @@ pub fn write(store: &Store, user_id: &str, candidate: &Candidate) -> Result<Writ
     tx.execute(
         "INSERT INTO memories(id, kind, content, source, created_at, updated_at, user_id,
                               bot, conversation_id, origin, status, importance, recall_count,
-                              content_hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)",
+                              content_hash, scope, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13, ?14)",
         params![
             id,
             kind,
@@ -380,6 +442,8 @@ pub fn write(store: &Store, user_id: &str, candidate: &Candidate) -> Result<Writ
             status,
             importance,
             hash,
+            scope,
+            expires_at,
         ],
     )?;
     let replaced = match superseded {
@@ -436,8 +500,11 @@ pub fn list_page(
            AND (?4 = '' OR bot = ?4)
            AND (?5 = '' OR kind = ?5)
            AND (?6 < 0 OR pinned = ?6)
+           AND (?7 = 'all'
+                OR (?7 = 'visible' AND (scope = 'general' OR (scope = 'bot' AND ?8 != '' AND bot = ?8)))
+                OR scope = ?7)
          ORDER BY pinned DESC, updated_at DESC, id DESC
-         LIMIT ?7 OFFSET ?8"
+         LIMIT ?9 OFFSET ?10"
     ))?;
     let rows = statement.query_map(
         params![
@@ -447,6 +514,8 @@ pub fn list_page(
             query.bot,
             query.category,
             query.pinned,
+            query.scope,
+            query.visible_bot,
             limit as i64,
             offset as i64
         ],
@@ -515,7 +584,12 @@ pub fn recall_hybrid(
     bot: Option<&str>,
     semantic: &HashMap<String, f64>,
 ) -> Result<Vec<Recalled>> {
-    let filter = MemoryFilter::default();
+    let _ = expire_due(store, user_id)?;
+    let filter = MemoryFilter {
+        scope: Some("visible".into()),
+        visible_bot: bot.map(str::to_owned),
+        ..Default::default()
+    };
     let mut ranked = if query_tokens(query).is_empty() {
         list_page(store, user_id, &filter, 0, k)?
             .into_iter()
@@ -565,14 +639,113 @@ fn include_pinned(
     bot: Option<&str>,
 ) -> Result<()> {
     let now = Utc::now();
-    for memory in pinned_memories(store, user_id, PINNED_RECALL_MAX)? {
-        if recalled.iter().any(|item| item.memory.id == memory.id) {
+    let mut added = 0usize;
+    for memory in pinned_memories(store, user_id, PINNED_RECALL_MAX * 4)? {
+        if added >= PINNED_RECALL_MAX {
+            break;
+        }
+        let visible = memory.scope == SCOPE_GENERAL
+            || (memory.scope == SCOPE_BOT && bot.is_some() && memory.bot.as_deref() == bot);
+        if !visible || recalled.iter().any(|item| item.memory.id == memory.id) {
             continue;
         }
         let score = score_of(&memory, 0.0, bot, now);
         recalled.push(Recalled { memory, score });
+        added += 1;
     }
     Ok(())
+}
+
+/// Mark any active memories whose `expires_at` is due as `expired`.
+pub fn expire_due(store: &Store, user_id: &str) -> Result<usize> {
+    let connection = store.connection()?;
+    let now = now_string(Utc::now());
+    let changed = connection.execute(
+        "UPDATE memories
+         SET status = 'expired', updated_at = ?1
+         WHERE user_id = ?2 AND status = 'active'
+           AND expires_at IS NOT NULL AND expires_at <= ?1",
+        params![now, user_id],
+    )?;
+    Ok(changed)
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct ConsolidationReport {
+    pub expired: usize,
+    pub deduplicated: usize,
+    pub decayed: usize,
+}
+
+/// Self-manage the acting user's memories: expire due rows, deduplicate
+/// near-identical active rows within the same scope/bot, and decay stale
+/// low-importance extracted rows that were never recalled.
+pub fn consolidate(store: &Store, user_id: &str, bot: Option<&str>) -> Result<ConsolidationReport> {
+    let expired = expire_due(store, user_id)?;
+    let mut connection = store.connection()?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let now = Utc::now();
+    let now_str = now_string(now);
+
+    let mut stmt = tx.prepare(&format!(
+        "SELECT {COLUMNS} FROM memories
+         WHERE user_id = ?1 AND status = 'active'
+           AND (?2 = '' OR scope = 'general' OR (scope = 'bot' AND bot = ?2))
+         ORDER BY pinned DESC, importance DESC, updated_at DESC, id DESC
+         LIMIT 500"
+    ))?;
+    let active: Vec<Memory> = stmt
+        .query_map(params![user_id, bot.unwrap_or("")], row_to_memory)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+
+    let mut deduplicated = 0usize;
+    let mut retired: HashSet<String> = HashSet::new();
+    let token_sets: Vec<HashSet<String>> = active.iter().map(|m| token_set(&m.content)).collect();
+    for i in 0..active.len() {
+        if retired.contains(&active[i].id) || token_sets[i].len() < MIN_SUPERSEDE_TOKENS {
+            continue;
+        }
+        for j in (i + 1)..active.len() {
+            if retired.contains(&active[j].id) || token_sets[j].len() < MIN_SUPERSEDE_TOKENS {
+                continue;
+            }
+            if active[i].scope != active[j].scope {
+                continue;
+            }
+            if active[i].scope == SCOPE_BOT && active[i].bot != active[j].bot {
+                continue;
+            }
+            if jaccard(&token_sets[i], &token_sets[j]) >= SUPERSEDE_JACCARD {
+                tx.execute(
+                    "UPDATE memories
+                     SET status = 'superseded', superseded_by = ?1, updated_at = ?2
+                     WHERE id = ?3 AND user_id = ?4 AND status = 'active'",
+                    params![active[i].id, now_str, active[j].id, user_id],
+                )?;
+                retired.insert(active[j].id.clone());
+                deduplicated += 1;
+            }
+        }
+    }
+
+    let cutoff = now_string(now - chrono::Duration::days(60));
+    let decayed = tx.execute(
+        "UPDATE memories
+         SET status = 'expired', updated_at = ?1
+         WHERE user_id = ?2 AND status = 'active'
+           AND origin = 'extracted' AND pinned = 0
+           AND recall_count = 0 AND importance <= 0.3
+           AND updated_at < ?3",
+        params![now_str, user_id, cutoff],
+    )?;
+
+    tx.commit()?;
+    Ok(ConsolidationReport {
+        expired,
+        deduplicated,
+        decayed,
+    })
 }
 
 /// Update one memory of the acting user. Absent fields keep their stored
@@ -593,18 +766,38 @@ pub fn update(store: &Store, user_id: &str, id: &str, patch: &MemoryPatch) -> Re
         None => current.status.clone(),
         Some(STATUS_ACTIVE) => STATUS_ACTIVE.to_owned(),
         Some(STATUS_SUPERSEDED) => STATUS_SUPERSEDED.to_owned(),
+        Some(STATUS_EXPIRED) => STATUS_EXPIRED.to_owned(),
         Some(_) => {
             return Err(SeraError::Validation(
-                "status can only be set to active or superseded".into(),
+                "status can only be set to active, superseded, or expired".into(),
             ));
         }
+    };
+    let scope = match patch.scope.as_deref().map(str::trim) {
+        None => current.scope.clone(),
+        Some(value) => {
+            let s = normalize_scope(value)?;
+            if s == SCOPE_BOT && current.bot.as_deref().unwrap_or("").is_empty() {
+                return Err(SeraError::Validation(
+                    "bot-scoped memory requires a bot id".into(),
+                ));
+            }
+            s.to_owned()
+        }
+    };
+    let expires_at = if patch.clear_expires_at {
+        None
+    } else if let Some(ts) = patch.expires_at {
+        Some(now_string(ts))
+    } else {
+        current.expires_at.map(now_string)
     };
     let pinned = patch.pinned.unwrap_or(current.pinned);
     tx.execute(
         "UPDATE memories
          SET content = ?1, importance = ?2, status = ?3, content_hash = ?4, updated_at = ?5,
-             pinned = ?6
-         WHERE id = ?7 AND user_id = ?8",
+             pinned = ?6, scope = ?7, expires_at = ?8
+         WHERE id = ?9 AND user_id = ?10",
         params![
             content,
             importance,
@@ -612,6 +805,8 @@ pub fn update(store: &Store, user_id: &str, id: &str, patch: &MemoryPatch) -> Re
             content_hash(&content),
             now_string(Utc::now()),
             pinned as i64,
+            scope,
+            expires_at,
             id,
             user_id,
         ],
@@ -1264,6 +1459,8 @@ fn merge_by_score(
                 recall_count: 0,
                 superseded_by: None,
                 pinned: false,
+                scope: SCOPE_GENERAL.into(),
+                expires_at: None,
             },
             score: hit.score.clamp(0.0, 1.0),
         });
@@ -1382,6 +1579,9 @@ fn lexical_hits(
            AND (?4 = '' OR m.bot = ?4)
            AND (?7 = '' OR m.kind = ?7)
            AND (?8 < 0 OR m.pinned = ?8)
+           AND (?9 = 'all'
+                OR (?9 = 'visible' AND (m.scope = 'general' OR (m.scope = 'bot' AND ?10 != '' AND m.bot = ?10)))
+                OR m.scope = ?9)
          ORDER BY bm25(memories_fts)
          LIMIT ?6",
     )?;
@@ -1395,6 +1595,8 @@ fn lexical_hits(
             POOL_LEXICAL as i64,
             values.category,
             values.pinned,
+            values.scope,
+            values.visible_bot,
         ],
         |row| Ok((row.get::<_, String>(0)?, -row.get::<_, f64>(1)?)),
     )?;
@@ -1415,6 +1617,9 @@ fn recent_ids(
            AND (?4 = '' OR bot = ?4)
            AND (?6 = '' OR kind = ?6)
            AND (?7 < 0 OR pinned = ?7)
+           AND (?8 = 'all'
+                OR (?8 = 'visible' AND (scope = 'general' OR (scope = 'bot' AND ?9 != '' AND bot = ?9)))
+                OR scope = ?8)
          ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?5",
     )?;
     let rows = statement.query_map(
@@ -1425,7 +1630,9 @@ fn recent_ids(
             values.bot,
             limit as i64,
             values.category,
-            values.pinned
+            values.pinned,
+            values.scope,
+            values.visible_bot,
         ],
         |row| row.get::<_, String>(0),
     )?;
@@ -1499,6 +1706,8 @@ fn find_near_duplicate(
     connection: &Connection,
     user_id: &str,
     content: &str,
+    scope: &str,
+    bot: Option<&str>,
 ) -> Result<Option<String>> {
     let new_tokens = token_set(content);
     if new_tokens.len() < MIN_SUPERSEDE_TOKENS {
@@ -1507,11 +1716,14 @@ fn find_near_duplicate(
     let mut statement = connection.prepare(
         "SELECT id, content FROM memories
          WHERE user_id = ?1 AND status = 'active'
-         ORDER BY updated_at DESC, id DESC LIMIT ?2",
+           AND scope = ?2
+           AND (?2 != 'bot' OR bot = ?3)
+         ORDER BY updated_at DESC, id DESC LIMIT ?4",
     )?;
-    let rows = statement.query_map(params![user_id, SUPERSEDE_SCAN as i64], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
+    let rows = statement.query_map(
+        params![user_id, scope, bot.unwrap_or(""), SUPERSEDE_SCAN as i64],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
     let mut best: Option<(String, f64)> = None;
     for row in rows {
         let (id, old) = row?;
@@ -1537,6 +1749,7 @@ fn get_in(connection: &Connection, user_id: &str, id: &str) -> Result<Memory> {
 fn row_to_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     let kind: String = row.get(1)?;
     let last_recalled: Option<String> = row.get(11)?;
+    let expires_raw: Option<String> = row.get(16)?;
     Ok(Memory {
         id: row.get(0)?,
         category: kind.clone(),
@@ -1554,6 +1767,8 @@ fn row_to_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         recall_count: row.get(12)?,
         superseded_by: row.get(13)?,
         pinned: row.get::<_, i64>(14)? != 0,
+        scope: row.get(15)?,
+        expires_at: expires_raw.as_deref().map(parse_datetime),
     })
 }
 
@@ -1621,6 +1836,16 @@ fn normalize_origin(origin: &str) -> Result<&'static str> {
         ORIGIN_EXTRACTED => Ok(ORIGIN_EXTRACTED),
         _ => Err(SeraError::Validation(
             "memory origin must be explicit or extracted".into(),
+        )),
+    }
+}
+
+pub fn normalize_scope(scope: &str) -> Result<&'static str> {
+    match scope.trim().to_ascii_lowercase().as_str() {
+        "" | SCOPE_GENERAL => Ok(SCOPE_GENERAL),
+        SCOPE_BOT => Ok(SCOPE_BOT),
+        _ => Err(SeraError::Validation(
+            "memory scope must be general or bot".into(),
         )),
     }
 }
@@ -2514,5 +2739,73 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(query_tokens(&many).len(), MAX_QUERY_TOKENS);
+    }
+
+    #[test]
+    fn scope_isolation_expiry_and_consolidation_work() {
+        let store = store();
+        let admin = admin(&store);
+
+        // General memory is visible to all bots.
+        write(
+            &store,
+            &admin,
+            &Candidate {
+                bot: Some("main".into()),
+                scope: SCOPE_GENERAL.into(),
+                ..Candidate::explicit(
+                    "preference",
+                    "Prefers concise bullet summaries",
+                    "chat:main",
+                )
+            },
+        )
+        .unwrap();
+
+        // Bot-scoped memory is only visible to that bot.
+        write(
+            &store,
+            &admin,
+            &Candidate {
+                bot: Some("analyst".into()),
+                scope: SCOPE_BOT.into(),
+                ..Candidate::explicit("fact", "Analyst uses Q3 fiscal calendar", "chat:analyst")
+            },
+        )
+        .unwrap();
+
+        let for_analyst = recall(&store, &admin, "fiscal calendar", 5, Some("analyst")).unwrap();
+        assert!(
+            for_analyst
+                .iter()
+                .any(|r| r.memory.content.contains("Q3 fiscal"))
+        );
+
+        let for_maker = recall(&store, &admin, "fiscal calendar", 5, Some("maker")).unwrap();
+        assert!(
+            for_maker
+                .iter()
+                .all(|r| !r.memory.content.contains("Q3 fiscal"))
+        );
+
+        // Expired memories are automatically retired on recall/consolidate.
+        write(
+            &store,
+            &admin,
+            &Candidate {
+                expires_at: Some(Utc::now() - chrono::Duration::hours(1)),
+                ..Candidate::explicit("context", "Temporary deadline yesterday", "chat:main")
+            },
+        )
+        .unwrap();
+        let after = recall(&store, &admin, "Temporary deadline", 5, Some("main")).unwrap();
+        assert!(
+            after
+                .iter()
+                .all(|r| !r.memory.content.contains("Temporary deadline"))
+        );
+
+        let report = consolidate(&store, &admin, None).unwrap();
+        assert_eq!(report.expired, 0); // already expired during recall
     }
 }

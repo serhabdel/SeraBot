@@ -94,8 +94,9 @@ impl Runtime {
                 // Date and source let the model prefer the newer of two
                 // facts that disagree, and say where a fact came from.
                 let mut label = format!(
-                    "id:{} | {} | {} | saved {}",
+                    "id:{} | {} | {} | {} | saved {}",
                     memory.id,
+                    memory.scope,
                     memory.kind,
                     memory.origin,
                     memory.updated_at.format("%Y-%m-%d")

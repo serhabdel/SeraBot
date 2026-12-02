@@ -246,6 +246,32 @@ pub enum Edit {
         x_title: Option<String>,
         y_title: Option<String>,
     },
+    /// Write a 2D block of values starting at `start_cell` (at most 5,000 cells).
+    SetRangeValues {
+        sheet: String,
+        start_cell: String,
+        rows: Vec<Vec<CellValue>>,
+    },
+    /// Literal find-and-replace across a sheet or the whole workbook.
+    FindReplace {
+        sheet: Option<String>,
+        find: String,
+        replace: String,
+        #[serde(default)]
+        match_case: bool,
+        #[serde(default)]
+        whole_cell: bool,
+    },
+    /// Remove a merged range from a sheet.
+    UnmergeCells { sheet: String, range: String },
+    /// Clear values and formulas from a rectangular range while keeping styles.
+    ClearRange { sheet: String, range: String },
+    /// Auto-fit column widths on a sheet from cell contents (clamped 8..=60).
+    AutoFitColumns {
+        sheet: String,
+        #[serde(default)]
+        columns: Option<Vec<String>>,
+    },
 }
 
 impl Edit {
@@ -268,6 +294,11 @@ impl Edit {
             Edit::InsertColumns { .. } => "insert_columns",
             Edit::DeleteColumns { .. } => "delete_columns",
             Edit::AddChart { .. } => "add_chart",
+            Edit::SetRangeValues { .. } => "set_range_values",
+            Edit::FindReplace { .. } => "find_replace",
+            Edit::UnmergeCells { .. } => "unmerge_cells",
+            Edit::ClearRange { .. } => "clear_range",
+            Edit::AutoFitColumns { .. } => "auto_fit_columns",
         }
     }
 
@@ -647,8 +678,207 @@ impl Edit {
                 });
                 Ok(())
             }
+            Edit::SetRangeValues {
+                sheet,
+                start_cell,
+                rows,
+            } => {
+                if rows.is_empty() {
+                    return Err(SeraError::Validation(format!(
+                        "{label}.rows must not be empty"
+                    )));
+                }
+                let total_cells: usize = rows.iter().map(Vec::len).sum();
+                if total_cells > 5_000 {
+                    return Err(SeraError::Validation(format!(
+                        "{label}.rows exceeds 5000 cells"
+                    )));
+                }
+                let sheet_index = resolve_sheet(workbook, sheet, &label)?;
+                let anchor = resolve_cell(start_cell, &format!("{label}.start_cell"))?;
+                for (r_idx, row) in rows.iter().enumerate() {
+                    for (c_idx, val) in row.iter().enumerate() {
+                        val.validate(&format!("{label}.rows[{r_idx}][{c_idx}]"))?;
+                    }
+                }
+                let date_style = workbook.styles.intern(Style {
+                    num_fmt: NumFmt::new(DATE_NUMBER_FORMAT),
+                    ..Style::default()
+                });
+                let sheet_mut = workbook.sheet_mut(sheet_index).ok_or_else(missing_sheet)?;
+                for (r_idx, row) in rows.iter().enumerate() {
+                    let target_row = anchor.row.saturating_add(r_idx as u32);
+                    for (c_idx, val) in row.iter().enumerate() {
+                        let target_col = anchor.col.saturating_add(c_idx as u32);
+                        if target_row >= gridcraft_core::MAX_ROWS
+                            || target_col >= gridcraft_core::MAX_COLS
+                        {
+                            return Err(SeraError::Validation(format!(
+                                "{label} exceeds worksheet bounds"
+                            )));
+                        }
+                        let cell = CellRef::new(target_row, target_col);
+                        let style = match val {
+                            CellValue::Date(_) => date_style,
+                            _ => sheet_mut.style_id(cell),
+                        };
+                        write_literal(sheet_mut, cell, val, style)?;
+                    }
+                }
+                Ok(())
+            }
+            Edit::FindReplace {
+                sheet,
+                find,
+                replace,
+                match_case,
+                whole_cell,
+            } => {
+                if find.is_empty() {
+                    return Err(SeraError::Validation(format!(
+                        "{label}.find must not be empty"
+                    )));
+                }
+                check_cell_text(&format!("{label}.find"), find)?;
+                check_cell_text(&format!("{label}.replace"), replace)?;
+                let indices: Vec<usize> = match sheet.as_deref() {
+                    Some(name) => vec![resolve_sheet(workbook, name, &label)?],
+                    None => (0..workbook.sheets.len()).collect(),
+                };
+                for idx in indices {
+                    let s = workbook.sheet_mut(idx).ok_or_else(missing_sheet)?;
+                    let updates: Vec<(CellRef, String)> = s
+                        .cells
+                        .iter()
+                        .filter_map(|(cell_ref, cell)| {
+                            let Value::Text(ref text) = cell.value else {
+                                return None;
+                            };
+                            let text_str = text.as_ref();
+                            let new_text = if *whole_cell {
+                                let matches = if *match_case {
+                                    text_str == find
+                                } else {
+                                    text_str.eq_ignore_ascii_case(find)
+                                };
+                                matches.then(|| replace.clone())
+                            } else if *match_case {
+                                text_str
+                                    .contains(find)
+                                    .then(|| text_str.replace(find, replace))
+                            } else {
+                                replace_case_insensitive(text_str, find, replace)
+                            };
+                            new_text.map(|updated| (cell_ref, updated))
+                        })
+                        .collect();
+                    for (cell_ref, updated) in updates {
+                        check_cell_text(&cell_ref.a1(), &updated)?;
+                        write_text(s, cell_ref, &updated);
+                    }
+                }
+                Ok(())
+            }
+            Edit::UnmergeCells { sheet, range } => {
+                let sheet_index = resolve_sheet(workbook, sheet, &label)?;
+                let bounds = check_merge_range(&format!("{label}.range"), range)?;
+                let sheet_mut = workbook.sheet_mut(sheet_index).ok_or_else(missing_sheet)?;
+                let before = sheet_mut.merges.len();
+                sheet_mut.merges.retain(|m| *m != bounds);
+                if sheet_mut.merges.len() == before {
+                    return Err(SeraError::Validation(format!(
+                        "{label}: range {range} is not merged"
+                    )));
+                }
+                Ok(())
+            }
+            Edit::ClearRange { sheet, range } => {
+                let sheet_index = resolve_sheet(workbook, sheet, &label)?;
+                let bounds = check_style_range(&format!("{label}.range"), range)?;
+                let sheet_mut = workbook.sheet_mut(sheet_index).ok_or_else(missing_sheet)?;
+                let to_clear: Vec<CellRef> = sheet_mut
+                    .cells
+                    .iter()
+                    .filter(|(c, _)| {
+                        c.row >= bounds.start.row
+                            && c.row <= bounds.end.row
+                            && c.col >= bounds.start.col
+                            && c.col <= bounds.end.col
+                    })
+                    .map(|(c, _)| c)
+                    .collect();
+                for c in to_clear {
+                    sheet_mut.remove_cell(c);
+                }
+                Ok(())
+            }
+            Edit::AutoFitColumns { sheet, columns } => {
+                let sheet_index = resolve_sheet(workbook, sheet, &label)?;
+                let wanted_cols: Option<Vec<u32>> = match columns {
+                    Some(cols) => {
+                        let mut out = Vec::with_capacity(cols.len());
+                        for c in cols {
+                            out.push(check_column(&format!("{label}.columns"), c)?);
+                        }
+                        Some(out)
+                    }
+                    None => None,
+                };
+                let sheet_mut = workbook.sheet_mut(sheet_index).ok_or_else(missing_sheet)?;
+                let mut widths: std::collections::BTreeMap<u32, usize> =
+                    std::collections::BTreeMap::new();
+                for (c_ref, cell) in sheet_mut.cells.iter() {
+                    if let Some(ref filter) = wanted_cols
+                        && !filter.contains(&c_ref.col)
+                    {
+                        continue;
+                    }
+                    let len = match &cell.value {
+                        Value::Text(s) => s.lines().map(|l| l.chars().count()).max().unwrap_or(0),
+                        Value::Number(n) => format!("{n}").len(),
+                        Value::Bool(b) => {
+                            if *b {
+                                4
+                            } else {
+                                5
+                            }
+                        }
+                        _ => 0,
+                    };
+                    let entry = widths.entry(c_ref.col).or_insert(0);
+                    *entry = (*entry).max(len);
+                }
+                for (col, max_len) in widths {
+                    let chars = ((max_len as f64) + 3.0).clamp(8.0, 60.0);
+                    let width = column_width_px(&format!("{label}.width"), chars)?;
+                    let info = sheet_mut.cols.entry(col).or_default();
+                    info.size = Some(width);
+                }
+                Ok(())
+            }
         }
     }
+}
+
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> Option<String> {
+    let lower_hay = haystack.to_lowercase();
+    let lower_needle = needle.to_lowercase();
+    if lower_needle.is_empty() || !lower_hay.contains(&lower_needle) {
+        return None;
+    }
+    let mut out = String::with_capacity(haystack.len());
+    let mut pos = 0;
+    for (idx, _) in lower_hay.match_indices(&lower_needle) {
+        if let Some(prefix) = haystack.get(pos..idx) {
+            out.push_str(prefix);
+            out.push_str(replacement);
+            pos = idx + lower_needle.len();
+        }
+    }
+    if let Some(tail) = haystack.get(pos..) {
+        out.push_str(tail);
+    }
+    Some(out)
 }
 
 /// What an imported workbook looks like: sheet names, used ranges, cell and object counts.
@@ -2300,6 +2530,20 @@ struct RawEdit {
     y_title: Option<String>,
     #[serde(default)]
     anchor: Option<String>,
+    #[serde(default)]
+    start_cell: Option<String>,
+    #[serde(default)]
+    cells: Option<Vec<Vec<CellValue>>>,
+    #[serde(default)]
+    find: Option<String>,
+    #[serde(default)]
+    replace: Option<String>,
+    #[serde(default)]
+    match_case: Option<bool>,
+    #[serde(default)]
+    whole_cell: Option<bool>,
+    #[serde(default)]
+    target_columns: Option<Vec<String>>,
 }
 
 impl TryFrom<RawEdit> for Edit {
@@ -2484,11 +2728,54 @@ impl TryFrom<RawEdit> for Edit {
                     y_title: raw.y_title,
                 })
             }
+            "set_range_values" => {
+                check_fields("set_range_values", &["start_cell", "cells"], &raw)?;
+                Ok(Edit::SetRangeValues {
+                    sheet: require_sheet(&raw, "set_range_values")?,
+                    start_cell: require(raw.start_cell, "start_cell", "set_range_values")?,
+                    rows: require(raw.cells, "cells", "set_range_values")?,
+                })
+            }
+            "find_replace" => {
+                check_fields(
+                    "find_replace",
+                    &["find", "replace", "match_case", "whole_cell"],
+                    &raw,
+                )?;
+                Ok(Edit::FindReplace {
+                    sheet: (!raw.sheet.trim().is_empty()).then_some(raw.sheet),
+                    find: require(raw.find, "find", "find_replace")?,
+                    replace: require(raw.replace, "replace", "find_replace")?,
+                    match_case: raw.match_case.unwrap_or(false),
+                    whole_cell: raw.whole_cell.unwrap_or(false),
+                })
+            }
+            "unmerge_cells" => {
+                check_fields("unmerge_cells", &["range"], &raw)?;
+                Ok(Edit::UnmergeCells {
+                    sheet: require_sheet(&raw, "unmerge_cells")?,
+                    range: require(raw.range, "range", "unmerge_cells")?,
+                })
+            }
+            "clear_range" => {
+                check_fields("clear_range", &["range"], &raw)?;
+                Ok(Edit::ClearRange {
+                    sheet: require_sheet(&raw, "clear_range")?,
+                    range: require(raw.range, "range", "clear_range")?,
+                })
+            }
+            "auto_fit_columns" => {
+                check_fields("auto_fit_columns", &["target_columns"], &raw)?;
+                Ok(Edit::AutoFitColumns {
+                    sheet: require_sheet(&raw, "auto_fit_columns")?,
+                    columns: raw.target_columns,
+                })
+            }
             other => Err(format!(
-                "unknown op '{other}'; use set_value, set_formula, set_number_format, \
-                 set_column_width, merge_cells, set_cell_style, set_row_height, freeze_panes, \
-                 add_sheet, rename_sheet, delete_sheet, insert_rows, delete_rows, \
-                 insert_columns, delete_columns or add_chart"
+                "unknown op '{other}'; use set_value, set_range_values, find_replace, set_formula, \
+                 set_number_format, set_column_width, auto_fit_columns, merge_cells, unmerge_cells, \
+                 clear_range, set_cell_style, set_row_height, freeze_panes, add_sheet, rename_sheet, \
+                 delete_sheet, insert_rows, delete_rows, insert_columns, delete_columns or add_chart"
             )),
         }
     }
@@ -2529,8 +2816,9 @@ fn infer_op(raw: &RawEdit) -> std::result::Result<String, String> {
     match found.as_slice() {
         [only] => Ok((*only).to_string()),
         [] => Err(
-            "edit needs an op (set_value, set_formula, set_number_format, set_column_width, \
-             merge_cells, set_cell_style, set_row_height, freeze_panes, add_sheet, rename_sheet, \
+            "edit needs an op (set_value, set_range_values, find_replace, set_formula, \
+             set_number_format, set_column_width, auto_fit_columns, merge_cells, unmerge_cells, \
+             clear_range, set_cell_style, set_row_height, freeze_panes, add_sheet, rename_sheet, \
              delete_sheet, insert_rows, delete_rows, insert_columns, delete_columns, add_chart)"
                 .into(),
         ),
@@ -2570,6 +2858,13 @@ fn check_fields(op: &str, allowed: &[&str], raw: &RawEdit) -> std::result::Resul
         ("x_title", raw.x_title.is_some()),
         ("y_title", raw.y_title.is_some()),
         ("anchor", raw.anchor.is_some()),
+        ("start_cell", raw.start_cell.is_some()),
+        ("cells", raw.cells.is_some()),
+        ("find", raw.find.is_some()),
+        ("replace", raw.replace.is_some()),
+        ("match_case", raw.match_case.is_some()),
+        ("whole_cell", raw.whole_cell.is_some()),
+        ("target_columns", raw.target_columns.is_some()),
     ] {
         if present && !allowed.contains(&name) {
             return Err(format!("{op} does not take '{name}'"));
@@ -2675,11 +2970,21 @@ impl Tool for XlsxBuildTool {
 pub struct XlsxEditTool {
     artifacts: Arc<ArtifactStore>,
     store: Store,
+    inbox: Option<PathBuf>,
 }
 
 impl XlsxEditTool {
     pub fn new(artifacts: Arc<ArtifactStore>, store: Store) -> Self {
-        Self { artifacts, store }
+        Self {
+            artifacts,
+            store,
+            inbox: None,
+        }
+    }
+
+    pub fn with_inbox(mut self, inbox: impl Into<PathBuf>) -> Self {
+        self.inbox = Some(inbox.into());
+        self
     }
 }
 
@@ -2689,26 +2994,28 @@ impl Tool for XlsxEditTool {
         ToolSpec {
             name: "xlsx_edit".into(),
             description:
-                "Apply a bounded set of edits to an existing workbook artifact and store the \
-                 result as a new artifact that records its source. Edits set literal values, \
-                 formula text (written as given, never evaluated), number formats, column widths, \
-                 merged ranges, cell styles, row heights, frozen panes, sheet add/rename/delete, \
-                 row and column insert/delete, and charts. Styles, number formats, widths, \
-                 heights, merges, charts, and images already in the file are preserved; macros, \
-                 external links, and embedded objects are rejected."
+                "Apply a bounded set of edits to an existing workbook (by artifact hash or inbox \
+                 path) and store the result as a new artifact that records its source. Edits set \
+                 literal values, bulk ranges, find/replace, formula text, number formats, column \
+                 widths, auto-fit columns, merged/unmerged ranges, cell styles, row heights, \
+                 clear range, frozen panes, sheet add/rename/delete, row/column insert/delete, \
+                 and charts. Existing styles, formats, widths, heights, merges, charts, and \
+                 images are preserved; macros, external links, and embedded objects are rejected."
                     .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "source_artifact": {"type": "string", "description": "Artifact hash of the workbook to edit"},
+                    "artifact": {"type": "string", "description": "Alias for source_artifact"},
+                    "path": {"type": "string", "description": "Inbox path of the workbook to edit (if no artifact hash)"},
                     "edits": {
                         "type": "array",
-                        "description": "Bounded edits. {op: set_value, sheet, address, value:{type,value}} | {op: set_formula, sheet, address, formula} | {op: set_number_format, sheet, address, format} | {op: set_column_width, sheet, column, width} | {op: merge_cells, sheet, range} | {op: set_cell_style, sheet, range, bold?, italic?, font_size?, font_color?, fill?, border?, align?, wrap?} | {op: set_row_height, sheet, row, height} | {op: freeze_panes, sheet, rows, columns} | {op: add_sheet, name} | {op: rename_sheet, sheet, name} | {op: delete_sheet, sheet} | {op: insert_rows, sheet, at, count} | {op: delete_rows, sheet, at, count} | {op: insert_columns, sheet, at, count} | {op: delete_columns, sheet, at, count} | {op: add_chart, sheet, anchor, kind, values, title?, categories?, series_name?, x_title?, y_title?}. The literal form {sheet, address, value} is accepted too.",
+                        "description": "Bounded edits: set_value | set_range_values | find_replace | set_formula | set_number_format | set_column_width | auto_fit_columns | merge_cells | unmerge_cells | clear_range | set_cell_style | set_row_height | freeze_panes | add_sheet | rename_sheet | delete_sheet | insert_rows | delete_rows | insert_columns | delete_columns | add_chart.",
                         "items": {"type": "object"}
                     },
                     "filename": {"type": "string", "description": "Optional artifact filename ending in .xlsx"}
                 },
-                "required": ["source_artifact", "edits"],
+                "required": ["edits"],
                 "additionalProperties": false
             }),
             external_effect: false,
@@ -2716,44 +3023,57 @@ impl Tool for XlsxEditTool {
     }
 
     async fn execute(&self, args: JsonValue, context: &ToolContext) -> Result<ToolOutput> {
-        let hash = args
-            .get("source_artifact")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| SeraError::Validation("source_artifact is required".into()))?;
         let edits: Vec<Edit> = serde_json::from_value(
             args.get("edits")
                 .cloned()
                 .ok_or_else(|| SeraError::Validation("edits is required".into()))?,
         )
         .map_err(|error| SeraError::Validation(format!("invalid edits: {error}")))?;
-        if !self.store.user_owns_artifact(&context.user_id, hash)? {
-            return Err(SeraError::Forbidden(
-                "that artifact does not belong to this account".into(),
-            ));
-        }
-        let source = self.artifacts.load(hash)?;
-        if !source.filename.to_ascii_lowercase().ends_with(".xlsx") {
-            return Err(SeraError::Validation(
-                "source_artifact is not an .xlsx workbook".into(),
-            ));
-        }
-        let filename = optional_filename(&args)?.unwrap_or_else(|| source.filename.clone());
-        let bytes = source.bytes.clone();
+        let (bytes, source_filename, source_hash, source_title) = if let Some(inbox) = &self.inbox {
+            let (b, name, hash_opt) =
+                resolve_xlsx_source(&self.artifacts, &self.store, inbox, &args, &context.user_id)?;
+            let title = name.clone();
+            (b, name, hash_opt, title)
+        } else {
+            let hash = args
+                .get("source_artifact")
+                .or_else(|| args.get("artifact"))
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| SeraError::Validation("source_artifact is required".into()))?;
+            if !self.store.user_owns_artifact(&context.user_id, hash)? {
+                return Err(SeraError::Forbidden(
+                    "that artifact does not belong to this account".into(),
+                ));
+            }
+            let source = self.artifacts.load(hash)?;
+            if !source.filename.to_ascii_lowercase().ends_with(".xlsx") {
+                return Err(SeraError::Validation(
+                    "source_artifact is not an .xlsx workbook".into(),
+                ));
+            }
+            (
+                source.bytes.clone(),
+                source.filename.clone(),
+                Some(source.hash.clone()),
+                source.meta.title.clone(),
+            )
+        };
+        let filename = optional_filename(&args)?.unwrap_or_else(|| source_filename.clone());
         let edit_count = edits.len();
         let operations: Vec<&str> = edits.iter().map(Edit::op).collect();
         let edited = tokio::task::spawn_blocking(move || apply_edits(&bytes, &edits))
             .await
             .map_err(|error| SeraError::Internal(format!("workbook task failed: {error}")))??;
 
-        let title: String = format!("{} (edited)", source.meta.title)
+        let title: String = format!("{source_title} (edited)")
             .chars()
             .take(MAX_TITLE_CHARS)
             .collect();
         let meta = ArtifactMeta {
             title,
             filename: filename.clone(),
-            language: source.meta.language,
-            source_artifact: Some(source.hash.clone()),
+            language: Language::En,
+            source_artifact: source_hash.clone(),
             created_at: Utc::now(),
         };
         let stored = self.artifacts.save(&edited, &filename, meta)?;
@@ -2767,7 +3087,7 @@ impl Tool for XlsxEditTool {
             None,
             Some(&json!({
                 "artifact_hash": stored.hash,
-                "source_artifact": source.hash,
+                "source_artifact": source_hash,
                 "edits": edit_count,
                 "operations": operations,
             })),
@@ -2776,14 +3096,14 @@ impl Tool for XlsxEditTool {
         let data = json!({
             "artifact_hash": stored.hash,
             "filename": stored.filename,
-            "source_artifact": source.hash,
+            "source_artifact": source_hash,
             "edits": edit_count,
             "operations": operations,
         });
         Ok(ToolOutput {
             content: format!(
                 "applied {edit_count} edit(s) from {}\nfilename: {}\nartifact: {}",
-                source.filename, stored.filename, stored.hash
+                source_filename, stored.filename, stored.hash
             ),
             data: Some(data),
             artifact_path: Some(format!("artifacts/{}", stored.filename)),
@@ -4871,5 +5191,50 @@ mod tests {
         assert_eq!(pages[0].0, 1);
         assert!(pages[0].1.contains("# Summary"));
         assert_eq!(pages[1].0, 2);
+    }
+
+    #[tokio::test]
+    async fn edit_ops_and_inbox_path_work_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory(384).unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(dir.path().join("artifacts")).unwrap());
+        let inbox = dir.path().join("inbox");
+        let user_inbox = inbox.join(crate::store::ADMIN_USER_ID);
+        std::fs::create_dir_all(&user_inbox).unwrap();
+
+        let bytes = build(&spec()).unwrap();
+        std::fs::write(user_inbox.join("input.xlsx"), &bytes).unwrap();
+
+        let tool = XlsxEditTool::new(artifacts.clone(), store.clone()).with_inbox(inbox);
+        let out = tool
+            .execute(
+                json!({
+                    "path": format!("{}/input.xlsx", crate::store::ADMIN_USER_ID),
+                    "edits": [
+                        {"op": "set_range_values", "sheet": "Summary", "start_cell": "A2", "cells": [[{"type": "text", "value": "West"}, {"type": "number", "value": 99}], [{"type": "text", "value": "South"}, {"type": "number", "value": 50}]]},
+                        {"op": "find_replace", "find": "West", "replace": "NorthWest"},
+                        {"op": "clear_range", "sheet": "Summary", "range": "A3:B3"},
+                        {"op": "auto_fit_columns", "sheet": "Summary"}
+                    ]
+                }),
+                &context("xlsx_edit"),
+            )
+            .await
+            .unwrap();
+        let hash = out.artifact_hash.unwrap();
+        let edited = artifacts.load(&hash).unwrap();
+        let read = read_range(&edited.bytes, "Summary!A1:B3").unwrap();
+        assert!(
+            read.cells
+                .iter()
+                .any(|c| c.address == "A2" && c.value == Some(json!("NorthWest")))
+        );
+        assert!(
+            read.cells
+                .iter()
+                .any(|c| c.address == "B2"
+                    && c.value.as_ref().and_then(|v| v.as_f64()) == Some(99.0))
+        );
+        assert!(!read.cells.iter().any(|c| c.address == "A3"));
     }
 }

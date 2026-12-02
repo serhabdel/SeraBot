@@ -2035,6 +2035,8 @@ mod tests {
             importance: 0.5,
             last_recalled_at: None,
             recall_count: 0,
+            scope: "general".into(),
+            expires_at: None,
         };
         state.receive(&scope, Reply::AddedMemory(memory.clone()));
         state.receive(&scope, Reply::AddedMemory(memory.clone()));

@@ -1069,7 +1069,7 @@ fn resolve_paragraph_style(document: &Document, requested: &str) -> Result<Strin
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocxOp {
-    /// `replace_text`, `insert_paragraph`, `delete_block`, or `apply_style`.
+    /// `replace_text`, `insert_paragraph`, `delete_block`, `apply_style`, `find_replace`, `set_table_cell`, `add_table_row`, `delete_table_row`, or `insert_table`.
     pub op: String,
     #[serde(default)]
     pub index: Option<usize>,
@@ -1077,13 +1077,34 @@ pub struct DocxOp {
     pub text: Option<String>,
     #[serde(default)]
     pub style: Option<String>,
+    #[serde(default)]
+    pub find: Option<String>,
+    #[serde(default)]
+    pub replace: Option<String>,
+    #[serde(default)]
+    pub match_case: Option<bool>,
+    #[serde(default)]
+    pub row: Option<usize>,
+    #[serde(default)]
+    pub col: Option<usize>,
+    #[serde(default)]
+    pub cells: Option<Vec<String>>,
+    #[serde(default)]
+    pub headers: Option<Vec<String>>,
+    #[serde(default)]
+    pub rows: Option<Vec<Vec<String>>>,
 }
 
-pub const OP_NAMES: [&str; 4] = [
+pub const OP_NAMES: [&str; 9] = [
     "replace_text",
     "insert_paragraph",
     "delete_block",
     "apply_style",
+    "find_replace",
+    "set_table_cell",
+    "add_table_row",
+    "delete_table_row",
+    "insert_table",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1103,6 +1124,30 @@ enum Op {
     ApplyStyle {
         index: usize,
         style: String,
+    },
+    FindReplace {
+        find: String,
+        replace: String,
+        match_case: bool,
+    },
+    SetTableCell {
+        index: usize,
+        row: usize,
+        col: usize,
+        text: String,
+    },
+    AddTableRow {
+        index: usize,
+        cells: Vec<String>,
+    },
+    DeleteTableRow {
+        index: usize,
+        row: usize,
+    },
+    InsertTable {
+        index: usize,
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
     },
 }
 
@@ -1168,6 +1213,105 @@ impl DocxOp {
                 Ok(Op::ApplyStyle {
                     index: index()?,
                     style: style.to_owned(),
+                })
+            }
+            "find_replace" => {
+                let find = self
+                    .find
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "ops[{position}]: non-empty `find` is required for `find_replace`"
+                        ))
+                    })?;
+                let replace = self.replace.as_deref().ok_or_else(|| {
+                    invalid(format!(
+                        "ops[{position}]: `replace` is required for `find_replace`"
+                    ))
+                })?;
+                check_block_text(&format!("ops[{position}].find"), find)?;
+                check_block_text(&format!("ops[{position}].replace"), replace)?;
+                Ok(Op::FindReplace {
+                    find: find.to_owned(),
+                    replace: replace.to_owned(),
+                    match_case: self.match_case.unwrap_or(false),
+                })
+            }
+            "set_table_cell" => {
+                let row = self.row.ok_or_else(|| {
+                    invalid(format!(
+                        "ops[{position}]: `row` is required for `set_table_cell`"
+                    ))
+                })?;
+                let col = self.col.ok_or_else(|| {
+                    invalid(format!(
+                        "ops[{position}]: `col` is required for `set_table_cell`"
+                    ))
+                })?;
+                let text = self.text.as_deref().ok_or_else(|| {
+                    invalid(format!(
+                        "ops[{position}]: `text` is required for `set_table_cell`"
+                    ))
+                })?;
+                check_block_text(&format!("ops[{position}].text"), text)?;
+                Ok(Op::SetTableCell {
+                    index: index()?,
+                    row,
+                    col,
+                    text: text.to_owned(),
+                })
+            }
+            "add_table_row" => {
+                let cells = self.cells.clone().ok_or_else(|| {
+                    invalid(format!(
+                        "ops[{position}]: `cells` is required for `add_table_row`"
+                    ))
+                })?;
+                if cells.is_empty() || cells.len() > MAX_TABLE_COLUMNS {
+                    return Err(invalid(format!(
+                        "ops[{position}]: `cells` must have 1..={MAX_TABLE_COLUMNS} items"
+                    )));
+                }
+                for (c_idx, cell) in cells.iter().enumerate() {
+                    check_block_text(&format!("ops[{position}].cells[{c_idx}]"), cell)?;
+                }
+                Ok(Op::AddTableRow {
+                    index: index()?,
+                    cells,
+                })
+            }
+            "delete_table_row" => {
+                let row = self.row.ok_or_else(|| {
+                    invalid(format!(
+                        "ops[{position}]: `row` is required for `delete_table_row`"
+                    ))
+                })?;
+                Ok(Op::DeleteTableRow {
+                    index: index()?,
+                    row,
+                })
+            }
+            "insert_table" => {
+                let headers = self.headers.clone().unwrap_or_default();
+                let rows = self.rows.clone().unwrap_or_default();
+                if headers.is_empty() && rows.is_empty() {
+                    return Err(invalid(format!(
+                        "ops[{position}]: `headers` or `rows` is required for `insert_table`"
+                    )));
+                }
+                for (i, h) in headers.iter().enumerate() {
+                    check_block_text(&format!("ops[{position}].headers[{i}]"), h)?;
+                }
+                for (r_idx, r) in rows.iter().enumerate() {
+                    for (c_idx, cell) in r.iter().enumerate() {
+                        check_block_text(&format!("ops[{position}].rows[{r_idx}][{c_idx}]"), cell)?;
+                    }
+                }
+                Ok(Op::InsertTable {
+                    index: index()?,
+                    headers,
+                    rows,
                 })
             }
             _ => Err(invalid(format!(
@@ -1288,7 +1432,247 @@ fn apply_op(document: &mut Document, op: &Op) -> Result<String> {
                 ))),
             }
         }
+        Op::FindReplace {
+            find,
+            replace,
+            match_case,
+        } => {
+            let mut count = 0usize;
+            for block in &mut document.body {
+                count += replace_in_block(Arc::make_mut(block), find, replace, *match_case)?;
+            }
+            Ok(format!("replaced {count} occurrence(s)"))
+        }
+        Op::SetTableCell {
+            index,
+            row,
+            col,
+            text,
+        } => {
+            let block_count = document.body.len();
+            let block = document
+                .body
+                .get_mut(*index)
+                .ok_or_else(|| out_of_range(*index, block_count))?;
+            let Block::Table(table) = Arc::make_mut(block) else {
+                return Err(invalid(format!("block {index} is not a table")));
+            };
+            let row_count = table.rows.len();
+            let target_row = table.rows.get_mut(*row).ok_or_else(|| {
+                invalid(format!(
+                    "row {row} is out of range; table has {row_count} row(s)"
+                ))
+            })?;
+            let col_count = target_row.cells.len();
+            let cell = target_row.cells.get_mut(*col).ok_or_else(|| {
+                invalid(format!(
+                    "col {col} is out of range; row has {col_count} column(s)"
+                ))
+            })?;
+            if let Some(first_block) = cell.blocks.first_mut()
+                && let Block::Para(p) = Arc::make_mut(first_block)
+            {
+                replace_paragraph_text(p, text)?;
+                cell.blocks.truncate(1);
+            } else {
+                cell.blocks = vec![para_block(Paragraph::with_text(text, CharProps::default()))];
+            }
+            Ok(format!("updated cell ({row}, {col}) of table {index}"))
+        }
+        Op::AddTableRow { index, cells } => {
+            let block_count = document.body.len();
+            let block = document
+                .body
+                .get_mut(*index)
+                .ok_or_else(|| out_of_range(*index, block_count))?;
+            let Block::Table(table) = Arc::make_mut(block) else {
+                return Err(invalid(format!("block {index} is not a table")));
+            };
+            let template_row = table
+                .rows
+                .last()
+                .cloned()
+                .ok_or_else(|| invalid(format!("table {index} has no existing rows")))?;
+            let mut new_row = template_row;
+            for (c_idx, cell) in new_row.cells.iter_mut().enumerate() {
+                let text = cells.get(c_idx).map(String::as_str).unwrap_or("");
+                if let Some(first_block) = cell.blocks.first_mut()
+                    && let Block::Para(p) = Arc::make_mut(first_block)
+                {
+                    replace_paragraph_text(p, text)?;
+                    cell.blocks.truncate(1);
+                } else {
+                    cell.blocks =
+                        vec![para_block(Paragraph::with_text(text, CharProps::default()))];
+                }
+            }
+            table.rows.push(new_row);
+            Ok(format!("added a row to table {index}"))
+        }
+        Op::DeleteTableRow { index, row } => {
+            let block_count = document.body.len();
+            let block = document
+                .body
+                .get_mut(*index)
+                .ok_or_else(|| out_of_range(*index, block_count))?;
+            let Block::Table(table) = Arc::make_mut(block) else {
+                return Err(invalid(format!("block {index} is not a table")));
+            };
+            if table.rows.len() <= 1 {
+                return Err(invalid("cannot delete the last remaining row of a table"));
+            }
+            let row_count = table.rows.len();
+            if *row >= row_count {
+                return Err(invalid(format!(
+                    "row {row} is out of range; table has {row_count} row(s)"
+                )));
+            }
+            table.rows.remove(*row);
+            Ok(format!("deleted row {row} from table {index}"))
+        }
+        Op::InsertTable {
+            index,
+            headers,
+            rows,
+        } => {
+            let block_count = document.body.len();
+            if *index > block_count {
+                return Err(invalid(format!(
+                    "block {index} is out of range; the document has {block_count} block(s)"
+                )));
+            }
+            let spec = DocxBlockSpec {
+                kind: "table".into(),
+                level: None,
+                text: None,
+                items: Vec::new(),
+                header: headers.clone(),
+                rows: rows.clone(),
+            };
+            let table = build_table(&spec);
+            document.body.insert(*index, Arc::new(Block::Table(table)));
+            Ok(format!("inserted a table at block {index}"))
+        }
     }
+}
+
+fn replace_in_block(
+    block: &mut Block,
+    find: &str,
+    replace: &str,
+    match_case: bool,
+) -> Result<usize> {
+    match block {
+        Block::Para(paragraph) => replace_in_paragraph(paragraph, find, replace, match_case),
+        Block::Table(table) => {
+            let mut count = 0usize;
+            for row in &mut table.rows {
+                for cell in &mut row.cells {
+                    for inner in &mut cell.blocks {
+                        count += replace_in_block(Arc::make_mut(inner), find, replace, match_case)?;
+                    }
+                }
+            }
+            Ok(count)
+        }
+    }
+}
+
+/// Replace all occurrences of `find` with `replace` inside `paragraph.text`
+/// while preserving inline `Run` formatting (bold, italic, color, font).
+fn replace_in_paragraph(
+    paragraph: &mut Paragraph,
+    find: &str,
+    replace: &str,
+    match_case: bool,
+) -> Result<usize> {
+    if find.is_empty() || paragraph.text.is_empty() {
+        return Ok(0);
+    }
+    let mut count = 0usize;
+    let mut search_from = 0usize;
+    loop {
+        let found = if match_case {
+            paragraph
+                .text
+                .get(search_from..)
+                .and_then(|s| s.find(find).map(|rel| (search_from + rel, find.len())))
+        } else {
+            find_case_insensitive_byte_span(&paragraph.text, search_from, find)
+        };
+        let Some((start, match_len)) = found else {
+            break;
+        };
+        let end = start + match_len;
+        let rep_len = replace.len();
+        paragraph.text.replace_range(start..end, replace);
+
+        // Update run byte lengths so every surrounding run keeps its exact CharProps.
+        let mut new_runs: Vec<Run> = Vec::with_capacity(paragraph.runs.len());
+        let mut cursor = 0usize;
+        let mut inserted = false;
+        for run in &paragraph.runs {
+            let run_start = cursor;
+            let run_end = cursor + run.len;
+            cursor = run_end;
+            if run_end <= start || run_start >= end {
+                if run.len > 0 {
+                    new_runs.push(run.clone());
+                }
+            } else {
+                let before_len = start.saturating_sub(run_start);
+                let after_len = run_end.saturating_sub(end);
+                let mut combined_len = before_len + after_len;
+                if !inserted {
+                    combined_len += rep_len;
+                    inserted = true;
+                }
+                if combined_len > 0 {
+                    new_runs.push(Run {
+                        len: combined_len,
+                        props: run.props.clone(),
+                    });
+                }
+            }
+        }
+        if !new_runs.is_empty() {
+            paragraph.runs = new_runs;
+        }
+        count += 1;
+        search_from = start + rep_len;
+    }
+    Ok(count)
+}
+
+fn find_case_insensitive_byte_span(
+    haystack: &str,
+    from_byte: usize,
+    needle: &str,
+) -> Option<(usize, usize)> {
+    let needle_lower = needle.to_lowercase();
+    let needle_chars = needle_lower.chars().count();
+    if needle_chars == 0 {
+        return None;
+    }
+    let slice = haystack.get(from_byte..)?;
+    let indices: Vec<(usize, char)> = slice.char_indices().collect();
+    for i in 0..indices.len() {
+        if i + needle_chars > indices.len() {
+            break;
+        }
+        let byte_start = indices[i].0;
+        let byte_end = if i + needle_chars < indices.len() {
+            indices[i + needle_chars].0
+        } else {
+            slice.len()
+        };
+        if let Some(candidate) = slice.get(byte_start..byte_end)
+            && candidate.to_lowercase() == needle_lower
+        {
+            return Some((from_byte + byte_start, byte_end - byte_start));
+        }
+    }
+    None
 }
 
 /// Apply every operation in order. Any failure leaves the document untouched in
@@ -2363,11 +2747,21 @@ impl Tool for DocxReadTool {
 pub struct DocxEditTool {
     artifacts: Arc<ArtifactStore>,
     store: Store,
+    inbox: Option<PathBuf>,
 }
 
 impl DocxEditTool {
     pub fn new(artifacts: Arc<ArtifactStore>, store: Store) -> Self {
-        Self { artifacts, store }
+        Self {
+            artifacts,
+            store,
+            inbox: None,
+        }
+    }
+
+    pub fn with_inbox(mut self, inbox: impl Into<PathBuf>) -> Self {
+        self.inbox = Some(inbox.into());
+        self
     }
 }
 
@@ -2377,17 +2771,19 @@ impl Tool for DocxEditTool {
         ToolSpec {
             name: "docx_edit".into(),
             description:
-                "Apply bounded block operations to a .docx artifact and store the result as a new \
-                 artifact that records its source. Operations are replace_text {index, text}, \
-                 insert_paragraph {index, text, optional style}, delete_block {index}, and \
-                 apply_style {index, style}. replace_text replaces the block's ENTIRE text, so call \
-                 docx_read first and supply the full replacement text. Every index is validated \
-                 against the document before anything is written, and inline images are preserved."
+                "Apply bounded operations to a .docx (by artifact hash or inbox path) and store \
+                 the result as a new artifact that records its source. Operations: replace_text \
+                 {index, text}, insert_paragraph {index, text, style?}, delete_block {index}, \
+                 apply_style {index, style}, find_replace {find, replace, match_case?}, \
+                 set_table_cell {index, row, col, text}, add_table_row {index, cells}, \
+                 delete_table_row {index, row}, insert_table {index, headers?, rows?}. Inline \
+                 formatting and images are preserved."
                     .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "artifact": {"type": "string", "description": "Artifact hash of the source .docx"},
+                    "path": {"type": "string", "description": "Inbox path of the source .docx (if no artifact hash)"},
                     "ops": {
                         "type": "array",
                         "description": "Operations in order, at most 256",
@@ -2396,11 +2792,29 @@ impl Tool for DocxEditTool {
                             "properties": {
                                 "op": {
                                     "type": "string",
-                                    "enum": ["replace_text", "insert_paragraph", "delete_block", "apply_style"]
+                                    "enum": [
+                                        "replace_text",
+                                        "insert_paragraph",
+                                        "delete_block",
+                                        "apply_style",
+                                        "find_replace",
+                                        "set_table_cell",
+                                        "add_table_row",
+                                        "delete_table_row",
+                                        "insert_table"
+                                    ]
                                 },
                                 "index": {"type": "integer", "description": "Zero-based block index"},
                                 "text": {"type": "string"},
-                                "style": {"type": "string", "description": "Paragraph style id or name"}
+                                "style": {"type": "string", "description": "Paragraph style id or name"},
+                                "find": {"type": "string"},
+                                "replace": {"type": "string"},
+                                "match_case": {"type": "boolean"},
+                                "row": {"type": "integer"},
+                                "col": {"type": "integer"},
+                                "cells": {"type": "array", "items": {"type": "string"}},
+                                "headers": {"type": "array", "items": {"type": "string"}},
+                                "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
                             },
                             "required": ["op"],
                             "additionalProperties": false
@@ -2408,7 +2822,7 @@ impl Tool for DocxEditTool {
                     },
                     "filename": {"type": "string", "description": "Optional artifact filename ending in .docx"}
                 },
-                "required": ["artifact", "ops"],
+                "required": ["ops"],
                 "additionalProperties": false
             }),
             external_effect: false,
@@ -2416,8 +2830,7 @@ impl Tool for DocxEditTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
-        reject_unknown_keys(&args, &["artifact", "ops", "filename"])?;
-        let hash = required_artifact(&args)?;
+        reject_unknown_keys(&args, &["artifact", "path", "ops", "filename"])?;
         let ops_value = args.get("ops").ok_or_else(|| invalid("ops is required"))?;
         let ops: Vec<DocxOp> = serde_json::from_value(ops_value.clone())
             .map_err(|error| invalid(format!("ops is not a valid operation list: {error}")))?;
@@ -2430,22 +2843,26 @@ impl Tool for DocxEditTool {
                 ops.len()
             )));
         }
-        if !self.store.user_owns_artifact(&context.user_id, &hash)? {
-            return Err(SeraError::Forbidden(
-                "that artifact does not belong to this account".into(),
-            ));
-        }
-        let source = self.artifacts.load(&hash)?;
+        let (input, source_filename, source_hash) = if let Some(inbox) = &self.inbox {
+            resolve_docx_source(&self.artifacts, &self.store, inbox, &args, &context.user_id)?
+        } else {
+            let hash = required_artifact(&args)?;
+            if !self.store.user_owns_artifact(&context.user_id, &hash)? {
+                return Err(SeraError::Forbidden(
+                    "that artifact does not belong to this account".into(),
+                ));
+            }
+            let source = self.artifacts.load(&hash)?;
+            (source.bytes, source.filename, Some(source.hash))
+        };
         let filename = optional_filename(&args, || {
-            let stem = std::path::Path::new(&source.filename)
+            let stem = std::path::Path::new(&source_filename)
                 .file_stem()
                 .and_then(|value| value.to_str())
                 .unwrap_or("document");
             let stem: String = stem.chars().take(MAX_FILENAME_CHARS - 12).collect();
             format!("{stem}-edited.docx")
         })?;
-
-        let input = source.bytes;
         let (bytes, info, summaries) = tokio::task::spawn_blocking(move || {
             let mut document = load(&input)?;
             let summaries = apply_ops(&mut document, &ops)?;
@@ -2459,7 +2876,7 @@ impl Tool for DocxEditTool {
         let stored = self.artifacts.save(
             &bytes,
             &filename,
-            artifact_meta(&filename, Some(hash.clone())),
+            artifact_meta(&filename, source_hash.clone()),
         )?;
         self.store.record_audit(
             &context.actor,
@@ -2471,7 +2888,7 @@ impl Tool for DocxEditTool {
             None,
             Some(&json!({
                 "artifact_hash": stored.hash,
-                "source_artifact": hash,
+                "source_artifact": source_hash,
                 "operations": summaries.len(),
                 "blocks": info.block_count,
                 "images": info.images,
@@ -2480,7 +2897,7 @@ impl Tool for DocxEditTool {
 
         let result = json!({
             "artifact_hash": stored.hash,
-            "source_artifact": hash,
+            "source_artifact": source_hash,
             "filename": stored.filename,
             "blocks": info.block_count,
             "images": info.images,
@@ -2492,7 +2909,7 @@ impl Tool for DocxEditTool {
                 summaries.join("\n"),
                 stored.filename,
                 stored.hash,
-                hash,
+                source_hash.as_deref().unwrap_or("inbox"),
                 info.block_count,
                 info.images
             ),
@@ -3690,5 +4107,76 @@ mod tests {
             joined.contains("TextBox Fallback Note"),
             "missing <w:t> fallback: {joined}"
         );
+    }
+
+    #[tokio::test]
+    async fn edit_ops_and_inbox_path_preserve_runs_and_edit_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory(384).unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(dir.path().join("artifacts")).unwrap());
+        let inbox = dir.path().join("inbox");
+        let user_inbox = inbox.join(crate::store::ADMIN_USER_ID);
+        std::fs::create_dir_all(&user_inbox).unwrap();
+
+        let bytes = build(&DocxSpec {
+            title: "Contract".into(),
+            subtitle: None,
+            language: Some(Language::En),
+            blocks: vec![
+                DocxBlockSpec {
+                    kind: "paragraph".into(),
+                    level: None,
+                    text: Some("Client: OldCorp LLC".into()),
+                    items: vec![],
+                    header: vec![],
+                    rows: vec![],
+                },
+                DocxBlockSpec {
+                    kind: "table".into(),
+                    level: None,
+                    text: None,
+                    items: vec![],
+                    header: vec!["Item".into(), "Cost".into()],
+                    rows: vec![vec!["Setup".into(), "$100".into()]],
+                },
+            ],
+        })
+        .unwrap();
+        std::fs::write(user_inbox.join("contract.docx"), &bytes).unwrap();
+        let table_idx = load(&bytes)
+            .unwrap()
+            .body
+            .iter()
+            .position(|b| matches!(b.as_ref(), Block::Table(_)))
+            .unwrap();
+
+        let tool = DocxEditTool::new(artifacts.clone(), store.clone()).with_inbox(inbox);
+        let out = tool
+            .execute(
+                json!({
+                    "path": format!("{}/contract.docx", crate::store::ADMIN_USER_ID),
+                    "ops": [
+                        {"op": "find_replace", "find": "OldCorp", "replace": "NewCorp"},
+                        {"op": "set_table_cell", "index": table_idx, "row": 1, "col": 1, "text": "$250"},
+                        {"op": "add_table_row", "index": table_idx, "cells": ["Support", "$50"]},
+                        {"op": "delete_table_row", "index": table_idx, "row": 2},
+                        {"op": "insert_table", "index": 0, "headers": ["Phase", "Owner"], "rows": [["P1", "Alice"]]}
+                    ]
+                }),
+                &context("docx_edit"),
+            )
+            .await
+            .unwrap();
+        let hash = out.artifact_hash.unwrap();
+        let edited = artifacts.load(&hash).unwrap();
+        let pages = extract_section_pages(&edited.bytes, 10_000).unwrap();
+        let joined: String = pages
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("NewCorp LLC"), "{joined}");
+        assert!(joined.contains("$250"), "{joined}");
+        assert!(joined.contains("Alice"), "{joined}");
     }
 }

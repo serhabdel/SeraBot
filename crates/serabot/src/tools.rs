@@ -405,7 +405,7 @@ impl Tool for MemorySaveTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory_save".into(),
-            description: "Save a durable fact, preference, or note to the owner's memory store so all bots remember it across conversations and sessions.".into(),
+            description: "Save a durable fact, preference, or note to the owner's memory store. Set scope='general' (default) for cross-bot owner preferences/facts, or scope='bot' for this bot's own domain notes/learnings.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -422,6 +422,17 @@ impl Tool for MemorySaveTool {
                         "minimum": 0,
                         "maximum": 1,
                         "description": "Optional importance from 0 to 1 (default 0.5); higher facts are recalled first"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["general", "bot"],
+                        "description": "general (default, shared across all bots) or bot (private to this bot)"
+                    },
+                    "expires_in_days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "description": "Optional TTL in days for temporary context/deadlines"
                     }
                 },
                 "required": ["content"],
@@ -457,6 +468,24 @@ impl Tool for MemorySaveTool {
                 SeraError::Validation("importance must be a number between 0 and 1".into())
             })?,
         };
+        let scope = match args.get("scope").and_then(Value::as_str) {
+            None | Some("") => crate::memory::SCOPE_GENERAL,
+            Some(raw) => crate::memory::normalize_scope(raw)?,
+        };
+        let expires_at = match args.get("expires_in_days") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let days = v.as_i64().ok_or_else(|| {
+                    SeraError::Validation("expires_in_days must be a positive integer".into())
+                })?;
+                if !(1..=3650).contains(&days) {
+                    return Err(SeraError::Validation(
+                        "expires_in_days must be between 1 and 3650".into(),
+                    ));
+                }
+                Some(chrono::Utc::now() + chrono::Duration::days(days))
+            }
+        };
         reject_credential_text(content)?;
         let source = format!("chat:{}", context.bot);
         let candidate = crate::memory::Candidate {
@@ -468,6 +497,8 @@ impl Tool for MemorySaveTool {
             conversation_id: context.conversation_id.clone(),
             importance,
             status: crate::memory::STATUS_ACTIVE.into(),
+            scope: scope.into(),
+            expires_at,
         };
         // A repeat of a saved fact is reported, not stored twice; a near
         // repeat replaces the older wording (see `memory::write`).
@@ -485,6 +516,8 @@ impl Tool for MemorySaveTool {
                 "id": memory.id,
                 "kind": memory.kind,
                 "category": category,
+                "scope": memory.scope,
+                "expires_at": memory.expires_at,
                 "source": memory.source,
                 "outcome": outcome.label(),
             })),
@@ -493,6 +526,8 @@ impl Tool for MemorySaveTool {
             "id": memory.id,
             "content": memory.content,
             "category": category,
+            "scope": memory.scope,
+            "expires_at": memory.expires_at,
             "outcome": outcome.label(),
             "importance": memory.importance,
         });
@@ -529,7 +564,7 @@ impl Tool for MemoryListTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory_list".into(),
-            description: "List or search saved owner memories and facts across all conversations."
+            description: "List or search saved owner memories and facts (defaults to general + this bot's memories; pass scope='all' for cross-bot)."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -541,6 +576,11 @@ impl Tool for MemoryListTool {
                     "limit": {
                         "type": "integer",
                         "description": "Max memories to return (1..50, default 20)"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["visible", "general", "bot", "all"],
+                        "description": "visible (default: general + this bot), general, bot, or all"
                     }
                 },
                 "additionalProperties": false
@@ -550,6 +590,7 @@ impl Tool for MemoryListTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        let _ = crate::memory::expire_due(&self.store, &context.user_id);
         let limit = args
             .get("limit")
             .and_then(Value::as_u64)
@@ -560,20 +601,48 @@ impl Tool for MemoryListTool {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        // A query searches every active memory (not just the newest rows).
+        let scope_arg = args
+            .get("scope")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("visible");
+        let filter = match scope_arg {
+            "visible" => crate::memory::MemoryFilter {
+                scope: Some("visible".into()),
+                visible_bot: Some(context.bot.clone()),
+                ..Default::default()
+            },
+            "bot" => crate::memory::MemoryFilter {
+                scope: Some("bot".into()),
+                bot: Some(context.bot.clone()),
+                ..Default::default()
+            },
+            "general" => crate::memory::MemoryFilter {
+                scope: Some("general".into()),
+                ..Default::default()
+            },
+            "all" => crate::memory::MemoryFilter::default(),
+            other => {
+                return Err(SeraError::Validation(format!(
+                    "invalid scope '{other}'; expected visible, general, bot, or all"
+                )));
+            }
+        };
+        // A query searches every matching active memory (not just the newest rows).
         let memories: Vec<crate::memory::Memory> = match query {
             Some(q) => crate::memory::search_hybrid(
                 &self.store,
                 &context.user_id,
                 q,
-                &crate::memory::MemoryFilter::default(),
+                &filter,
                 limit,
                 &semantic_scores(self.semantic.as_ref(), &self.store, &context.user_id, q).await,
             )?
             .into_iter()
             .map(|item| item.memory)
             .collect(),
-            None => crate::memory::list(&self.store, &context.user_id, limit)?,
+            None => crate::memory::list_page(&self.store, &context.user_id, &filter, 0, limit)?,
         };
         let result = json!({
             "memories": memories.into_iter().map(|m| json!({
@@ -581,6 +650,9 @@ impl Tool for MemoryListTool {
                 "content": m.content,
                 "category": m.category,
                 "origin": m.origin,
+                "scope": m.scope,
+                "bot": m.bot,
+                "expires_at": m.expires_at,
                 "created_at": m.created_at,
             })).collect::<Vec<_>>()
         });
@@ -679,7 +751,7 @@ impl Tool for MemorySearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory_search".into(),
-            description: "Search the owner's saved and learned facts by keyword across all of their memories, including old ones. Use it when the owner refers to something they told you before.".into(),
+            description: "Search the owner's saved and learned facts by keyword and semantic similarity (defaults to general + this bot's memories; pass scope='all' for cross-bot lookup).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -690,6 +762,11 @@ impl Tool for MemorySearchTool {
                     "limit": {
                         "type": "integer",
                         "description": "Max memories to return (1..20, default 8)"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["visible", "general", "bot", "all"],
+                        "description": "visible (default: general + this bot), general, bot, or all"
                     }
                 },
                 "required": ["query"],
@@ -700,6 +777,7 @@ impl Tool for MemorySearchTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        let _ = crate::memory::expire_due(&self.store, &context.user_id);
         let query = args
             .get("query")
             .and_then(Value::as_str)
@@ -714,13 +792,41 @@ impl Tool for MemorySearchTool {
             .and_then(Value::as_u64)
             .unwrap_or(8)
             .clamp(1, 20) as usize;
+        let scope_arg = args
+            .get("scope")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("visible");
+        let filter = match scope_arg {
+            "visible" => crate::memory::MemoryFilter {
+                scope: Some("visible".into()),
+                visible_bot: Some(context.bot.clone()),
+                ..Default::default()
+            },
+            "bot" => crate::memory::MemoryFilter {
+                scope: Some("bot".into()),
+                bot: Some(context.bot.clone()),
+                ..Default::default()
+            },
+            "general" => crate::memory::MemoryFilter {
+                scope: Some("general".into()),
+                ..Default::default()
+            },
+            "all" => crate::memory::MemoryFilter::default(),
+            other => {
+                return Err(SeraError::Validation(format!(
+                    "invalid scope '{other}'; expected visible, general, bot, or all"
+                )));
+            }
+        };
         let semantic =
             semantic_scores(self.semantic.as_ref(), &self.store, &context.user_id, query).await;
         let hits = crate::memory::search_hybrid(
             &self.store,
             &context.user_id,
             query,
-            &crate::memory::MemoryFilter::default(),
+            &filter,
             limit,
             &semantic,
         )?;
@@ -730,8 +836,10 @@ impl Tool for MemorySearchTool {
                 "content": hit.memory.content,
                 "kind": hit.memory.kind,
                 "origin": hit.memory.origin,
+                "scope": hit.memory.scope,
                 "bot": hit.memory.bot,
                 "importance": hit.memory.importance,
+                "expires_at": hit.memory.expires_at,
                 "updated_at": hit.memory.updated_at,
             })).collect::<Vec<_>>()
         });
@@ -758,7 +866,7 @@ impl Tool for MemoryUpdateTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory_update".into(),
-            description: "Correct the wording of one saved owner memory by its id, when the owner changes or corrects a fact. Keeps the id, kind and origin; it does not delete.".into(),
+            description: "Correct or update a saved owner memory by its id (content, importance, scope, or TTL). Keeps the id, kind and origin; it does not delete.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -768,10 +876,27 @@ impl Tool for MemoryUpdateTool {
                     },
                     "content": {
                         "type": "string",
-                        "description": "The corrected fact (max 2000 chars)"
+                        "description": "Optional corrected fact (max 2000 chars)"
+                    },
+                    "importance": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "Optional updated importance (0..1)"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["general", "bot"],
+                        "description": "Optional updated scope (general or bot)"
+                    },
+                    "expires_in_days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "description": "Optional TTL in days from now"
                     }
                 },
-                "required": ["id", "content"],
+                "required": ["id"],
                 "additionalProperties": false
             }),
             external_effect: false,
@@ -785,17 +910,62 @@ impl Tool for MemoryUpdateTool {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| SeraError::Validation("id is required".into()))?;
-        let content = args
-            .get("content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| SeraError::Validation("content is required".into()))?;
-        if content.chars().count() > 2000 {
+        let content = match args.get("content") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| SeraError::Validation("content must be a string".into()))?;
+                if s.chars().count() > 2000 {
+                    return Err(SeraError::Validation(
+                        "content exceeds 2000 characters".into(),
+                    ));
+                }
+                reject_credential_text(s)?;
+                Some(s.to_owned())
+            }
+        };
+        let importance = match args.get("importance") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_f64().ok_or_else(|| {
+                SeraError::Validation("importance must be a number between 0 and 1".into())
+            })?),
+        };
+        let scope = match args.get("scope").and_then(Value::as_str) {
+            None | Some("") => None,
+            Some(raw) => Some(crate::memory::normalize_scope(raw)?.to_owned()),
+        };
+        let expires_at = match args.get("expires_in_days") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let days = v.as_i64().ok_or_else(|| {
+                    SeraError::Validation("expires_in_days must be a positive integer".into())
+                })?;
+                if !(1..=3650).contains(&days) {
+                    return Err(SeraError::Validation(
+                        "expires_in_days must be between 1 and 3650".into(),
+                    ));
+                }
+                Some(chrono::Utc::now() + chrono::Duration::days(days))
+            }
+        };
+        if content.is_none() && importance.is_none() && scope.is_none() && expires_at.is_none() {
             return Err(SeraError::Validation(
-                "content exceeds 2000 characters".into(),
+                "at least one of content, importance, scope, or expires_in_days is required".into(),
             ));
         }
-        reject_credential_text(content)?;
-        let memory = crate::memory::update_content(&self.store, &context.user_id, id, content)?;
+        let memory = crate::memory::update(
+            &self.store,
+            &context.user_id,
+            id,
+            &crate::memory::MemoryPatch {
+                content,
+                importance,
+                scope,
+                expires_at,
+                ..Default::default()
+            },
+        )?;
         self.store.record_audit(
             &context.actor,
             "memory.updated",
@@ -804,13 +974,83 @@ impl Tool for MemoryUpdateTool {
             None,
             None,
             None,
-            Some(&json!({"id": memory.id})),
+            Some(&json!({"id": memory.id, "scope": memory.scope})),
         )?;
         let result = json!({
             "id": memory.id,
             "content": memory.content,
+            "scope": memory.scope,
+            "importance": memory.importance,
+            "expires_at": memory.expires_at,
             "updated": true,
         });
+        Ok(ToolOutput {
+            content: serde_json::to_string(&result)?,
+            data: Some(result),
+            ..ToolOutput::default()
+        })
+    }
+}
+
+pub struct MemoryConsolidateTool {
+    store: Store,
+}
+
+impl MemoryConsolidateTool {
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
+#[async_trait]
+impl Tool for MemoryConsolidateTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "memory_consolidate".into(),
+            description: "Run memory self-maintenance for the acting user: expire due temporary facts, deduplicate near-identical active memories within the same scope, and decay stale low-importance extracted facts.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "enum": ["visible", "all"],
+                        "description": "visible (default: general + this bot) or all"
+                    }
+                },
+                "additionalProperties": false
+            }),
+            external_effect: false,
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        let scope = args
+            .get("scope")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("visible");
+        let bot_filter = match scope {
+            "visible" => Some(context.bot.as_str()),
+            "all" => None,
+            other => {
+                return Err(SeraError::Validation(format!(
+                    "invalid scope '{other}'; expected visible or all"
+                )));
+            }
+        };
+        let report = crate::memory::consolidate(&self.store, &context.user_id, bot_filter)?;
+        self.store.record_audit(
+            &context.actor,
+            "memory.consolidated",
+            Some("memory_consolidate"),
+            context.task_id.as_deref(),
+            None,
+            None,
+            None,
+            Some(&json!(report)),
+        )?;
+        let result = json!(report);
         Ok(ToolOutput {
             content: serde_json::to_string(&result)?,
             data: Some(result),
@@ -851,6 +1091,7 @@ pub fn register_memory_tools(
     registry.register(MemoryListTool::new(store.clone()).with_semantic(semantic.clone()))?;
     registry.register(MemorySearchTool::new(store.clone()).with_semantic(semantic))?;
     registry.register(MemoryUpdateTool::new(store.clone()))?;
+    registry.register(MemoryConsolidateTool::new(store.clone()))?;
     registry.register(crate::plans::PlanUpdateTool::new(store.clone()))?;
     registry.register(MemoryDeleteTool::new(store.clone()))?;
     registry.register(crate::plans::YoloToggleTool::new(store.clone()))?;
@@ -900,6 +1141,9 @@ impl Tool for ConversationLibraryTool {
         let artifacts = self
             .store
             .list_conversation_library(&context.user_id, conversation_id)?;
+        let attachments =
+            self.store
+                .chat_attachments_in(&context.user_id, &[conversation_id.to_owned()], 50)?;
         let media_jobs = self
             .store
             .list_media_jobs(&context.user_id, conversation_id)?;
@@ -907,6 +1151,18 @@ impl Tool for ConversationLibraryTool {
             .store
             .list_local_file_destinations(&context.user_id, conversation_id)?;
         let data = json!({
+            "attachments": attachments
+                .iter()
+                .map(|att| json!({
+                    "id": att.id,
+                    "filename": att.filename,
+                    "mime": att.mime,
+                    "size_bytes": att.size_bytes,
+                    "artifact_hash": att.artifact_hash,
+                    "inbox_path": att.rel_path,
+                    "created_at": att.created_at,
+                }))
+                .collect::<Vec<_>>(),
             "artifacts": artifacts,
             "media_jobs": media_jobs
                 .iter()
@@ -973,6 +1229,7 @@ pub fn known_tool_names() -> Vec<&'static str> {
         "memory_list",
         "memory_search",
         "memory_update",
+        "memory_consolidate",
         "memory_delete",
         "plan_update",
         "ask_user",
@@ -986,6 +1243,7 @@ pub fn known_tool_names() -> Vec<&'static str> {
         "pdf_stamp",
         "pdf_forms",
         "pdf_build",
+        "pdf_patch",
         "image_inspect",
         "image_resize",
         "image_convert",
@@ -1154,11 +1412,10 @@ pub fn register_pdf_tools(
         store.clone(),
         inbox.clone(),
     )?)?;
-    registry.register(crate::pdf_ops::PdfReadTool::new(
-        artifacts.clone(),
-        store.clone(),
-        inbox.clone(),
-    )?)?;
+    registry.register(
+        crate::pdf_ops::PdfReadTool::new(artifacts.clone(), store.clone(), inbox.clone())?
+            .with_config(config.clone()),
+    )?;
     registry.register(crate::pdf_ops::PdfEditTool::new(
         artifacts.clone(),
         store.clone(),
@@ -1184,11 +1441,17 @@ pub fn register_pdf_tools(
         artifacts.clone(),
         store.clone(),
         policy.clone(),
-        inbox,
+        inbox.clone(),
     )?)?;
     registry.register(crate::pdf_reportlab::PdfBuildTool::new(
-        artifacts, store, policy, config,
+        artifacts.clone(),
+        store.clone(),
+        policy.clone(),
+        config.clone(),
     ))?;
+    registry.register(crate::pdf_reportlab::PdfPatchTool::new(
+        artifacts, store, policy, config, inbox,
+    )?)?;
     Ok(())
 }
 
@@ -1206,7 +1469,8 @@ pub fn register_workbook_tools(
         store.clone(),
         inbox.clone(),
     )?)?;
-    registry.register(XlsxEditTool::new(artifacts.clone(), store.clone()))?;
+    registry
+        .register(XlsxEditTool::new(artifacts.clone(), store.clone()).with_inbox(inbox.clone()))?;
     registry.register(XlsxInspectTool::new(
         artifacts.clone(),
         store.clone(),
@@ -1239,13 +1503,13 @@ pub fn register_pptx_tools(
     registry.register(crate::pptx_ops::PptxReadTool::new(
         artifacts.clone(),
         store.clone(),
-        inbox,
+        inbox.clone(),
     )?)?;
-    registry.register(crate::pptx_ops::PptxInspectTool::new(
-        artifacts.clone(),
-        store.clone(),
-    ))?;
-    registry.register(crate::pptx_ops::PptxEditTool::new(artifacts, store))?;
+    registry.register(
+        crate::pptx_ops::PptxInspectTool::new(artifacts.clone(), store.clone())
+            .with_inbox(inbox.clone()),
+    )?;
+    registry.register(crate::pptx_ops::PptxEditTool::new(artifacts, store).with_inbox(inbox))?;
     Ok(())
 }
 
@@ -1273,10 +1537,10 @@ pub fn register_docx_tools(
         inbox.clone(),
     )?)?;
     let store_for_report = store.clone();
-    registry.register(crate::docx_ops::DocxEditTool::new(
-        artifacts.clone(),
-        store.clone(),
-    ))?;
+    registry.register(
+        crate::docx_ops::DocxEditTool::new(artifacts.clone(), store.clone())
+            .with_inbox(inbox.clone()),
+    )?;
     registry.register(crate::docx_ops::DocxInspectTool::new(
         artifacts.clone(),
         store.clone(),

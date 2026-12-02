@@ -27,6 +27,9 @@ pub(super) struct MemoryListQuery {
     /// `true`, `false`, `1`, or `0`. Absent lists both.
     #[serde(default)]
     pinned: Option<String>,
+    /// `general`, `bot`, or `all` (default: any scope).
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn pinned_filter(value: Option<&str>) -> Result<Option<bool>> {
@@ -50,6 +53,8 @@ pub(super) async fn list_memories(
         bot: query.bot.clone(),
         category: query.category.clone(),
         pinned: pinned_filter(query.pinned.as_deref())?,
+        scope: query.scope.clone(),
+        visible_bot: None,
     };
     let needle = query
         .q
