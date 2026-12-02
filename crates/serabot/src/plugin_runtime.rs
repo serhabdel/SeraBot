@@ -1195,9 +1195,25 @@ mod tests {
     async fn an_unset_up_plugin_is_not_reached() {
         let (tools, store, user) = fixture();
         store
-            .marketplace_install_insert(&user, "firecrawl", "0.1.0")
+            .marketplace_install_insert(&user, "brave-search", "0.1.0")
             .unwrap();
         // No key is stored, so the call fails before any request or DNS lookup.
+        let brave = catalog()
+            .into_iter()
+            .find(|plugin| plugin.slug == "brave-search")
+            .expect("brave-search manifest");
+        let error = tools
+            .credential(&user, &brave, &brave.apps[0], None)
+            .await
+            .err()
+            .unwrap()
+            .error;
+        assert!(error.to_string().contains("not set up"), "{error}");
+
+        // OAuth plugins fail with "needs sign-in" before any request or DNS lookup.
+        store
+            .marketplace_install_insert(&user, "firecrawl", "0.1.0")
+            .unwrap();
         let manifest = firecrawl();
         let error = tools
             .credential(&user, &manifest, &manifest.apps[0], None)
@@ -1205,7 +1221,7 @@ mod tests {
             .err()
             .unwrap()
             .error;
-        assert!(error.to_string().contains("not set up"), "{error}");
+        assert!(error.to_string().contains("needs sign-in"), "{error}");
         assert!(tools.specs_for(&user).await.is_empty());
     }
 
