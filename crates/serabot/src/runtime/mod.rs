@@ -183,6 +183,9 @@ struct TurnState {
     /// One short line per tool step this turn ran, for the persisted digest.
     #[serde(default)]
     tool_digest: Vec<String>,
+    /// On-demand tool packs active during this turn (`v0.74.46`).
+    #[serde(default)]
+    loaded_packs: std::collections::BTreeSet<String>,
 }
 
 /// One effectful tool call whose outcome is already stored, so a retried turn
@@ -689,8 +692,10 @@ fn one_line(description: &str) -> String {
 /// The per-turn notice body: every tool with a one-line description, browser
 /// tools and `vault_list` grouped under a short browser line.
 fn render_tool_list(tools: &[ToolSpec]) -> String {
+    let mut sorted: Vec<&ToolSpec> = tools.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
     let mut lines = Vec::new();
-    let browser: Vec<&str> = tools
+    let browser: Vec<&str> = sorted
         .iter()
         .filter(|tool| tool.name.starts_with("browser_") || tool.name == "vault_list")
         .map(|tool| tool.name.as_str())
@@ -701,7 +706,7 @@ fn render_tool_list(tools: &[ToolSpec]) -> String {
             browser.join(", ")
         ));
     }
-    for tool in tools {
+    for tool in sorted {
         if tool.name.starts_with("browser_") || tool.name == "vault_list" {
             continue;
         }
@@ -753,10 +758,26 @@ fn upsert_app_notice(messages: &mut Vec<LlmMessage>, notes: &[String]) {
     }
 }
 
-fn upsert_tool_notice(messages: &mut Vec<LlmMessage>, tools: &[ToolSpec]) {
+fn upsert_tool_notice(
+    messages: &mut Vec<LlmMessage>,
+    tools: &[ToolSpec],
+    unloaded_packs: &[&crate::tool_packs::ToolPack],
+) {
     let tool_list = render_tool_list(tools);
+    let pack_hint = if unloaded_packs.is_empty() {
+        String::new()
+    } else {
+        let items: Vec<String> = unloaded_packs
+            .iter()
+            .map(|p| format!("{} ({})", p.id, p.description))
+            .collect();
+        format!(
+            "\nAdditional on-demand tool packs available via pack_load: {}.",
+            items.join("; ")
+        )
+    };
     let content = format!(
-        "{TOOL_NOTICE_PREFIX}\n{tool_list}\nThis list is authoritative for the current turn and overrides any earlier assistant statement in the conversation about which tools exist. If the owner asks which tools are available, answer only from this list. These tools are callable now; use them on your own judgement. Only tools marked [needs owner approval] wait for the owner; for those, request the approval instead of saying the tool is unavailable."
+        "{TOOL_NOTICE_PREFIX}\n{tool_list}{pack_hint}\nThis list is authoritative for the current turn and overrides any earlier assistant statement in the conversation about which tools exist. If the owner asks which tools are available, answer only from this list. These tools are callable now; use them on your own judgement. Only tools marked [needs owner approval] wait for the owner; for those, request the approval instead of saying the tool is unavailable."
     );
     if let Some(existing) = messages.iter_mut().find(|message| {
         message.role == Role::System
@@ -765,7 +786,9 @@ fn upsert_tool_notice(messages: &mut Vec<LlmMessage>, tools: &[ToolSpec]) {
                 .as_deref()
                 .is_some_and(|text| text.starts_with(TOOL_NOTICE_PREFIX))
     }) {
-        existing.content = Some(content);
+        if existing.content.as_deref() != Some(content.as_str()) {
+            existing.content = Some(content);
+        }
     } else {
         messages.insert(1, LlmMessage::system(content));
     }

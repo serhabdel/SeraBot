@@ -269,6 +269,8 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
         os.environ[server.CLI_PATH_ENV_VAR] = ""
         server._pending_auth_flows.clear()
         server._last_rate_limits.clear()
+        server._session_pool.clear()
+        server._pool_stats.update({"hits": 0, "misses": 0, "evictions": 0})
         # Turns scrub os.environ; put the whole environment back afterwards.
         env_guard = patch.dict(os.environ)
         env_guard.start()
@@ -279,6 +281,7 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self) -> None:
         server._last_rate_limits.clear()
+        server._session_pool.clear()
         for fid in list(server._pending_auth_flows):
             fl = server._pending_auth_flows.pop(fid, None)
             if fl is not None:
@@ -1395,6 +1398,214 @@ class TestClaudeGateway(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(status, 401)
         self.assertEqual(body["code"], "needs_reauth")
+
+    async def test_max_turns_is_one_and_tool_calls_keep_cache_usage(self) -> None:
+        seen_options: list[_FakeClaudeAgentOptions] = []
+
+        async def fake_query(*, prompt: str, options: _FakeClaudeAgentOptions):
+            seen_options.append(options)
+            yield _FakeAssistantMessage(
+                content=[
+                    _FakeToolUseBlock(
+                        id="toolu_1",
+                        name="mcp__serabot__ping",
+                        input={"host": "1.1.1.1"},
+                    )
+                ]
+            )
+            yield _FakeResultMessage(
+                subtype="error_max_turns",
+                usage={
+                    "input_tokens": 50,
+                    "cache_creation_input_tokens": 200,
+                    "cache_read_input_tokens": 1800,
+                    "output_tokens": 25,
+                },
+            )
+
+        mock_sdk = _build_mock_sdk(fake_query)
+        with patch.dict(sys.modules, {"claude_agent_sdk": mock_sdk}):
+            status, body = await _asgi_request(
+                "POST",
+                "/v1/turn",
+                headers={"Authorization": "Bearer test-secret-token-123"},
+                json_body={
+                    "messages": [{"role": "user", "content": "Ping host"}],
+                    "tools": [{"name": "ping", "description": "Ping", "parameters": {}}],
+                },
+            )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(seen_options[0].max_turns, 1)
+        self.assertEqual(body["finish_reason"], "tool_use")
+        self.assertEqual(body["usage"]["cache_read_input_tokens"], 1800)
+        self.assertEqual(body["usage"]["cache_creation_input_tokens"], 200)
+
+    async def test_ephemeral_turn_sets_skip_prompt_history_and_bypasses_pool(self) -> None:
+        seen_options: list[_FakeClaudeAgentOptions] = []
+
+        async def fake_query(*, prompt: str, options: _FakeClaudeAgentOptions):
+            seen_options.append(options)
+            yield _FakeAssistantMessage(content=[_FakeTextBlock(text="ok")])
+            yield _FakeResultMessage(subtype="success", usage={"input_tokens": 5, "output_tokens": 2})
+
+        mock_sdk = _build_mock_sdk(fake_query)
+        with patch.dict(sys.modules, {"claude_agent_sdk": mock_sdk}):
+            status, body = await _asgi_request(
+                "POST",
+                "/v1/turn",
+                headers={"Authorization": "Bearer test-secret-token-123"},
+                json_body={
+                    "messages": [{"role": "user", "content": "extract"}],
+                    "session_key": "dir:main",
+                    "ephemeral": True,
+                },
+            )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["content"], "ok")
+        self.assertEqual(seen_options[0].env.get("CLAUDE_CODE_SKIP_PROMPT_HISTORY"), "1")
+        self.assertEqual(len(server._session_pool), 0)
+
+    async def test_warm_sdk_client_pool_reuses_session_for_deltas_and_evicts_on_change(self) -> None:
+        created_clients: list[Any] = []
+
+        class FakeClient:
+            def __init__(self, *, options: _FakeClaudeAgentOptions) -> None:
+                self.options = options
+                self.queries: list[str] = []
+                self.connected = False
+                self.disconnected = False
+                self._step = 0
+                created_clients.append(self)
+
+            async def connect(self) -> None:
+                self.connected = True
+
+            async def disconnect(self) -> None:
+                self.disconnected = True
+
+            async def query(self, prompt: str) -> None:
+                self.queries.append(prompt)
+                self._step += 1
+
+            async def receive_response(self):
+                if self._step == 1:
+                    yield _FakeAssistantMessage(
+                        content=[
+                            _FakeToolUseBlock(
+                                id="call_abc",
+                                name="mcp__serabot__lookup",
+                                input={"q": "price"},
+                            )
+                        ]
+                    )
+                    yield _FakeResultMessage(
+                        subtype="error_max_turns",
+                        usage={"input_tokens": 100, "cache_creation_input_tokens": 900, "output_tokens": 20},
+                    )
+                else:
+                    yield _FakeAssistantMessage(content=[_FakeTextBlock(text="It costs $10.")])
+                    yield _FakeResultMessage(
+                        subtype="success",
+                        usage={"input_tokens": 15, "cache_read_input_tokens": 980, "output_tokens": 12},
+                    )
+
+        mock_sdk = _build_mock_sdk(lambda **_: None)
+        mock_sdk.ClaudeSDKClient = FakeClient
+        headers = {"Authorization": "Bearer test-secret-token-123"}
+        tools = [{"name": "lookup", "description": "Look up", "parameters": {}}]
+
+        with patch.dict(sys.modules, {"claude_agent_sdk": mock_sdk}):
+            # Step 1: initial user message creates a warm pooled session.
+            s1, b1 = await _asgi_request(
+                "POST",
+                "/v1/turn",
+                headers=headers,
+                json_body={
+                    "model": "claude-sonnet-4-6",
+                    "system": "Be helpful.",
+                    "session_key": "dir:main",
+                    "messages": [{"role": "user", "content": "Check price"}],
+                    "tools": tools,
+                },
+            )
+            self.assertEqual(s1, 200)
+            self.assertEqual(b1["finish_reason"], "tool_use")
+            self.assertEqual(len(created_clients), 1)
+            self.assertTrue(created_clients[0].connected)
+            self.assertEqual(created_clients[0].options.max_turns, 1)
+
+            # Step 2: tool result appended -> reuses same client and sends ONLY the delta!
+            s2, b2 = await _asgi_request(
+                "POST",
+                "/v1/turn",
+                headers=headers,
+                json_body={
+                    "model": "claude-sonnet-4-6",
+                    "system": "Be helpful.",
+                    "session_key": "dir:main",
+                    "messages": [
+                        {"role": "user", "content": "Check price"},
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {"id": "call_abc", "name": "lookup", "arguments": {"q": "price"}}
+                            ],
+                        },
+                        {"role": "tool", "tool_call_id": "call_abc", "content": "USD 10"},
+                    ],
+                    "tools": tools,
+                },
+            )
+            self.assertEqual(s2, 200)
+            self.assertEqual(b2["content"], "It costs $10.")
+            self.assertEqual(b2["usage"]["cache_read_input_tokens"], 980)
+            self.assertEqual(len(created_clients), 1)
+            self.assertEqual(len(created_clients[0].queries), 2)
+            # Only tool output delta sent on step 2, NOT full history!
+            self.assertNotIn("Check price", created_clients[0].queries[1])
+            self.assertIn("USD 10", created_clients[0].queries[1])
+
+            # Check /v1/stats reports the cache hit.
+            st, stats_body = await _asgi_request("GET", "/v1/stats", headers=headers)
+            self.assertEqual(st, 200)
+            self.assertEqual(stats_body["hits"], 1)
+            self.assertEqual(stats_body["active_sessions"], 1)
+
+            # Different profile isolates cleanly into its own pooled session.
+            s3, _ = await _asgi_request(
+                "POST",
+                "/v1/turn",
+                headers={**headers, "X-Claude-Profile": "acct_other"},
+                json_body={
+                    "model": "claude-sonnet-4-6",
+                    "system": "Be helpful.",
+                    "session_key": "dir:main",
+                    "messages": [{"role": "user", "content": "Hi"}],
+                    "tools": tools,
+                },
+            )
+            self.assertEqual(s3, 200)
+            self.assertEqual(len(created_clients), 2)
+
+            # System prompt change on default profile evicts and disconnects old session.
+            s4, _ = await _asgi_request(
+                "POST",
+                "/v1/turn",
+                headers=headers,
+                json_body={
+                    "model": "claude-sonnet-4-6",
+                    "system": "New rules.",
+                    "session_key": "dir:main",
+                    "messages": [{"role": "user", "content": "Hi"}],
+                    "tools": tools,
+                },
+            )
+            self.assertEqual(s4, 200)
+            self.assertEqual(len(created_clients), 3)
+            self.assertTrue(created_clients[0].disconnected)
 
 
 if __name__ == "__main__":

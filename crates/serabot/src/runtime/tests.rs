@@ -24,10 +24,13 @@ fn tool_notice_describes_tools_and_groups_browser() {
             spec("vault_list", "List vault names."),
             spec("memory_delete", "Delete a memory."),
         ],
+        &[],
     );
     let text = messages[1].content.as_deref().unwrap();
     assert!(text.contains("- rag_search: Search private documents\n"));
-    assert!(text.contains("You can control a real web browser on the server: browser_navigate, browser_click, vault_list"));
+    assert!(text.contains(
+        "You can control a real web browser on the server: browser_click, browser_navigate, vault_list"
+    ));
     assert!(text.contains("never write them in a reply to the user"));
     assert!(!text.contains("- browser_navigate:"));
     assert!(text.contains("- memory_delete: Delete a memory [needs owner approval]"));
@@ -43,6 +46,7 @@ fn tool_notice_is_refreshed_not_duplicated() {
     upsert_tool_notice(
         &mut messages,
         &[spec("rag_search", "Search private documents. More text.")],
+        &[],
     );
     let notices = messages
         .iter()
@@ -65,6 +69,7 @@ fn tool_notice_inserted_after_first_system_message_when_absent() {
     upsert_tool_notice(
         &mut messages,
         &[spec("rag_search", "Search private documents. More text.")],
+        &[],
     );
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[1].role, Role::System);
@@ -5260,4 +5265,84 @@ async fn attached_turn_links_attachments_before_reply_finishes() {
 
     let outcome = runtime.run_turn(&claimed).await.unwrap();
     assert_eq!(outcome, TurnOutcome::Completed);
+}
+
+#[test]
+fn system_prompt_static_prefix_before_split_is_stable_across_dynamic_state() {
+    let notifier = Arc::new(Capture::default());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (runtime, store) = setup("http://127.0.0.1:1", notifier, calls);
+    let owner = admin(&store);
+    store
+        .create_conversation(&owner, "dir:main", "direct", None)
+        .unwrap();
+    let bot_loaded = bot();
+
+    let first = runtime.system_prompt(&owner, "dir:main", &bot_loaded, false, &[], "MEMORY ALPHA");
+    let (prefix1, dyn1) = first
+        .split_once(crate::wire::anthropic::SYSTEM_CACHE_SPLIT)
+        .expect("system_prompt emits cache split marker");
+
+    let msg = store
+        .append_message(
+            &owner,
+            "dir:main",
+            None,
+            Role::User,
+            "Pinned deadline tomorrow",
+        )
+        .unwrap();
+    store.pin_message(&owner, "dir:main", &msg.id).unwrap();
+
+    let second = runtime.system_prompt(&owner, "dir:main", &bot_loaded, false, &[], "MEMORY BETA");
+    let (prefix2, dyn2) = second
+        .split_once(crate::wire::anthropic::SYSTEM_CACHE_SPLIT)
+        .expect("system_prompt emits cache split marker");
+
+    assert_eq!(prefix1, prefix2);
+    assert_ne!(dyn1, dyn2);
+    assert!(dyn2.contains("Pinned deadline tomorrow"));
+    assert!(dyn2.contains("MEMORY BETA"));
+}
+
+#[test]
+fn background_selection_prefers_haiku_for_claude_and_respects_flag() {
+    let notifier = Arc::new(Capture::default());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (runtime, store) = setup("http://127.0.0.1:1", notifier, calls);
+    let owner = admin(&store);
+
+    let mut cfg = (*runtime.config).clone();
+    cfg.llm.kind = "anthropic".into();
+    cfg.llm.model = "claude-sonnet-4-5".into();
+    cfg.llm.models = vec!["claude-sonnet-4-5".into(), "claude-haiku-4-5".into()];
+    cfg.memory.fast_background_model = true;
+    let runtime_fast = restart(&runtime, cfg.clone(), vec![bot()]);
+
+    let sonnet = crate::model_router::ModelSelection {
+        provider: "default".into(),
+        model: "claude-sonnet-4-5".into(),
+        account: None,
+    };
+    let (eff, fallback) = runtime_fast.background_selection(&owner, sonnet.clone());
+    assert_eq!(eff.model, "claude-haiku-4-5");
+    assert_eq!(
+        fallback.as_ref().map(|f| f.model.as_str()),
+        Some("claude-sonnet-4-5")
+    );
+
+    let haiku = crate::model_router::ModelSelection {
+        provider: "default".into(),
+        model: "claude-haiku-4-5".into(),
+        account: None,
+    };
+    let (eff_h, fb_h) = runtime_fast.background_selection(&owner, haiku);
+    assert_eq!(eff_h.model, "claude-haiku-4-5");
+    assert!(fb_h.is_none());
+
+    cfg.memory.fast_background_model = false;
+    let runtime_off = restart(&runtime, cfg, vec![bot()]);
+    let (eff_off, fb_off) = runtime_off.background_selection(&owner, sonnet);
+    assert_eq!(eff_off.model, "claude-sonnet-4-5");
+    assert!(fb_off.is_none());
 }

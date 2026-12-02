@@ -1079,6 +1079,7 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         &mut registry,
         SkillRuntime::new(catalog, fleet.clone(), store.clone()),
     )?;
+    serabot::tool_packs::register_pack_tools(&mut registry)?;
     registry.register(
         serabot::delegate::DelegateTool::new(store.clone(), fleet.clone(), router.clone())
             .with_child_daily_limit(config.users.child_daily_limit),

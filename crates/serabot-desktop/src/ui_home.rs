@@ -1,13 +1,25 @@
-//! Home / Today Command Center (v0.74.43).
+//! Home / Today Command Center (v0.74.43; elevated UI + plan quota strip v0.74.46).
 //!
 //! Pinned at the top of the nav rail while Chat remains the default launch
 //! destination. Surfaces pending approvals, active runs, unread mail,
-//! recent chats, and quick-launch actions in one calm overview.
+//! recent chats, connected plan quotas, and quick-launch actions in one calm overview.
 
 use dioxus::prelude::*;
+use serabot_desktop::provider_accounts::{QuotaView, quota_view};
 use serabot_desktop::session::{Section, Session, SettingsSection};
+use serabot_desktop::theme::Tone;
 
-use crate::ui::Icon;
+use crate::ui::{Icon, human_provider};
+
+#[derive(Clone, PartialEq)]
+struct HomeQuotaItem {
+    provider_label: String,
+    account_label: String,
+    percent_used: u32,
+    detail: String,
+    resets_at: Option<String>,
+    tone: Tone,
+}
 
 #[component]
 pub fn HomeView(session: Signal<Session>) -> Element {
@@ -20,6 +32,7 @@ pub fn HomeView(session: Signal<Session>) -> Element {
         mail_unread,
         open_tasks,
         usage_report,
+        quotas,
     ) = {
         let s = session.read();
         let name = s
@@ -43,6 +56,23 @@ pub fn HomeView(session: Signal<Session>) -> Element {
             .iter()
             .filter(|t| t.status != "done" && t.status != "completed")
             .count();
+        let mut quotas = Vec::new();
+        for provider in &s.state.providers {
+            for account in &provider.accounts {
+                if let Some(ref raw_quota) = account.quota
+                    && let Some(QuotaView::Meter(meter)) = quota_view(raw_quota)
+                {
+                    quotas.push(HomeQuotaItem {
+                        provider_label: human_provider(&provider.id),
+                        account_label: account.label.clone(),
+                        percent_used: meter.percent_used,
+                        detail: meter.label,
+                        resets_at: meter.resets_at,
+                        tone: meter.tone,
+                    });
+                }
+            }
+        }
         (
             name,
             s.state.approvals.clone(),
@@ -56,14 +86,15 @@ pub fn HomeView(session: Signal<Session>) -> Element {
             *crate::ui_mail_actions::MAIL_UNREAD.read(),
             open_tasks,
             s.state.usage.clone(),
+            quotas,
         )
     };
 
     rsx! {
         div { class: "page home-page",
-            header { class: "page-head",
+            header { class: "page-head home-hero",
                 div { class: "page-head-copy",
-                    h1 { "Today — {display_name}" }
+                    h1 { "Today \u{2014} {display_name}" }
                     p { class: "caption", "Everything waiting for you across chats, approvals, mail, and tasks." }
                 }
                 div { class: "page-head-actions",
@@ -93,7 +124,7 @@ pub fn HomeView(session: Signal<Session>) -> Element {
 
             div { class: "home-stats-grid",
                 button {
-                    class: "stat-tile",
+                    class: if approvals.is_empty() { "stat-tile" } else { "stat-tile is-attention" },
                     r#type: "button",
                     onclick: move |_| session.write().open_settings_section(SettingsSection::Safety),
                     span { class: "stat-label", "Pending approvals" }
@@ -222,10 +253,10 @@ pub fn HomeView(session: Signal<Session>) -> Element {
                 }
             }
 
-            if let Some(usage) = usage_report {
-                section { class: "card home-card",
+            if usage_report.is_some() || !quotas.is_empty() {
+                section { class: "card home-card home-snapshot-card",
                     div { class: "card-head",
-                        h2 { "Usage Snapshot" }
+                        h2 { "Usage & Plan Quota" }
                         button {
                             class: "btn ghost sm",
                             r#type: "button",
@@ -233,8 +264,39 @@ pub fn HomeView(session: Signal<Session>) -> Element {
                             "Full report"
                         }
                     }
-                    p { class: "caption",
-                        "{usage.totals.calls} calls · {usage.totals.total_tokens} tokens in the current window."
+                    if let Some(usage) = usage_report {
+                        p { class: "caption",
+                            "{crate::ui_usage::group_digits(usage.totals.calls)} calls \u{b7} {crate::ui_usage::group_digits(usage.totals.total_tokens)} tokens in the current window."
+                        }
+                    }
+                    if !quotas.is_empty() {
+                        div { class: "home-quota-list",
+                            for item in quotas {
+                                {
+                                    let fill_cls = match item.tone {
+                                        Tone::Danger => "meter-fill danger",
+                                        Tone::Warn => "meter-fill warn",
+                                        _ => "meter-fill",
+                                    };
+                                    rsx! {
+                                        div {
+                                            key: "{item.provider_label}/{item.account_label}/{item.detail}",
+                                            class: "home-quota-row",
+                                            div { class: "home-quota-meta",
+                                                span { class: "home-quota-title", "{item.provider_label} \u{b7} {item.account_label}" }
+                                                span { class: "caption", "{item.detail}" }
+                                            }
+                                            div { class: "meter",
+                                                div { class: "{fill_cls}", style: "width: {item.percent_used}%;" }
+                                            }
+                                            if let Some(ref reset) = item.resets_at {
+                                                span { class: "tiny muted", "Resets {reset}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

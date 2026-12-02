@@ -131,6 +131,21 @@ fn current_conversation() -> String {
 }
 
 tokio::task_local! {
+    static EPHEMERAL_CALL: bool;
+}
+
+/// Mark auxiliary / background calls (memory extraction, conflict check,
+/// compaction, onboarding) so gateways skip persistent session pooling and
+/// prompt history writes and apply low reasoning effort.
+pub async fn with_ephemeral_call<F: std::future::Future>(future: F) -> F::Output {
+    EPHEMERAL_CALL.scope(true, future).await
+}
+
+pub(crate) fn is_ephemeral_call() -> bool {
+    EPHEMERAL_CALL.try_with(|flag| *flag).unwrap_or(false)
+}
+
+tokio::task_local! {
     static STREAM_DELTA: tokio::sync::mpsc::UnboundedSender<String>;
 }
 

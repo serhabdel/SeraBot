@@ -420,8 +420,9 @@ impl Runtime {
         }
     }
 
-    /// One summarising model call on the turn's route. `None` on any failure,
-    /// a refusal by the content policy, or an empty answer.
+    /// One summarising model call on a fast model (Haiku when on Claude) or
+    /// the turn's route, marked ephemeral. `None` on any failure, a refusal by
+    /// the content policy, or an empty answer.
     async fn summarize_transcript(
         &self,
         task: &Task,
@@ -440,8 +441,34 @@ impl Runtime {
         ];
         self.scan_model_messages(user, &messages).ok()?;
         let outgoing = self.gateway.redact_messages(user, &messages).ok()?;
-        let routed = self
-            .complete_with_failover(
+        let (fast_selection, fallback_primary) =
+            self.background_selection(user, route.selection.clone());
+        let call_route = if fallback_primary.is_some() {
+            self.router()
+                .pin(&fast_selection)
+                .ok()
+                .unwrap_or_else(|| route.clone())
+        } else {
+            route.clone()
+        };
+        let mut res = crate::llm::with_ephemeral_call(self.complete_with_failover(
+            &failover::RouteCall {
+                user,
+                task_id: Some(&task.id),
+                conversation_id,
+                bot: &turn.bot,
+            },
+            &call_route,
+            Some("low"),
+            &messages,
+            &outgoing,
+            &[],
+            Some(0.2),
+            false,
+        ))
+        .await;
+        if res.is_err() && fallback_primary.is_some() {
+            res = crate::llm::with_ephemeral_call(self.complete_with_failover(
                 &failover::RouteCall {
                     user,
                     task_id: Some(&task.id),
@@ -449,15 +476,16 @@ impl Runtime {
                     bot: &turn.bot,
                 },
                 route,
-                None,
+                Some("low"),
                 &messages,
                 &outgoing,
                 &[],
                 Some(0.2),
                 false,
-            )
-            .await
-            .ok()?;
+            ))
+            .await;
+        }
+        let routed = res.ok()?;
         let text = routed.response.message.content?;
         let text = truncate_chars(text.trim(), SUMMARY_CHARS);
         (!text.is_empty() && self.gateway.policy().is_allowed(&text)).then_some(text)

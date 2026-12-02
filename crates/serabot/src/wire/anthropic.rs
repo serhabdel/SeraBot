@@ -417,6 +417,85 @@ fn input_schema(parameters: &Value) -> Value {
     schema
 }
 
+/// Marker dividing a cache-stable system prompt prefix from per-turn dynamic
+/// context (current date, active plan, recalled memory, workspace files).
+pub const SYSTEM_CACHE_SPLIT: &str = "\n\n<!-- SERABOT_DYNAMIC_CONTEXT -->\n";
+
+/// Minimum plain-string system prompt length (bytes) before wrapping it into
+/// a cacheable Anthropic text block when no explicit split marker is present.
+const SYSTEM_CACHE_MIN_BYTES: usize = 2048;
+
+fn system_payload(system: &str) -> Value {
+    if let Some((static_prefix, dynamic_suffix)) = system.split_once(SYSTEM_CACHE_SPLIT) {
+        let mut blocks = Vec::new();
+        let static_trimmed = static_prefix.trim();
+        let dynamic_trimmed = dynamic_suffix.trim();
+        if !static_trimmed.is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": static_trimmed,
+                "cache_control": {"type": "ephemeral"},
+            }));
+        }
+        if !dynamic_trimmed.is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": dynamic_trimmed,
+            }));
+        }
+        if !blocks.is_empty() {
+            return Value::Array(blocks);
+        }
+    }
+    if system.len() >= SYSTEM_CACHE_MIN_BYTES {
+        return json!([{
+            "type": "text",
+            "text": system,
+            "cache_control": {"type": "ephemeral"},
+        }]);
+    }
+    json!(system)
+}
+
+fn attach_history_cache_breakpoint(wire_messages: &mut [Value]) {
+    if wire_messages.len() < 2 {
+        return;
+    }
+    let prior_end = wire_messages.len() - 1;
+    // Prefer the latest prior user/tool_result turn so Anthropic caches the
+    // full conversation prefix cleanly up to the previous step; fall back to
+    // the immediately preceding turn's last non-thinking block if needed.
+    let preferred = (0..prior_end).rev().find(|&idx| {
+        wire_messages[idx].get("role").and_then(Value::as_str) == Some("user")
+            && wire_messages[idx]
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|blocks| {
+                    blocks.iter().any(|b| {
+                        !matches!(
+                            b.get("type").and_then(Value::as_str),
+                            Some("thinking" | "redacted_thinking")
+                        )
+                    })
+                })
+    });
+    let target_idx = preferred.unwrap_or(prior_end - 1);
+    if let Some(blocks) = wire_messages[target_idx]
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        && let Some(block) = blocks.iter_mut().rev().find(|b| {
+            b.is_object()
+                && !matches!(
+                    b.get("type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                )
+        })
+        && let Some(obj) = block.as_object_mut()
+    {
+        obj.insert("cache_control".into(), json!({"type": "ephemeral"}));
+    }
+}
+
 /// The request body for one completion.
 pub fn build_request(
     messages: &[LlmMessage],
@@ -432,7 +511,7 @@ pub fn build_request(
         .join("\n\n");
     let turns = build_turns(messages);
     let thinking_allowed = loop_can_think(&turns);
-    let wire_messages: Vec<Value> = turns
+    let mut wire_messages: Vec<Value> = turns
         .into_iter()
         .map(|turn| {
             json!({
@@ -441,6 +520,7 @@ pub fn build_request(
             })
         })
         .collect();
+    attach_history_cache_breakpoint(&mut wire_messages);
     let max_tokens = options.max_tokens.max(1);
     let mut body = json!({
         "model": options.model,
@@ -449,18 +529,26 @@ pub fn build_request(
         "stream": true,
     });
     if !system.is_empty() {
-        body["system"] = json!(system);
+        body["system"] = system_payload(&system);
     }
     if !tools.is_empty() {
+        let last_idx = tools.len() - 1;
         body["tools"] = Value::Array(
             tools
                 .iter()
-                .map(|tool| {
-                    json!({
+                .enumerate()
+                .map(|(idx, tool)| {
+                    let mut entry = json!({
                         "name": wire_tool_name(&tool.name),
                         "description": tool.description,
                         "input_schema": input_schema(&tool.parameters),
-                    })
+                    });
+                    if idx == last_idx
+                        && let Some(obj) = entry.as_object_mut()
+                    {
+                        obj.insert("cache_control".into(), json!({"type": "ephemeral"}));
+                    }
+                    entry
                 })
                 .collect(),
         );
@@ -1381,5 +1469,51 @@ mod tests {
             parse_catalog_page(br#"{"data": [], "has_more": false, "last_id": "x"}"#).unwrap();
         assert!(last.next_after.is_none());
         assert!(parse_catalog_page(b"{}").is_err());
+    }
+
+    #[test]
+    fn build_request_splits_system_and_marks_tools_and_history_for_cache() {
+        let sys = format!(
+            "static base rules{}Current UTC date: 2026-12-02.",
+            SYSTEM_CACHE_SPLIT
+        );
+        let messages = vec![
+            LlmMessage::system(&sys),
+            LlmMessage::user("first turn"),
+            LlmMessage::assistant(Some("first answer".into()), Vec::new()),
+            LlmMessage::user("second turn"),
+        ];
+        let body = build_request(&messages, &[tool()], &options(None, 4096));
+        let system_blocks = body["system"]
+            .as_array()
+            .expect("split system becomes array of blocks");
+        assert_eq!(system_blocks.len(), 2);
+        assert_eq!(system_blocks[0]["text"], "static base rules");
+        assert_eq!(
+            system_blocks[0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(system_blocks[1]["text"], "Current UTC date: 2026-12-02.");
+        assert!(system_blocks[1].get("cache_control").is_none());
+        assert_eq!(
+            body["tools"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        let turns = body["messages"].as_array().unwrap();
+        assert_eq!(turns.len(), 3);
+        let cached_prior_turns = turns[..turns.len() - 1]
+            .iter()
+            .filter(|t| {
+                t["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|b| b.get("cache_control").is_some()))
+            })
+            .count();
+        assert_eq!(cached_prior_turns, 1);
+        assert!(
+            turns[turns.len() - 1]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
     }
 }

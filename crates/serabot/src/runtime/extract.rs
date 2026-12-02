@@ -232,12 +232,60 @@ fn stored_kind(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// Trivial acknowledgements and continuations that never carry durable facts.
+const TRIVIAL_ACK_PHRASES: &[&str] = &[
+    "ok",
+    "okay",
+    "yes",
+    "no",
+    "oui",
+    "non",
+    "si",
+    "grazie",
+    "merci",
+    "thanks",
+    "thank you",
+    "continue",
+    "go ahead",
+    "proceed",
+    "sounds good",
+    "looks good",
+    "got it",
+    "perfect",
+    "great",
+    "cool",
+    "done",
+    "bonjour",
+    "hello",
+    "salut",
+    "ciao",
+];
+
 /// Whether one owner message is worth an extraction call at all. Slash
-/// commands and pure questions (ending in `?` with no first-person statement)
+/// commands, trivial acks, and pure questions (ending in `?` with no first-person statement)
 /// are skipped, as are very short messages.
 pub(super) fn should_extract(text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.chars().count() < MIN_OWNER_CHARS || trimmed.starts_with('/') {
+    let count = trimmed.chars().count();
+    if count < MIN_OWNER_CHARS || trimmed.starts_with('/') {
+        return false;
+    }
+    let normalized: String = trimmed
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c.is_whitespace() {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let clean = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    if TRIVIAL_ACK_PHRASES.contains(&clean.as_str()) {
+        return false;
+    }
+    if count < 28 && !has_first_person_cue(trimmed) {
         return false;
     }
     if trimmed.ends_with('?') && !has_first_person_cue(trimmed) {
@@ -1042,5 +1090,18 @@ mod tests {
         assert!(!gate.claim_extraction("user-a", Duration::from_secs(60)));
         assert!(gate.claim_extraction("user-b", Duration::from_secs(60)));
         assert!(gate.claim_extraction("user-a", Duration::ZERO));
+    }
+
+    #[test]
+    fn should_extract_skips_trivial_acks_and_short_non_personal_text() {
+        assert!(!should_extract("ok"));
+        assert!(!should_extract("Sounds good!"));
+        assert!(!should_extract("Merci beaucoup!"));
+        assert!(!should_extract("What time is it?"));
+        assert!(!should_extract("/plan build this"));
+        assert!(should_extract("I live in Casablanca."));
+        assert!(should_extract(
+            "My preferred language for invoices is French."
+        ));
     }
 }

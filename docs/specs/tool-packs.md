@@ -1,9 +1,10 @@
-# Spec (proposed): on-demand tool packs
+# Spec: on-demand tool packs
 
-Status: **proposed, not approved**. No code yet; this is the design note the
-owner asked for before the 0.75 tool-loading redesign. Like
-`docs/specs/lsp-workspace.md`, it needs the owner's sign-off before any
-implementation.
+Status: **approved and implemented in `0.74.46`** (`crates/serabot/src/tool_packs.rs`).
+Eleven disjoint packs (`office`, `browser`, `image`, `local`, `mail`, `cloud`, `social`,
+`projects`, `jobs`, `vault`, `fleet`) are loaded on demand via `pack_list` / `pack_load`,
+with deterministic server-side preloading (`auto_preload_packs`) and conversation-scoped
+persistence.
 
 ## Goal
 

@@ -119,6 +119,7 @@ pub mod telegram;
 pub mod thinking;
 pub mod token_cli;
 pub mod token_connectors;
+pub mod tool_packs;
 pub mod tools;
 pub mod tools_bots;
 pub mod turn_limits;

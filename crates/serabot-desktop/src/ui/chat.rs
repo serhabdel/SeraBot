@@ -3559,11 +3559,23 @@ fn TurnTraceBlock(
         .filter(|p| p.role == serabot_desktop::turn_trace::MemoryPillRole::Saved)
         .cloned()
         .collect();
+    let active_packs = trace
+        .context
+        .as_ref()
+        .map(|ctx| ctx.active_packs.as_slice())
+        .unwrap_or_default();
     rsx! {
         details { class: "turn-trace", open: attention,
             summary { class: "turn-trace-summary",
                 Icon { name: "chevron-right", size: 12 }
                 span { "{summary}" }
+                if !active_packs.is_empty() {
+                    span {
+                        class: "turn-trace-packs",
+                        title: format!("Active tool packs: {}", active_packs.join(", ")),
+                        "{active_packs.join(\" · \")}"
+                    }
+                }
             }
             if !timeline.is_empty() {
                 LiveTimeline { steps: timeline }

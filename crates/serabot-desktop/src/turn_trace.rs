@@ -335,12 +335,13 @@ fn items(value: Option<&Value>) -> Vec<MemoryItem> {
 }
 
 /// Context fill at turn start (0.73, `turn.context` event): estimated prompt
-/// size, the routed model's window and the percent used.
+/// size, the routed model's window, the percent used, and loaded tool packs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnContext {
     pub prompt_chars_est: u64,
     pub window: Option<u64>,
     pub percent: Option<u32>,
+    pub active_packs: Vec<String>,
 }
 
 /// Steps and memories of one turn.
@@ -463,10 +464,23 @@ impl TurnLedger {
                 .get("percent")
                 .and_then(Value::as_u64)
                 .map(|p| p as u32);
+            let active_packs = payload
+                .get("active_packs")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= 32)
+                        .take(16)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             trace.context = (est > 0 || window.is_some()).then_some(TurnContext {
                 prompt_chars_est: est,
                 window,
                 percent,
+                active_packs,
             });
             trace.context != before
         } else {
@@ -554,10 +568,15 @@ mod tests {
         let mut newer = base.clone();
         newer["turn_id"] = json!("t2");
         newer["prompt_chars_est"] = json!(2000);
+        newer["active_packs"] = json!(["office", "mail"]);
         assert!(ledger.apply("turn.context", &newer));
         assert_eq!(
             ledger.latest_context().map(|c| c.prompt_chars_est),
             Some(2000)
+        );
+        assert_eq!(
+            ledger.latest_context().map(|c| c.active_packs.clone()),
+            Some(vec!["office".to_owned(), "mail".to_owned()])
         );
     }
 

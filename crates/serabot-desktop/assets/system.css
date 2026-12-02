@@ -3630,3 +3630,224 @@ mark.palette-hit {
   border-top: 1px solid var(--hairline);
 }
 
+/* ── 0.74.46 Home Command Center, Unified Stat Tiles, Active Packs & Micro-Polish ── */
+
+.home-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 1120px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 20px 24px 36px;
+}
+
+.home-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: var(--card-radius);
+  background: var(--card-bg);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--card-shadow);
+}
+
+.home-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.stat-tile.is-attention {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--glass-edge));
+  background: color-mix(in srgb, var(--warn-soft) 45%, var(--card-bg));
+}
+
+.stat-label {
+  color: var(--label-2);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.stat-value {
+  color: var(--label-1);
+  font-size: var(--fs-display);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-hint {
+  color: var(--label-3);
+  font-size: var(--fs-micro);
+  line-height: 1.35;
+}
+
+.home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.home-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--card-radius);
+  background: var(--card-bg);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--card-shadow);
+}
+
+.home-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.home-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.home-row:hover {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+}
+
+.home-row-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.home-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.home-row-copy > strong {
+  color: var(--label-1);
+  font-size: var(--fs-body-2);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-row-copy > span {
+  color: var(--label-3);
+  font-size: var(--fs-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.home-snapshot-card {
+  gap: 14px;
+}
+
+.home-quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.home-quota-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.home-quota-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-micro);
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.home-quota-title {
+  color: var(--label-1);
+  font-weight: 600;
+}
+
+.turn-trace-packs {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+  color: var(--label-2);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline-strong));
+  box-shadow: 0 0 0 3px var(--ring), var(--shadow-2);
+}
+
+.md table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: var(--fs-caption);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+.md th,
+.md td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md th {
+  background: var(--surface-2);
+  color: var(--label-1);
+  font-weight: 600;
+}
+
+.md blockquote {
+  margin: 10px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 35%, transparent);
+  border-radius: 0 var(--r-xs) var(--r-xs) 0;
+  color: var(--label-2);
+}

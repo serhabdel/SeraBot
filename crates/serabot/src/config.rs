@@ -1726,6 +1726,10 @@ pub struct RuntimeConfig {
     pub history_max_chars: usize,
     #[serde(default)]
     pub owner_standing_consent: bool,
+    /// On-demand tool packs (`v0.74.46`): keep core tools lean and load
+    /// specialized packs (`office`, `browser`, `mail`, ...) automatically or via `pack_load`.
+    #[serde(default = "default_true")]
+    pub tool_packs_enabled: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -1743,6 +1747,7 @@ impl Default for RuntimeConfig {
             history_limit: default_history_limit(),
             history_max_chars: default_history_max_chars(),
             owner_standing_consent: false,
+            tool_packs_enabled: true,
         }
     }
 }
@@ -1774,9 +1779,13 @@ pub struct MemoryConfig {
     /// Upper bound for the background extraction and summary call.
     #[serde(default = "default_extract_timeout")]
     pub extract_timeout_secs: u64,
-    /// Model for extraction and summaries. Unset: the bot's own model.
+    /// Model for extraction and summaries. Unset: the bot's own model (or Haiku when `fast_background_model` is on).
     #[serde(default)]
     pub extract_model: Option<String>,
+    /// Route background calls (`memory_extract`, `memory_conflict`, `session_summary`, `compaction`)
+    /// to `claude-haiku-4-5` when using Claude providers and `extract_model` is unset.
+    #[serde(default = "default_true")]
+    pub fast_background_model: bool,
     /// Minimum seconds between two extraction runs for one user (0..=3600).
     #[serde(default = "default_extract_min_interval")]
     pub extract_min_interval_secs: u64,
@@ -1806,6 +1815,7 @@ impl Default for MemoryConfig {
             mem0_timeout_secs: default_mem0_timeout(),
             extract_timeout_secs: default_extract_timeout(),
             extract_model: None,
+            fast_background_model: true,
             extract_min_interval_secs: default_extract_min_interval(),
             semantic_recall: true,
             semantic_min_similarity: default_semantic_min_similarity(),

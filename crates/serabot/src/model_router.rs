@@ -1264,6 +1264,7 @@ impl ModelRouter {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn complete(
         &self,
         user_id: &str,
@@ -1288,6 +1289,7 @@ impl ModelRouter {
 
     /// Like [`Self::complete`], applying a thinking `level` when the model
     /// supports it. An unsupported level is ignored, never sent.
+    #[cfg(test)]
     pub(crate) async fn complete_with_thinking(
         &self,
         user_id: &str,

@@ -35,7 +35,91 @@ impl LimitKind {
     }
 }
 
+const TOOL_OUTPUT_COMPACT_MARKER: &str = "[Earlier tool output compacted";
+const STALE_TOOL_OUTPUT_THRESHOLD_CHARS: usize = 12_000;
+const STALE_TOOL_OUTPUT_HEAD_CHARS: usize = 1_500;
+const STALE_TOOL_OUTPUT_TAIL_CHARS: usize = 800;
+
+fn conversation_packs_key(user_id: &str, conversation_id: &str) -> String {
+    format!("conv_packs:{user_id}:{conversation_id}")
+}
+
+/// Compact only huge (> 12k chars) tool outputs from >= 2 tool rounds ago so
+/// one giant DOM/PDF dump does not grow context exponentially, while leaving
+/// moderate outputs untouched to preserve Anthropic's prompt prefix cache.
+fn compact_stale_tool_outputs(messages: &mut [LlmMessage]) {
+    let assistant_positions: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| (m.role == Role::Assistant).then_some(idx))
+        .collect();
+    if assistant_positions.len() < 3 {
+        return;
+    }
+    let cutoff_idx = assistant_positions[assistant_positions.len() - 2];
+    for message in messages[..cutoff_idx].iter_mut() {
+        if message.role != Role::Tool {
+            continue;
+        }
+        let Some(text) = message.content.as_deref() else {
+            continue;
+        };
+        if text.starts_with(TOOL_OUTPUT_COMPACT_MARKER) {
+            continue;
+        }
+        let total_chars = text.chars().count();
+        if total_chars <= STALE_TOOL_OUTPUT_THRESHOLD_CHARS {
+            continue;
+        }
+        let head: String = text.chars().take(STALE_TOOL_OUTPUT_HEAD_CHARS).collect();
+        let tail: String = text
+            .chars()
+            .skip(total_chars.saturating_sub(STALE_TOOL_OUTPUT_TAIL_CHARS))
+            .collect();
+        let omitted =
+            total_chars.saturating_sub(STALE_TOOL_OUTPUT_HEAD_CHARS + STALE_TOOL_OUTPUT_TAIL_CHARS);
+        let tool_name = message.name.as_deref().unwrap_or("tool");
+        message.content = Some(format!(
+            "{TOOL_OUTPUT_COMPACT_MARKER} ({tool_name}: omitted {omitted} of {total_chars} chars)]\n{head}\n...\n{tail}"
+        ));
+    }
+}
+
 impl Runtime {
+    fn load_conversation_packs(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+    ) -> std::collections::BTreeSet<String> {
+        let Ok(Some(raw)) = self
+            .store
+            .kv_get(&conversation_packs_key(user_id, conversation_id))
+        else {
+            return std::collections::BTreeSet::new();
+        };
+        serde_json::from_str::<Vec<String>>(&raw)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| crate::tool_packs::find_pack(id).is_some())
+            .collect()
+    }
+
+    fn save_conversation_packs(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        packs: &std::collections::BTreeSet<String>,
+    ) {
+        if packs.is_empty() {
+            return;
+        }
+        if let Ok(raw) = serde_json::to_string(&packs.iter().collect::<Vec<_>>()) {
+            let _ = self
+                .store
+                .kv_set(&conversation_packs_key(user_id, conversation_id), &raw);
+        }
+    }
+
     /// The limits a user's turns run under: the owner's stored override when
     /// one exists, otherwise the config defaults, clamped to the ceiling.
     pub(super) fn turn_limits_for(&self, user_id: &str) -> Result<TurnLimits> {
@@ -58,6 +142,7 @@ impl Runtime {
         bot: &str,
         selection: &ModelSelection,
         messages: &[LlmMessage],
+        active_packs: &std::collections::BTreeSet<String>,
     ) {
         let est = estimate_prompt_chars(messages) as u64;
         let window = self.window_for_selection(user, selection);
@@ -66,6 +151,7 @@ impl Runtime {
         let percent = window
             .filter(|w| *w > 0)
             .map(|w| (est.saturating_mul(100) / w) as u32);
+        let packs: Vec<&str> = active_packs.iter().map(String::as_str).collect();
         let _ = self.store.append_event(
             user,
             "turn.context",
@@ -77,6 +163,7 @@ impl Runtime {
                 "prompt_chars_est": est,
                 "window": window,
                 "percent": percent,
+                "active_packs": packs,
             }),
         );
     }
@@ -218,6 +305,7 @@ impl Runtime {
             waited_secs: 0,
             completed_effects: Vec::new(),
             tool_digest: Vec::new(),
+            loaded_packs: std::collections::BTreeSet::new(),
         };
         if self.take_task_stop(&task.id) || self.stop_requested(&turn.id) {
             return self
@@ -284,6 +372,10 @@ impl Runtime {
         state.messages.extend(history);
         let mut model_text = payload.text.clone();
         let mut model_images = Vec::new();
+        let mut preload_names: Vec<String> = turn_attachments
+            .iter()
+            .map(|a| a.filename.clone())
+            .collect();
         if !turn_attachments.is_empty() {
             let (meta, excerpts) =
                 crate::attachments::render_for_model_parts(&self.config, &user, &turn_attachments);
@@ -308,6 +400,7 @@ impl Runtime {
             // attached to the turn it came from, so the teammate reads them
             // from the inbox instead of searching other sources.
             let attachments = self.handoff_attachments(&user, &handoff.parent_turn_id);
+            preload_names.extend(attachments.iter().map(|a| a.filename.clone()));
             let (meta, excerpts) =
                 crate::attachments::render_for_model_parts(&self.config, &user, &attachments);
             if !meta.is_empty() && self.scan_owner_output(&user, &meta).is_ok() {
@@ -328,6 +421,25 @@ impl Runtime {
                 ));
             }
         }
+        if self.config.runtime.tool_packs_enabled {
+            let pre_ctx = self.tool_context(task, &turn, bot, &state)?;
+            let mut packs = self.load_conversation_packs(&user, &payload.conversation_id);
+            let att_refs: Vec<&str> = preload_names.iter().map(String::as_str).collect();
+            let detected = crate::tool_packs::auto_preload_packs(
+                &bot.config.tools,
+                payload.ask_mode,
+                &att_refs,
+                &payload.text,
+                &pre_ctx.allowed_tools,
+                |name| self.gateway.registry().is_registered(name),
+            );
+            let had_new = detected.iter().any(|p| !packs.contains(p));
+            packs.extend(detected);
+            if had_new {
+                self.save_conversation_packs(&user, &payload.conversation_id, &packs);
+            }
+            state.loaded_packs = packs;
+        }
         state
             .messages
             .push(LlmMessage::user_with_images(model_text, model_images));
@@ -344,6 +456,7 @@ impl Runtime {
                 &payload.bot,
                 &route.selection,
                 &state.messages,
+                &state.loaded_packs,
             );
         }
         self.store
@@ -942,20 +1055,39 @@ impl Runtime {
                 "bot lists tools whose connector is not connected; skipped"
             );
         }
-        let mut tool_specs = self
-            .gateway
-            .registry()
-            .tools_for(&tool_names)
-            .into_iter()
-            .filter(|spec| {
-                if spec.name == DELEGATE_TOOL && bot.config.role != BotRole::Orchestrator {
-                    return false;
-                }
-                context.allowed_tools.contains(&spec.name)
-            })
-            .collect::<Vec<_>>();
-        tool_specs.extend(plugin_specs);
-        upsert_tool_notice(&mut state.messages, &tool_specs);
+        let packs_enabled = self.config.runtime.tool_packs_enabled;
+        let build_visible_specs = |loaded_packs: &std::collections::BTreeSet<String>| {
+            let mut specs = self
+                .gateway
+                .registry()
+                .tools_for(&tool_names)
+                .into_iter()
+                .filter(|spec| {
+                    if spec.name == DELEGATE_TOOL && bot.config.role != BotRole::Orchestrator {
+                        return false;
+                    }
+                    context.allowed_tools.contains(&spec.name)
+                        && crate::tool_packs::is_tool_visible(
+                            &spec.name,
+                            packs_enabled,
+                            loaded_packs,
+                        )
+                })
+                .collect::<Vec<_>>();
+            specs.extend(plugin_specs.iter().cloned());
+            specs
+        };
+        let mut tool_specs = build_visible_specs(&state.loaded_packs);
+        let unloaded = if packs_enabled {
+            crate::tool_packs::available_unloaded_packs(
+                &context.allowed_tools,
+                &state.loaded_packs,
+                |n| self.gateway.registry().is_registered(n),
+            )
+        } else {
+            Vec::new()
+        };
+        upsert_tool_notice(&mut state.messages, &tool_specs, &unloaded);
         // Only the main bot hears about an app that needs attention.
         let app_notes = if bot.config.role == BotRole::Orchestrator {
             self.gateway.plugin_notes(&user)
@@ -969,7 +1101,7 @@ impl Runtime {
         let mut context_selection = self.checked_route(&user, &state.route)?.selection.clone();
 
         let limits = self.turn_limits_for(&user)?;
-        for _ in 0..limits.max_tool_rounds {
+        for round_idx in 0..limits.max_tool_rounds {
             if self.shutdown.is_cancelled() {
                 return Err(SeraError::Internal("shutting down".into()));
             }
@@ -978,8 +1110,17 @@ impl Runtime {
                     .finish_stopped(task, turn, &state, conversation_id)
                     .await;
             }
+            if round_idx >= 2 {
+                compact_stale_tool_outputs(&mut state.messages);
+            }
             let route = self.checked_route(&user, &state.route)?.clone();
-            let thinking = self.turn_thinking(&user, conversation_id, &bot);
+            let thinking = self
+                .turn_thinking(&user, conversation_id, &bot)
+                .or_else(|| {
+                    (self.provider_kind(&context_selection.provider).as_deref()
+                        == Some("claude-agent-sdk"))
+                    .then(|| "medium".to_owned())
+                });
             // 0.74.10: re-emit the meter each round — tools and their
             // results grow the prompt between model calls.
             self.emit_turn_context(
@@ -990,6 +1131,7 @@ impl Runtime {
                 &turn.bot,
                 &context_selection,
                 &state.messages,
+                &state.loaded_packs,
             );
             // 0.67: model latency for the Usage tab (includes failover).
             let call_started = std::time::Instant::now();
@@ -1026,6 +1168,7 @@ impl Runtime {
                             &turn.bot,
                             &route.selection,
                             &state.messages,
+                            &state.loaded_packs,
                         );
                     }
                 }
@@ -1183,6 +1326,7 @@ impl Runtime {
                             &turn.bot,
                             &route.selection,
                             &state.messages,
+                            &state.loaded_packs,
                         );
                     }
                     Err(error) => return Err(error),
@@ -1202,6 +1346,7 @@ impl Runtime {
                     &turn.bot,
                     &used,
                     &state.messages,
+                    &state.loaded_packs,
                 );
                 context_selection = used.clone();
             }
@@ -1360,6 +1505,7 @@ impl Runtime {
             state
                 .messages
                 .push(LlmMessage::assistant(assistant.content, tool_calls.clone()));
+            let packs_before = state.loaded_packs.len();
             if let Some(pending) = self
                 .execute_calls(
                     task,
@@ -1373,6 +1519,20 @@ impl Runtime {
                 .await?
             {
                 return self.suspend_for_approval(task, turn, state, pending).await;
+            }
+            if state.loaded_packs.len() != packs_before {
+                self.save_conversation_packs(&user, conversation_id, &state.loaded_packs);
+                tool_specs = build_visible_specs(&state.loaded_packs);
+                let unloaded = if packs_enabled {
+                    crate::tool_packs::available_unloaded_packs(
+                        &context.allowed_tools,
+                        &state.loaded_packs,
+                        |n| self.gateway.registry().is_registered(n),
+                    )
+                } else {
+                    Vec::new()
+                };
+                upsert_tool_notice(&mut state.messages, &tool_specs, &unloaded);
             }
             if self.stop_requested(&turn.id) || stop_token.is_cancelled() {
                 return self
@@ -1845,6 +2005,15 @@ impl Runtime {
                             == Some(true)
                     {
                         state.help_asked = true;
+                    }
+                    if call.name == crate::tool_packs::PACK_LOAD_TOOL
+                        && let Some(pack_id) = output
+                            .data
+                            .as_ref()
+                            .and_then(|data| data.get(crate::tool_packs::PACK_LOADED_DATA_KEY))
+                            .and_then(Value::as_str)
+                    {
+                        state.loaded_packs.insert(pack_id.to_owned());
                     }
                     self.record_tool_result(state, call, &output);
                     if self.gateway.is_effectful_tool(&call.name) {
