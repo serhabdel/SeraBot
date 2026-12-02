@@ -1,13 +1,13 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "slug": "firecrawl",
-  "name": "Web Reader",
-  "tagline": "Read and search the web with a managed scraper.",
-  "description": "Fetch clean text from web pages, search the web and extract structured data. Requests go to the scraping service under the owner's own key.",
+  "name": "Firecrawl",
+  "tagline": "Read, crawl and search the web with Firecrawl.",
+  "description": "Fetch clean text from web pages, search the web and extract structured data. Sign in with your own Firecrawl account in the browser; the tokens are sealed for you alone.",
   "category": "research",
-  "iconUrl": "https://firecrawl.example.invalid/icon.png",
-  "version": "1.0.0",
-  "minServerVersion": "0.36.0",
+  "iconUrl": "https://www.firecrawl.dev/favicon.ico",
+  "version": "1.1.0",
+  "minServerVersion": "0.51.0",
   "prompts": [
     {
       "id": "firecrawl-0",
@@ -24,31 +24,39 @@
       "name": "Scraper",
       "server": {
         "transport": "http",
-        "url": "https://mcp.firecrawl.example.invalid/mcp"
+        "url": "https://mcp.firecrawl.dev/v2/mcp-oauth"
       },
       "auth": [
         {
-          "id": "key",
-          "kind": "api-key",
-          "fields": [
-            {
-              "id": "api_key",
-              "label": "API key",
-              "secretKey": "firecrawl.api_key",
-              "hint": "Paste the Web Reader API key. It is stored only for your account.",
-              "docsUrl": "https://firecrawl.example.invalid/docs/keys"
-            }
-          ]
+          "id": "signin",
+          "kind": "oauth",
+          "fields": [],
+          "oauth": {
+            "scopes": [],
+            "usesCimd": false
+          }
         }
-      ]
+      ],
+      "tools": {
+        "readOnly": [
+          "firecrawl_scrape",
+          "firecrawl_map",
+          "firecrawl_search",
+          "firecrawl_crawl",
+          "firecrawl_extract"
+        ]
+      },
+      "accounts": {
+        "multiple": false
+      }
     }
   ],
   "permissions": {
     "egress": [
-      "mcp.firecrawl.example.invalid"
+      "mcp.firecrawl.dev"
     ]
   },
-  "websiteUrl": "https://firecrawl.example.invalid",
-  "privacyPolicyUrl": "https://firecrawl.example.invalid/privacy",
-  "termsUrl": "https://firecrawl.example.invalid/terms"
+  "websiteUrl": "https://www.firecrawl.dev",
+  "privacyPolicyUrl": "https://www.firecrawl.dev/privacy-policy",
+  "termsUrl": "https://www.firecrawl.dev/terms-of-service"
 }

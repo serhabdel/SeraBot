@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 2,
+  "slug": "todoist",
+  "name": "Todoist",
+  "tagline": "Manage your Todoist tasks, projects and labels.",
+  "description": "Search, read and organize tasks, projects and comments in Todoist. Sign in with your own Todoist account in the browser; the tokens are sealed for you alone. Writes ask for approval.",
+  "category": "productivity",
+  "iconUrl": "https://todoist.com/favicon.ico",
+  "version": "1.0.0",
+  "minServerVersion": "0.51.0",
+  "prompts": [
+    {
+      "id": "todoist-0",
+      "text": "List my Todoist tasks due today."
+    }
+  ],
+  "apps": [
+    {
+      "id": "tasks",
+      "name": "Todoist",
+      "server": {
+        "transport": "http",
+        "url": "https://ai.todoist.net/mcp"
+      },
+      "auth": [
+        {
+          "id": "signin",
+          "kind": "oauth",
+          "fields": [],
+          "oauth": {
+            "scopes": [],
+            "usesCimd": false
+          }
+        }
+      ],
+      "tools": {
+        "readOnly": [
+          "find-tasks",
+          "find-projects",
+          "find-sections",
+          "find-labels",
+          "find-comments",
+          "get-overview"
+        ]
+      },
+      "accounts": {
+        "multiple": false
+      }
+    }
+  ],
+  "permissions": {
+    "egress": [
+      "ai.todoist.net"
+    ]
+  },
+  "websiteUrl": "https://todoist.com",
+  "privacyPolicyUrl": "https://doist.com/privacy",
+  "termsUrl": "https://doist.com/terms-of-service"
+}

@@ -92,10 +92,10 @@ pub fn JobsPanel(session: Signal<Session>) -> Element {
         )
     };
     let active = items.iter().filter(|item| item.is_active()).count();
-    let mut expanded = use_signal(|| active > 0);
+    let mut expanded = use_signal(|| active > 1);
     let mut prev_active = use_signal(|| active);
     if active != prev_active() {
-        if jobs::should_auto_open(prev_active(), active) {
+        if active > 1 && jobs::should_auto_open(prev_active(), active) {
             expanded.set(true);
         }
         prev_active.set(active);
