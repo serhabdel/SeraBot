@@ -30,7 +30,7 @@ const MAX_NEW: usize = 6;
 /// Older facts shown per new fact.
 const MAX_NEIGHBOURS: usize = 3;
 /// Cosine floor for "about the same thing" (stricter than recall).
-const NEIGHBOUR_SIMILARITY: f32 = 0.86;
+const NEIGHBOUR_SIMILARITY: f32 = 0.78;
 /// Longest fact text shown to the judge.
 const FACT_CHARS: usize = 300;
 
@@ -249,6 +249,9 @@ impl Runtime {
     /// The closest older active facts to `new`: semantic neighbours when the
     /// index is on and has vectors, keyword matches otherwise.
     async fn neighbours_of(&self, user_id: &str, new: &Memory) -> Vec<Memory> {
+        let same_scope = |m: &Memory| {
+            m.scope == new.scope && (new.scope != memory::SCOPE_BOT || m.bot == new.bot)
+        };
         if let Some(index) = self.memory.semantic() {
             if let Err(error) = index.backfill(&self.store, user_id).await {
                 warn!(%error, "memory vectors were not refreshed");
@@ -264,21 +267,33 @@ impl Runtime {
                 return hits
                     .into_iter()
                     .filter_map(|(id, _)| memory::get(&self.store, user_id, &id).ok())
-                    .filter(|memory| memory.status == STATUS_ACTIVE)
+                    .filter(|memory| memory.status == STATUS_ACTIVE && same_scope(memory))
                     .collect();
             }
         }
+        let filter = if new.scope == memory::SCOPE_BOT {
+            memory::MemoryFilter {
+                scope: Some(memory::SCOPE_BOT.into()),
+                bot: new.bot.clone(),
+                ..Default::default()
+            }
+        } else {
+            memory::MemoryFilter {
+                scope: Some(memory::SCOPE_GENERAL.into()),
+                ..Default::default()
+            }
+        };
         memory::search(
             &self.store,
             user_id,
             &new.content,
-            &memory::MemoryFilter::default(),
+            &filter,
             MAX_NEIGHBOURS + 1,
         )
         .unwrap_or_default()
         .into_iter()
         .map(|hit| hit.memory)
-        .filter(|memory| memory.id != new.id && memory.kind == new.kind)
+        .filter(|memory| memory.id != new.id && memory.kind == new.kind && same_scope(memory))
         .take(MAX_NEIGHBOURS)
         .collect()
     }
@@ -332,6 +347,8 @@ mod unit {
             recall_count: 0,
             superseded_by: None,
             pinned: false,
+            scope: memory::SCOPE_GENERAL.into(),
+            expires_at: None,
         };
         memory.origin = origin.into();
         memory

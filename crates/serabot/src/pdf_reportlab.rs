@@ -23,6 +23,7 @@ use crate::policy::Policy;
 use crate::store::Store;
 
 const BUILD_PDF_PY: &str = include_str!("../../../services/pdf_builder/build_pdf.py");
+const PATCH_PDF_PY: &str = include_str!("../../../services/pdf_builder/patch_pdf.py");
 const REQUIREMENTS: &str = include_str!("../../../services/pdf_builder/requirements.txt");
 
 pub const CODE_INSTALLING: &str = "pdf_builder_installing";
@@ -35,7 +36,7 @@ const OUTPUT_TAIL_BYTES: usize = 1500;
 const MARKER_FILE: &str = ".serabot-requirements.sha256";
 const PROBE_SCRIPT: &str =
     "import sys; print('%d.%d' % sys.version_info[:2]); print(sys.executable)";
-const IMPORT_SCRIPT: &str = "import reportlab, PIL";
+const IMPORT_SCRIPT: &str = "import reportlab, PIL, pypdf, pdfplumber";
 const INSTALLING_MESSAGE: &str = "SeraBot is installing the ReportLab PDF builder's Python packages. This can take a few minutes; try again shortly.";
 
 const INSTALL_ENV_ALLOWLIST: &[&str] = &[
@@ -201,6 +202,17 @@ impl ManagedPdfInstall {
         write_if_changed(&path, BUILD_PDF_PY).map_err(|err| {
             SeraError::Internal(format!(
                 "could not write build_pdf.py to {}: {err}",
+                path.display()
+            ))
+        })?;
+        Ok(path)
+    }
+
+    pub fn write_patch_script(&self) -> Result<PathBuf> {
+        let path = self.dir.join("patch_pdf.py");
+        write_if_changed(&path, PATCH_PDF_PY).map_err(|err| {
+            SeraError::Internal(format!(
+                "could not write patch_pdf.py to {}: {err}",
                 path.display()
             ))
         })?;
@@ -1230,6 +1242,554 @@ impl Tool for PdfBuildTool {
     }
 }
 
+fn run_patch_python(
+    python: &Path,
+    script: &Path,
+    args: &[&str],
+    cwd: &Path,
+    timeout_secs: u64,
+) -> Result<Vec<u8>> {
+    let mut cmd = Command::new(python);
+    cmd.arg(script);
+    for a in args {
+        cmd.arg(a);
+    }
+    cmd.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd.env_clear();
+    for key in RUN_ENV_ALLOWLIST {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| SeraError::Internal(format!("failed to start PDF patcher: {e}")))?;
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SeraError::Internal(format!(
+                "PDF patcher timed out after {timeout_secs}s"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| SeraError::Internal(format!("failed to read PDF patcher output: {e}")))?;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(SeraError::Internal(format!(
+            "PDF patcher failed ({status}): {stderr}"
+        )));
+    }
+    Ok(output.stdout)
+}
+
+/// Inspect page dimensions and line bounding boxes in PDF bottom-left pt coordinates.
+pub fn inspect_pdf_boxes(config: &Config, pdf_bytes: &[u8], max_pages: usize) -> Result<Value> {
+    if !config.pdf.reportlab_enabled {
+        return Err(SeraError::Rejected {
+            code: "reportlab_disabled",
+            message: "ReportLab PDF builder is disabled in [pdf] config".into(),
+        });
+    }
+    let dir = config.path("data/pdf_builder");
+    let explicit = if config.pdf.python_bin.trim().is_empty() {
+        None
+    } else {
+        Some(config.pdf.python_bin.clone())
+    };
+    let install = ManagedPdfInstall::new(dir, explicit);
+    let python = install.python(config.pdf.reportlab_auto_install)?;
+    let script = install.write_patch_script()?;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("serabot-pdf-boxes-")
+        .tempdir()
+        .map_err(|e| SeraError::Internal(format!("failed to create temp dir: {e}")))?;
+    let in_path = tmp.path().join("input.pdf");
+    std::fs::write(&in_path, pdf_bytes)?;
+
+    let max_pages_str = max_pages.clamp(1, 50).to_string();
+    let in_str = in_path.to_string_lossy().into_owned();
+    let stdout = run_patch_python(
+        &python,
+        &script,
+        &["inspect_boxes", &in_str, &max_pages_str],
+        tmp.path(),
+        config.pdf.clamped_timeout_secs(),
+    )?;
+    serde_json::from_slice(&stdout)
+        .map_err(|e| SeraError::Internal(format!("invalid inspect_boxes JSON: {e}")))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum PdfPatchOp {
+    WhiteoutAndWrite {
+        page: usize,
+        #[serde(default)]
+        rect: Option<[f64; 4]>,
+        #[serde(default)]
+        find_text: Option<String>,
+        #[serde(default)]
+        occurrence: Option<usize>,
+        text: String,
+        #[serde(default)]
+        font_name: Option<String>,
+        #[serde(default)]
+        font_size: Option<f64>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        fill_color: Option<String>,
+        #[serde(default)]
+        padding: Option<f64>,
+    },
+    AddText {
+        page: usize,
+        x: f64,
+        y: f64,
+        text: String,
+        #[serde(default)]
+        font_name: Option<String>,
+        #[serde(default)]
+        font_size: Option<f64>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    AddTextbox {
+        page: usize,
+        rect: [f64; 4],
+        text: String,
+        #[serde(default)]
+        font_name: Option<String>,
+        #[serde(default)]
+        font_size: Option<f64>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        fill_color: Option<String>,
+    },
+    AddImage {
+        page: usize,
+        image_artifact: String,
+        rect: [f64; 4],
+        #[serde(default)]
+        preserve_aspect: Option<bool>,
+    },
+    InsertPages {
+        insert_artifact: String,
+        #[serde(default)]
+        at_page: Option<usize>,
+        #[serde(default)]
+        pages: Option<Vec<usize>>,
+    },
+}
+
+pub struct PdfPatchTool {
+    sources: pdf_ops::SourceResolver,
+    artifacts: Arc<ArtifactStore>,
+    store: Store,
+    policy: Arc<Policy>,
+    config: Config,
+    install: Arc<ManagedPdfInstall>,
+}
+
+impl PdfPatchTool {
+    pub fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        policy: Arc<Policy>,
+        config: Config,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        let dir = config.path("data/pdf_builder");
+        let explicit = if config.pdf.python_bin.trim().is_empty() {
+            None
+        } else {
+            Some(config.pdf.python_bin.clone())
+        };
+        Ok(Self {
+            sources: pdf_ops::SourceResolver::new(artifacts.clone(), store.clone(), inbox)?,
+            artifacts,
+            store,
+            policy,
+            config,
+            install: Arc::new(ManagedPdfInstall::new(dir, explicit)),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for PdfPatchTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "pdf_patch".into(),
+            description:
+                "Patch an existing PDF (by artifact hash or inbox path) using ReportLab + pypdf + \
+                 pdfplumber. Supports whiteout_and_write (by rect or find_text), add_text, add_textbox, \
+                 add_image (by image_artifact), and insert_pages (by insert_artifact). Use \
+                 pdf_read(include_boxes=true) first to get exact [x0, y0, x1, y1] coordinates in PDF \
+                 bottom-left points."
+                    .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "artifact": {"type": "string", "description": "Artifact hash of the PDF to patch"},
+                    "path": {"type": "string", "description": "Inbox path of the PDF to patch (if no artifact hash)"},
+                    "filename": {"type": "string", "description": "Optional output filename ending in .pdf"},
+                    "ops": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {"type": "string", "enum": ["whiteout_and_write", "add_text", "add_textbox", "add_image", "insert_pages"]},
+                                "page": {"type": "integer", "minimum": 1},
+                                "rect": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                                "find_text": {"type": "string"},
+                                "occurrence": {"type": "integer", "minimum": 1},
+                                "text": {"type": "string"},
+                                "x": {"type": "number"},
+                                "y": {"type": "number"},
+                                "font_name": {"type": "string"},
+                                "font_size": {"type": "number"},
+                                "color": {"type": "string"},
+                                "fill_color": {"type": "string"},
+                                "padding": {"type": "number"},
+                                "image_artifact": {"type": "string"},
+                                "preserve_aspect": {"type": "boolean"},
+                                "insert_artifact": {"type": "string"},
+                                "at_page": {"type": "integer", "minimum": 1},
+                                "pages": {"type": "array", "items": {"type": "integer", "minimum": 1}}
+                            },
+                            "required": ["op"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["ops"],
+                "additionalProperties": false
+            }),
+            external_effect: false,
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        if !self.config.pdf.reportlab_enabled {
+            return Err(SeraError::Rejected {
+                code: "reportlab_disabled",
+                message: "ReportLab PDF builder is disabled in [pdf] config".into(),
+            });
+        }
+        let ops_val = args
+            .get("ops")
+            .cloned()
+            .ok_or_else(|| SeraError::Validation("ops array is required".into()))?;
+        let ops: Vec<PdfPatchOp> = serde_json::from_value(ops_val)
+            .map_err(|e| SeraError::Validation(format!("invalid pdf_patch ops: {e}")))?;
+        if ops.is_empty() || ops.len() > 50 {
+            return Err(SeraError::Validation("ops must have 1..=50 items".into()));
+        }
+
+        if let Some(fname) = args.get("filename").and_then(Value::as_str)
+            && !self.policy.scan(fname).allowed
+        {
+            return Err(SeraError::PolicyViolation);
+        }
+        for op in &ops {
+            match op {
+                PdfPatchOp::WhiteoutAndWrite {
+                    rect,
+                    find_text,
+                    text,
+                    ..
+                } => {
+                    if rect.is_none()
+                        && find_text.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    {
+                        return Err(SeraError::Validation(
+                            "whiteout_and_write requires either rect or non-empty find_text".into(),
+                        ));
+                    }
+                    if let Some(ft) = find_text
+                        && !self.policy.scan(ft).allowed
+                    {
+                        return Err(SeraError::PolicyViolation);
+                    }
+                    if !self.policy.scan(text).allowed {
+                        return Err(SeraError::PolicyViolation);
+                    }
+                }
+                PdfPatchOp::AddText { text, .. } | PdfPatchOp::AddTextbox { text, .. } => {
+                    if !self.policy.scan(text).allowed {
+                        return Err(SeraError::PolicyViolation);
+                    }
+                }
+                PdfPatchOp::AddImage { .. } | PdfPatchOp::InsertPages { .. } => {}
+            }
+        }
+
+        let source = self.sources.resolve(&args, &context.user_id)?;
+        let raw_filename = args.get("filename").and_then(Value::as_str);
+        let out_filename = sanitize_pdf_filename(
+            raw_filename,
+            Some(&format!(
+                "{}-patched",
+                source.filename.trim_end_matches(".pdf")
+            )),
+        );
+
+        let mut extra_files: HashMap<String, Vec<u8>> = HashMap::new();
+        for op in &ops {
+            let hash = match op {
+                PdfPatchOp::AddImage { image_artifact, .. } => Some(image_artifact.trim()),
+                PdfPatchOp::InsertPages {
+                    insert_artifact, ..
+                } => Some(insert_artifact.trim()),
+                _ => None,
+            };
+            if let Some(h) = hash {
+                if h.is_empty() {
+                    return Err(SeraError::Validation("artifact hash is empty".into()));
+                }
+                if !extra_files.contains_key(h) {
+                    if !self.store.user_owns_artifact(&context.user_id, h)? {
+                        return Err(SeraError::Forbidden(format!(
+                            "artifact '{h}' does not belong to this account"
+                        )));
+                    }
+                    let loaded = self.artifacts.load(h)?;
+                    extra_files.insert(h.to_owned(), loaded.bytes);
+                }
+            }
+        }
+
+        let python = self
+            .install
+            .python(self.config.pdf.reportlab_auto_install)?;
+        let script = self.install.write_patch_script()?;
+        let timeout_secs = self.config.pdf.clamped_timeout_secs();
+        let src_bytes = source.bytes;
+        let source_artifact = source.artifact.clone();
+
+        let (pdf_bytes, summary_val) = tokio::task::spawn_blocking(move || {
+            let tmp = tempfile::Builder::new()
+                .prefix("serabot-pdf-patch-")
+                .tempdir()
+                .map_err(|e| SeraError::Internal(format!("failed to create temp dir: {e}")))?;
+            let in_path = tmp.path().join("input.pdf");
+            let out_path = tmp.path().join("output.pdf");
+            let spec_path = tmp.path().join("spec.json");
+            std::fs::write(&in_path, &src_bytes)?;
+
+            let mut asset_paths: HashMap<String, PathBuf> = HashMap::new();
+            for (idx, (hash, bytes)) in extra_files.iter().enumerate() {
+                let p = tmp.path().join(format!("asset_{idx}.bin"));
+                std::fs::write(&p, bytes)?;
+                asset_paths.insert(hash.clone(), p);
+            }
+
+            let mut json_ops: Vec<Value> = Vec::with_capacity(ops.len());
+            for op in ops {
+                let v = match op {
+                    PdfPatchOp::WhiteoutAndWrite {
+                        page,
+                        rect,
+                        find_text,
+                        occurrence,
+                        text,
+                        font_name,
+                        font_size,
+                        color,
+                        fill_color,
+                        padding,
+                    } => json!({
+                        "op": "whiteout_and_write",
+                        "page": page,
+                        "rect": rect,
+                        "find_text": find_text,
+                        "occurrence": occurrence,
+                        "text": text,
+                        "font_name": font_name,
+                        "font_size": font_size,
+                        "color": color,
+                        "fill_color": fill_color,
+                        "padding": padding,
+                    }),
+                    PdfPatchOp::AddText {
+                        page,
+                        x,
+                        y,
+                        text,
+                        font_name,
+                        font_size,
+                        color,
+                    } => json!({
+                        "op": "add_text",
+                        "page": page,
+                        "x": x,
+                        "y": y,
+                        "text": text,
+                        "font_name": font_name,
+                        "font_size": font_size,
+                        "color": color,
+                    }),
+                    PdfPatchOp::AddTextbox {
+                        page,
+                        rect,
+                        text,
+                        font_name,
+                        font_size,
+                        color,
+                        fill_color,
+                    } => json!({
+                        "op": "add_textbox",
+                        "page": page,
+                        "rect": rect,
+                        "text": text,
+                        "font_name": font_name,
+                        "font_size": font_size,
+                        "color": color,
+                        "fill_color": fill_color,
+                    }),
+                    PdfPatchOp::AddImage {
+                        page,
+                        image_artifact,
+                        rect,
+                        preserve_aspect,
+                    } => {
+                        let p = asset_paths
+                            .get(image_artifact.trim())
+                            .ok_or_else(|| SeraError::Internal("missing image asset".into()))?;
+                        json!({
+                            "op": "add_image",
+                            "page": page,
+                            "image_path": p.to_string_lossy(),
+                            "rect": rect,
+                            "preserve_aspect": preserve_aspect.unwrap_or(true),
+                        })
+                    }
+                    PdfPatchOp::InsertPages {
+                        insert_artifact,
+                        at_page,
+                        pages,
+                    } => {
+                        let p = asset_paths.get(insert_artifact.trim()).ok_or_else(|| {
+                            SeraError::Internal("missing insert PDF asset".into())
+                        })?;
+                        json!({
+                            "op": "insert_pages",
+                            "insert_pdf": p.to_string_lossy(),
+                            "at_page": at_page,
+                            "pages": pages,
+                        })
+                    }
+                };
+                json_ops.push(v);
+            }
+
+            let spec_json = json!({
+                "input_pdf": in_path.to_string_lossy(),
+                "output_pdf": out_path.to_string_lossy(),
+                "ops": json_ops,
+            });
+            std::fs::write(&spec_path, serde_json::to_vec(&spec_json)?)?;
+
+            let spec_str = spec_path.to_string_lossy().into_owned();
+            let stdout = run_patch_python(
+                &python,
+                &script,
+                &["patch", &spec_str],
+                tmp.path(),
+                timeout_secs,
+            )?;
+            let summary: Value = serde_json::from_slice(&stdout).unwrap_or_else(|_| json!({}));
+            let out_bytes = std::fs::read(&out_path)?;
+            Ok::<_, SeraError>((out_bytes, summary))
+        })
+        .await
+        .map_err(|e| SeraError::Internal(format!("PDF patch task failed: {e}")))??;
+
+        let info = pdf_ops::inspect(&pdf_bytes)?;
+        if info.dangerous {
+            return Err(SeraError::Internal(format!(
+                "patched PDF failed safety inspection: {}",
+                info.findings.join(", ")
+            )));
+        }
+        let stored = self.artifacts.save(
+            &pdf_bytes,
+            &out_filename,
+            ArtifactMeta {
+                title: out_filename.clone(),
+                filename: out_filename.clone(),
+                language: Language::En,
+                source_artifact: source_artifact.clone(),
+                created_at: Utc::now(),
+            },
+        )?;
+        if let Some(conv_id) = context.conversation_id.as_deref() {
+            self.store.record_conversation_artifact(
+                &context.user_id,
+                conv_id,
+                context.turn_id.as_deref(),
+                "pdf_patch",
+                &stored.hash,
+                &stored.filename,
+                Some(&stored.filename),
+            )?;
+        }
+        self.store.record_audit(
+            &context.actor,
+            "pdf.patched",
+            Some("pdf_patch"),
+            context.task_id.as_deref(),
+            None,
+            None,
+            Some(self.policy.version()),
+            Some(&json!({
+                "artifact_hash": stored.hash,
+                "source_artifact": source_artifact,
+                "filename": stored.filename,
+                "pages": info.page_count,
+                "summary": summary_val,
+            })),
+        )?;
+
+        Ok(ToolOutput {
+            content: format!(
+                "patched PDF\nfilename: {}\nartifact: {}\npages: {}\n",
+                stored.filename, stored.hash, info.page_count
+            ),
+            data: Some(json!({
+                "artifact_hash": stored.hash,
+                "source_artifact": source_artifact,
+                "filename": stored.filename,
+                "pages": info.page_count,
+                "summary": summary_val,
+            })),
+            artifact_path: Some(format!("artifacts/{}", stored.filename)),
+            artifact_hash: Some(stored.hash),
+            filename: Some(stored.filename),
+            destination: None,
+            cards: Vec::new(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1355,5 +1915,53 @@ mod tests {
             .list_conversation_artifacts(crate::store::ADMIN_USER_ID, "conv-build")
             .unwrap();
         assert_eq!(conv.len(), 1);
+    }
+
+    #[test]
+    fn pdf_patch_validates_ops_and_enforces_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory(384).unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(dir.path().join("artifacts")).unwrap());
+        let policy = Arc::new(Policy::from_text("SecretTerm"));
+        let mut config = Config {
+            base_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        config.pdf.reportlab_enabled = true;
+
+        let tool =
+            PdfPatchTool::new(artifacts, store, policy, config, dir.path().join("inbox")).unwrap();
+        let context = ToolContext {
+            user_id: crate::store::ADMIN_USER_ID.into(),
+            actor: "owner".into(),
+            bot: "maker".into(),
+            conversation_id: Some("conv-patch".into()),
+            turn_id: None,
+            task_id: None,
+            allowed_tools: ["pdf_patch".to_string()].into_iter().collect(),
+            require_approval: HashSet::new(),
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let err = rt
+            .block_on(tool.execute(
+                json!({
+                    "artifact": "deadbeef",
+                    "ops": [{"op": "add_text", "page": 1, "x": 10, "y": 10, "text": "Contains SecretTerm"}]
+                }),
+                &context,
+            ))
+            .unwrap_err();
+        assert!(matches!(err, SeraError::PolicyViolation), "{err:?}");
+
+        let err2 = rt
+            .block_on(tool.execute(
+                json!({
+                    "artifact": "deadbeef",
+                    "ops": [{"op": "whiteout_and_write", "page": 1, "text": "Replacement"}]
+                }),
+                &context,
+            ))
+            .unwrap_err();
+        assert!(matches!(err2, SeraError::Validation(_)), "{err2:?}");
     }
 }

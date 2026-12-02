@@ -94,6 +94,7 @@ const MIGRATION_52: &str = include_str!("../migrations/0052_mail_ux.sql");
 const MIGRATION_53: &str = include_str!("../migrations/0053_scheduled_mail_attachments.sql");
 const MIGRATION_54: &str = include_str!("../migrations/0054_pinned_messages.sql");
 const MIGRATION_55: &str = include_str!("../migrations/0055_fts_and_productivity.sql");
+const MIGRATION_56: &str = include_str!("../migrations/0056_memory_scope_and_workspace.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -966,6 +967,10 @@ impl Store {
         if version < 55 {
             connection.execute_batch(MIGRATION_55)?;
             connection.pragma_update(None, "user_version", 55)?;
+        }
+        if version < 56 {
+            connection.execute_batch(MIGRATION_56)?;
+            connection.pragma_update(None, "user_version", 56)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.

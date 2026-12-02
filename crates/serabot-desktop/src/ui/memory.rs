@@ -259,6 +259,8 @@ pub(super) struct MemoryRow {
     origin: &'static str,
     superseded: bool,
     pending: bool,
+    bot_only: bool,
+    expired: bool,
     delete_label: &'static str,
     bot: Option<String>,
     bot_label: Option<String>,
@@ -300,6 +302,8 @@ pub(super) fn memory_rows(
                 },
                 superseded: memory.status == "superseded",
                 pending: memory.status == "pending",
+                bot_only: memory.scope == "bot",
+                expired: memory.status == "expired",
                 delete_label: if memory.status == "pending" {
                     "Discard"
                 } else {
@@ -848,8 +852,14 @@ pub(super) fn MemoryView(session: Signal<Session>) -> Element {
                                 } else {
                                     span { class: "chip mem-bot-chip", "Owner" }
                                 }
+                                if memory.bot_only {
+                                    span { class: "chip", "Bot-only" }
+                                }
                                 if memory.superseded {
                                     span { class: "chip", "Superseded" }
+                                }
+                                if memory.expired {
+                                    span { class: "chip", "Expired" }
                                 }
                                 if memory.pending {
                                     span { class: "chip warn", "To review" }
@@ -1028,6 +1038,8 @@ mod tests {
             importance: 0.75,
             last_recalled_at: None,
             recall_count: 0,
+            scope: "general".into(),
+            expires_at: None,
         }
     }
 

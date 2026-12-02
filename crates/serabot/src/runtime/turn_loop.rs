@@ -285,11 +285,17 @@ impl Runtime {
         let mut model_text = payload.text.clone();
         let mut model_images = Vec::new();
         if !turn_attachments.is_empty() {
-            let block =
-                crate::attachments::render_for_model(&self.config, &user, &turn_attachments);
-            // The block carries file content: the same blocklist as every model request.
-            if !block.is_empty() && self.scan_owner_output(&user, &block).is_ok() {
-                model_text.push_str(&block);
+            let (meta, excerpts) =
+                crate::attachments::render_for_model_parts(&self.config, &user, &turn_attachments);
+            if !meta.is_empty() && self.scan_owner_output(&user, &meta).is_ok() {
+                model_text.push_str(&meta);
+                if !excerpts.is_empty() {
+                    if self.scan_owner_output(&user, &excerpts).is_ok() {
+                        model_text.push_str(&excerpts);
+                    } else {
+                        model_text.push_str("\n  (extracted text excerpt withheld by policy)\n");
+                    }
+                }
             }
             model_images.extend(crate::attachments::load_images_for_model(
                 &self.config,
@@ -302,9 +308,17 @@ impl Runtime {
             // attached to the turn it came from, so the teammate reads them
             // from the inbox instead of searching other sources.
             let attachments = self.handoff_attachments(&user, &handoff.parent_turn_id);
-            let block = crate::attachments::render_for_model(&self.config, &user, &attachments);
-            if !block.is_empty() && self.scan_owner_output(&user, &block).is_ok() {
-                model_text.push_str(&block);
+            let (meta, excerpts) =
+                crate::attachments::render_for_model_parts(&self.config, &user, &attachments);
+            if !meta.is_empty() && self.scan_owner_output(&user, &meta).is_ok() {
+                model_text.push_str(&meta);
+                if !excerpts.is_empty() {
+                    if self.scan_owner_output(&user, &excerpts).is_ok() {
+                        model_text.push_str(&excerpts);
+                    } else {
+                        model_text.push_str("\n  (extracted text excerpt withheld by policy)\n");
+                    }
+                }
             }
             if model_images.is_empty() {
                 model_images.extend(crate::attachments::load_images_for_model(

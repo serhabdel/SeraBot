@@ -1111,6 +1111,15 @@ pub struct PptxEdit {
     /// Complete order of the surviving slides; omitted keeps their order.
     #[serde(default)]
     pub reorder_slides: Option<Vec<u32>>,
+    /// Literal find-and-replace across slide shapes, tables, and notes.
+    #[serde(default)]
+    pub find_replace: Vec<PptxFindReplace>,
+    /// Duplicate existing template slides (preserving layout and theme).
+    #[serde(default)]
+    pub duplicate_slide: Vec<DuplicateSlide>,
+    /// Update speaker notes on specific slides.
+    #[serde(default)]
+    pub set_notes: Vec<SetNotes>,
 }
 
 /// One `set_text` operation.
@@ -1126,11 +1135,42 @@ pub struct SetText {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PptxFindReplace {
+    pub find: String,
+    pub replace: String,
+    #[serde(default)]
+    pub slide: Option<u32>,
+    #[serde(default)]
+    pub match_case: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateSlide {
+    /// 1-based slide number to clone.
+    pub slide: u32,
+    /// Optional 1-based position where the clone is inserted (defaults to end).
+    #[serde(default)]
+    pub insert_at: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetNotes {
+    pub slide: u32,
+    pub text: String,
+}
+
 struct EditSummary {
     set_text: usize,
     deleted: usize,
     reordered: bool,
     slides: usize,
+    replaced: usize,
+    duplicated: usize,
+    notes_updated: usize,
 }
 
 fn check_slide(slide: u32, total: usize) -> Result<()> {
@@ -1252,18 +1292,52 @@ fn apply_edit(presentation: &mut Presentation, edit: &PptxEdit) -> Result<EditSu
     if total == 0 {
         return Err(invalid("PPTX has no slides"));
     }
-    if edit.set_text.is_empty() && edit.delete_slides.is_empty() && edit.reorder_slides.is_none() {
+    if edit.set_text.is_empty()
+        && edit.delete_slides.is_empty()
+        && edit.reorder_slides.is_none()
+        && edit.find_replace.is_empty()
+        && edit.duplicate_slide.is_empty()
+        && edit.set_notes.is_empty()
+    {
         return Err(invalid("the edit spec is empty"));
     }
-    if edit.set_text.len() > MAX_EDIT_OPS {
+    if edit.set_text.len() > MAX_EDIT_OPS
+        || edit.find_replace.len() > MAX_EDIT_OPS
+        || edit.duplicate_slide.len() > MAX_EDIT_OPS
+        || edit.set_notes.len() > MAX_EDIT_OPS
+    {
         return Err(invalid(format!(
-            "set_text lists more than {MAX_EDIT_OPS} operations"
+            "edit lists more than {MAX_EDIT_OPS} operations"
         )));
     }
     for operation in &edit.set_text {
         if operation.text.chars().count() > MAX_TEXT_CHARS {
             return Err(invalid(format!(
                 "replacement text exceeds {MAX_TEXT_CHARS} characters"
+            )));
+        }
+    }
+    for fr in &edit.find_replace {
+        if fr.find.is_empty() {
+            return Err(invalid("find_replace.find must not be empty"));
+        }
+        if fr.find.chars().count() > MAX_TEXT_CHARS || fr.replace.chars().count() > MAX_TEXT_CHARS {
+            return Err(invalid(format!(
+                "find_replace text exceeds {MAX_TEXT_CHARS} characters"
+            )));
+        }
+        if let Some(slide) = fr.slide {
+            check_slide(slide, total)?;
+        }
+    }
+    for dup in &edit.duplicate_slide {
+        check_slide(dup.slide, total)?;
+    }
+    for note in &edit.set_notes {
+        check_slide(note.slide, total)?;
+        if note.text.chars().count() > MAX_TEXT_CHARS {
+            return Err(invalid(format!(
+                "set_notes text exceeds {MAX_TEXT_CHARS} characters"
             )));
         }
     }
@@ -1314,18 +1388,63 @@ fn apply_edit(presentation: &mut Presentation, edit: &PptxEdit) -> Result<EditSu
 
     let set = apply_text_targets(presentation, targets)?;
 
+    let mut notes_updated = 0usize;
+    for note in &edit.set_notes {
+        if let Some(slide_arc) = presentation.slides.get_mut(note.slide as usize - 1) {
+            let slide = Arc::make_mut(slide_arc);
+            replace_text(&mut slide.notes, &note.text);
+            notes_updated += 1;
+        }
+    }
+
+    let mut replaced = 0usize;
+    for fr in &edit.find_replace {
+        let indices: Vec<usize> = match fr.slide {
+            Some(s) => vec![s as usize - 1],
+            None => (0..presentation.slides.len()).collect(),
+        };
+        for idx in indices {
+            if let Some(slide_arc) = presentation.slides.get_mut(idx) {
+                let slide = Arc::make_mut(slide_arc);
+                replaced +=
+                    replace_in_shapes(&mut slide.shapes, &fr.find, &fr.replace, fr.match_case, 0);
+                replaced += replace_in_body(&mut slide.notes, &fr.find, &fr.replace, fr.match_case);
+            }
+        }
+    }
+
     // Delete and reorder in one pass over the original slide list.
     let mut slots: Vec<Option<Arc<Slide>>> = std::mem::take(&mut presentation.slides)
         .into_iter()
         .map(Some)
         .collect();
-    let mut slides = Vec::with_capacity(order.len());
+    let mut slides = Vec::with_capacity(order.len() + edit.duplicate_slide.len());
     for index in &order {
         if let Some(slide) = slots.get_mut(*index as usize - 1).and_then(Option::take) {
             slides.push(slide);
         }
     }
     presentation.slides = slides;
+
+    let mut duplicated = 0usize;
+    for dup in &edit.duplicate_slide {
+        let src_idx = dup.slide as usize - 1;
+        if let Some(src) = presentation.slides.get(src_idx).cloned() {
+            let mut cloned = (*src).clone();
+            cloned.id = SlideId(
+                presentation
+                    .alloc_id()
+                    .ok_or_else(|| SeraError::Internal("alloc_id failed".into()))?,
+            );
+            let insert_idx = dup
+                .insert_at
+                .map(|p| (p.saturating_sub(1) as usize).min(presentation.slides.len()))
+                .unwrap_or(presentation.slides.len());
+            presentation.slides.insert(insert_idx, Arc::new(cloned));
+            duplicated += 1;
+        }
+    }
+
     prune_slide_references(presentation);
 
     Ok(EditSummary {
@@ -1333,7 +1452,80 @@ fn apply_edit(presentation: &mut Presentation, edit: &PptxEdit) -> Result<EditSu
         deleted: deleted.len(),
         reordered: edit.reorder_slides.is_some(),
         slides: presentation.slides.len(),
+        replaced,
+        duplicated,
+        notes_updated,
     })
+}
+
+fn replace_in_body(body: &mut TextBody, find: &str, replace: &str, match_case: bool) -> usize {
+    let mut count = 0usize;
+    let needle_lower = if match_case {
+        String::new()
+    } else {
+        find.to_lowercase()
+    };
+    for paragraph in &mut body.paragraphs {
+        for run in &mut paragraph.runs {
+            if match_case {
+                if run.text.contains(find) {
+                    count += run.text.matches(find).count();
+                    run.text = run.text.replace(find, replace);
+                }
+            } else {
+                let lower = run.text.to_lowercase();
+                if lower.contains(&needle_lower) {
+                    let mut out = String::with_capacity(run.text.len());
+                    let mut pos = 0usize;
+                    for (idx, _) in lower.match_indices(&needle_lower) {
+                        if let Some(prefix) = run.text.get(pos..idx) {
+                            out.push_str(prefix);
+                            out.push_str(replace);
+                            pos = idx + needle_lower.len();
+                            count += 1;
+                        }
+                    }
+                    if let Some(tail) = run.text.get(pos..) {
+                        out.push_str(tail);
+                    }
+                    run.text = out;
+                }
+            }
+        }
+    }
+    count
+}
+
+fn replace_in_shapes(
+    shapes: &mut [Shape],
+    find: &str,
+    replace: &str,
+    match_case: bool,
+    depth: usize,
+) -> usize {
+    if depth > MAX_SHAPE_DEPTH {
+        return 0;
+    }
+    let mut count = 0usize;
+    for shape in shapes.iter_mut() {
+        if let Some(body) = shape.text.as_mut() {
+            count += replace_in_body(body, find, replace, match_case);
+        }
+        match &mut shape.kind {
+            ShapeKind::Table(table) => {
+                for row in &mut table.rows {
+                    for cell in &mut row.cells {
+                        count += replace_in_body(&mut cell.text, find, replace, match_case);
+                    }
+                }
+            }
+            ShapeKind::Group { children, .. } => {
+                count += replace_in_shapes(children, find, replace, match_case, depth + 1);
+            }
+            _ => {}
+        }
+    }
+    count
 }
 
 // ---------------------------------------------------------------------------
@@ -1821,15 +2013,87 @@ impl Tool for PptxPdfTool {
     }
 }
 
+fn resolve_pptx_source(
+    artifacts: &ArtifactStore,
+    store: &Store,
+    inbox: Option<&std::path::Path>,
+    args: &Value,
+    user_id: &str,
+) -> Result<(Vec<u8>, String, Option<String>)> {
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let artifact = args
+        .get("artifact")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (path, artifact) {
+        (Some(path), None) => {
+            let inbox = inbox.ok_or_else(|| invalid("artifact is required"))?;
+            let resolved = crate::user_inbox::resolve(inbox, user_id, path)?;
+            let is_pptx = resolved
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pptx"));
+            if !is_pptx {
+                return Err(invalid("unsupported document type; use .pptx"));
+            }
+            let meta = std::fs::metadata(&resolved)?;
+            if meta.len() > MAX_PPTX_BYTES as u64 {
+                return Err(invalid(format!(
+                    "PPTX is {} bytes; the limit is {MAX_PPTX_BYTES} bytes (32 MiB)",
+                    meta.len()
+                )));
+            }
+            let bytes = std::fs::read(&resolved)?;
+            check_size(&bytes)?;
+            let filename = resolved
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or("deck.pptx")
+                .to_owned();
+            Ok((bytes, filename, None))
+        }
+        (None, Some(hash)) => {
+            if !store.user_owns_artifact(user_id, hash)? {
+                return Err(SeraError::Forbidden(
+                    "that artifact does not belong to this account".into(),
+                ));
+            }
+            let stored = artifacts.load(hash)?;
+            if !is_pptx_artifact(&stored) {
+                return Err(invalid("artifact is not a .pptx package"));
+            }
+            check_size(&stored.bytes)?;
+            Ok((stored.bytes, stored.filename, Some(stored.hash)))
+        }
+        (Some(_), Some(_)) => Err(invalid("provide either path or artifact, not both")),
+        (None, None) => Err(invalid("path or artifact is required")),
+    }
+}
+
 /// Read-only summary of a stored package.
 pub struct PptxInspectTool {
     artifacts: Arc<ArtifactStore>,
     store: Store,
+    inbox: Option<PathBuf>,
 }
 
 impl PptxInspectTool {
     pub fn new(artifacts: Arc<ArtifactStore>, store: Store) -> Self {
-        Self { artifacts, store }
+        Self {
+            artifacts,
+            store,
+            inbox: None,
+        }
+    }
+
+    pub fn with_inbox(mut self, inbox: impl Into<PathBuf>) -> Self {
+        self.inbox = Some(inbox.into());
+        self
     }
 }
 
@@ -1839,20 +2103,17 @@ impl Tool for PptxInspectTool {
         ToolSpec {
             name: "pptx_inspect".into(),
             description:
-                "Read-only summary of a stored .pptx: slide count, per-slide title text and text \
-                 character count, image/media part count, whether notes or links are present, and \
-                 the shapes on each slide with the 1-based index that pptx_edit set_text takes. Each \
-                 listed shape reports its kind (text, picture, table, group, other), a 200-character \
-                 text preview, its full character count, and whether it carries an image. The listing \
-                 is capped at 100 shapes per slide and 200 slides with a truncated flag; the counts \
-                 are always complete. It never renders or extracts the package."
+                "Read-only summary of a .pptx (by artifact hash or inbox path): slide count, \
+                 per-slide title text and text character count, image/media part count, whether \
+                 notes or links are present, and the shapes on each slide with the 1-based index \
+                 that pptx_edit set_text takes."
                     .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "artifact": {"type": "string", "description": "Artifact hash of the package to inspect"}
+                    "artifact": {"type": "string", "description": "Artifact hash of the package to inspect"},
+                    "path": {"type": "string", "description": "Inbox path of the package to inspect (if no artifact hash)"}
                 },
-                "required": ["artifact"],
                 "additionalProperties": false
             }),
             external_effect: false,
@@ -1860,29 +2121,26 @@ impl Tool for PptxInspectTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
-        reject_unknown_keys(&args, &["artifact"])?;
-        let hash = argument(&args, "artifact")
-            .ok_or_else(|| invalid("artifact is required"))?
-            .to_owned();
-        if !self.store.user_owns_artifact(&context.user_id, &hash)? {
-            return Err(SeraError::Forbidden(
-                "that artifact does not belong to this account".into(),
-            ));
-        }
-        let stored = self.artifacts.load(&hash)?;
-        if !is_pptx_artifact(&stored) {
-            return Err(invalid("artifact is not a .pptx package"));
-        }
-        check_size(&stored.bytes)?;
-        let bytes = stored.bytes;
+        reject_unknown_keys(&args, &["artifact", "path"])?;
+        let (bytes, filename, artifact_hash) = resolve_pptx_source(
+            &self.artifacts,
+            &self.store,
+            self.inbox.as_deref(),
+            &args,
+            &context.user_id,
+        )?;
         let info = tokio::task::spawn_blocking(move || summarize(&bytes))
             .await
             .map_err(|error| SeraError::Internal(format!("PPTX task failed: {error}")))??;
+        let art_line = artifact_hash
+            .as_deref()
+            .map(|h| format!("\nartifact: {h}\n"))
+            .unwrap_or_else(|| "\n".to_owned());
         Ok(ToolOutput {
-            content: format!("{}\nartifact: {}\n", info_content(&info), stored.hash),
+            content: format!("{}{art_line}", info_content(&info)),
             data: Some(serde_json::to_value(&info)?),
-            artifact_hash: Some(stored.hash),
-            filename: Some(stored.filename),
+            artifact_hash,
+            filename: Some(filename),
             ..ToolOutput::default()
         })
     }
@@ -2205,15 +2463,25 @@ impl Tool for PptxReadTool {
     }
 }
 
-/// Bounded edit of a stored package; the result is a new artifact.
+/// Bounded edit of a stored or inbox package; the result is a new artifact.
 pub struct PptxEditTool {
     artifacts: Arc<ArtifactStore>,
     store: Store,
+    inbox: Option<PathBuf>,
 }
 
 impl PptxEditTool {
     pub fn new(artifacts: Arc<ArtifactStore>, store: Store) -> Self {
-        Self { artifacts, store }
+        Self {
+            artifacts,
+            store,
+            inbox: None,
+        }
+    }
+
+    pub fn with_inbox(mut self, inbox: impl Into<PathBuf>) -> Self {
+        self.inbox = Some(inbox.into());
+        self
     }
 }
 
@@ -2223,11 +2491,12 @@ impl Tool for PptxEditTool {
         ToolSpec {
             name: "pptx_edit".into(),
             description:
-                "Apply a bounded edit to a stored .pptx and store the result as a new artifact whose \
-                 source_artifact is the input. Operations: set_text (replace one shape's text), \
-                 delete_slides, and reorder_slides. Slide and shape indices are 1-based and refer to \
-                 the input deck; take `shape` from the index pptx_inspect lists for that slide. Every \
-                 index is validated before anything is written, and an index outside the slide's \
+                "Apply a bounded edit to a stored or inbox .pptx and store the result as a new artifact \
+                 whose source_artifact is the input (when sourced from an artifact). Operations: set_text \
+                 (replace one shape's text), find_replace (text replacement across slides or a single slide), \
+                 duplicate_slide, set_notes, delete_slides, and reorder_slides. Slide and shape indices are \
+                 1-based and refer to the input deck; take `shape` from the index pptx_inspect lists for that \
+                 slide. Every index is validated before anything is written, and an index outside the slide's \
                  shapes is rejected. Images and other media parts are preserved; hyperlinks and \
                  external links are dropped."
                     .into(),
@@ -2235,6 +2504,7 @@ impl Tool for PptxEditTool {
                 "type": "object",
                 "properties": {
                     "artifact": {"type": "string", "description": "Artifact hash of the package to edit"},
+                    "path": {"type": "string", "description": "Inbox path of the package to edit (if no artifact hash)"},
                     "edit": {
                         "type": "object",
                         "description": "Bounded edit spec; unknown fields are rejected",
@@ -2253,6 +2523,46 @@ impl Tool for PptxEditTool {
                                     "additionalProperties": false
                                 }
                             },
+                            "find_replace": {
+                                "type": "array",
+                                "maxItems": MAX_EDIT_OPS,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "find": {"type": "string", "description": "Non-empty substring to find"},
+                                        "replace": {"type": "string", "description": "Replacement text"},
+                                        "slide": {"type": "integer", "description": "Optional 1-based slide number; omits to search all slides"}
+                                    },
+                                    "required": ["find", "replace"],
+                                    "additionalProperties": false
+                                }
+                            },
+                            "duplicate_slide": {
+                                "type": "array",
+                                "maxItems": MAX_EDIT_OPS,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "slide": {"type": "integer", "description": "1-based slide number to duplicate"},
+                                        "insert_at": {"type": "integer", "description": "Optional 1-based position to insert the duplicate"}
+                                    },
+                                    "required": ["slide"],
+                                    "additionalProperties": false
+                                }
+                            },
+                            "set_notes": {
+                                "type": "array",
+                                "maxItems": MAX_EDIT_OPS,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "slide": {"type": "integer", "description": "1-based slide number"},
+                                        "text": {"type": "string", "description": "Speaker notes text"}
+                                    },
+                                    "required": ["slide", "text"],
+                                    "additionalProperties": false
+                                }
+                            },
                             "delete_slides": {
                                 "type": "array",
                                 "items": {"type": "integer"},
@@ -2268,7 +2578,7 @@ impl Tool for PptxEditTool {
                     },
                     "filename": {"type": "string", "description": "Optional artifact filename ending in .pptx"}
                 },
-                "required": ["artifact", "edit"],
+                "required": ["edit"],
                 "additionalProperties": false
             }),
             external_effect: false,
@@ -2276,27 +2586,20 @@ impl Tool for PptxEditTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
-        reject_unknown_keys(&args, &["artifact", "edit", "filename"])?;
-        let hash = argument(&args, "artifact")
-            .ok_or_else(|| invalid("artifact is required"))?
-            .to_owned();
+        reject_unknown_keys(&args, &["artifact", "path", "edit", "filename"])?;
+        let (input, src_name, source_artifact) = resolve_pptx_source(
+            &self.artifacts,
+            &self.store,
+            self.inbox.as_deref(),
+            &args,
+            &context.user_id,
+        )?;
         let edit: PptxEdit = serde_json::from_value(
             args.get("edit")
                 .cloned()
                 .ok_or_else(|| invalid("edit is required"))?,
         )
         .map_err(|error| invalid(format!("invalid edit spec: {error}")))?;
-        if !self.store.user_owns_artifact(&context.user_id, &hash)? {
-            return Err(SeraError::Forbidden(
-                "that artifact does not belong to this account".into(),
-            ));
-        }
-        let source = self.artifacts.load(&hash)?;
-        if !is_pptx_artifact(&source) {
-            return Err(invalid("artifact is not a .pptx package"));
-        }
-        check_size(&source.bytes)?;
-        let source_artifact = source.hash.clone();
         let filename = match argument(&args, "filename") {
             Some(filename) => {
                 if !filename.to_ascii_lowercase().ends_with(".pptx") {
@@ -2307,9 +2610,8 @@ impl Tool for PptxEditTool {
                 }
                 filename.to_owned()
             }
-            None => edited_filename(&source.filename),
+            None => edited_filename(&src_name),
         };
-        let input = source.bytes;
         let (bytes, summary, info, stripped) = tokio::task::spawn_blocking(move || {
             let mut presentation = open(&input)?;
             let summary = apply_edit(&mut presentation, &edit)?;
@@ -2326,7 +2628,7 @@ impl Tool for PptxEditTool {
         let stored = self.artifacts.save(
             &bytes,
             &filename,
-            artifact_meta(&filename, Some(source_artifact.clone())),
+            artifact_meta(&filename, source_artifact.clone()),
         )?;
         self.store.record_audit(
             &context.actor,
@@ -2341,6 +2643,9 @@ impl Tool for PptxEditTool {
                 "source_artifact": source_artifact,
                 "slides": summary.slides,
                 "set_text": summary.set_text,
+                "replaced": summary.replaced,
+                "duplicated": summary.duplicated,
+                "notes_updated": summary.notes_updated,
                 "deleted_slides": summary.deleted,
                 "reordered": summary.reordered,
                 "links_dropped": stripped,
@@ -2354,6 +2659,9 @@ impl Tool for PptxEditTool {
             "filename": stored.filename.clone(),
             "slides": summary.slides,
             "set_text": summary.set_text,
+            "replaced": summary.replaced,
+            "duplicated": summary.duplicated,
+            "notes_updated": summary.notes_updated,
             "deleted_slides": summary.deleted,
             "reordered": summary.reordered,
             "links_dropped": stripped,
@@ -2361,16 +2669,18 @@ impl Tool for PptxEditTool {
         });
         Ok(ToolOutput {
             content: format!(
-                "slides: {}\nset text: {}\ndeleted slides: {}\nreordered: {}\nlinks dropped: {}\nmedia parts: {}\nfilename: {}\nartifact: {}\nsource_artifact: {}\n",
+                "slides: {}\nset text: {}\nreplaced: {}\nduplicated: {}\nnotes updated: {}\ndeleted slides: {}\nreordered: {}\nlinks dropped: {}\nmedia parts: {}\nfilename: {}\nartifact: {}\n",
                 summary.slides,
                 summary.set_text,
+                summary.replaced,
+                summary.duplicated,
+                summary.notes_updated,
                 summary.deleted,
                 summary.reordered,
                 stripped,
                 info.media_parts,
                 stored.filename,
                 stored.hash,
-                source_artifact
             ),
             data: Some(result),
             artifact_path: Some(format!("artifacts/{}", stored.filename)),
@@ -3221,5 +3531,41 @@ mod tests {
             .unwrap();
         let bytes = writer.finish().unwrap().into_inner();
         assert!(verify_export(&bytes).is_err());
+    }
+
+    #[tokio::test]
+    async fn edit_supports_find_replace_duplicate_notes_and_inbox_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory(384).unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(dir.path().join("artifacts")).unwrap());
+        let inbox = dir.path().join("inbox");
+        let user_inbox = inbox.join(crate::store::ADMIN_USER_ID);
+        std::fs::create_dir_all(&user_inbox).unwrap();
+
+        let bytes = exported();
+        std::fs::write(user_inbox.join("deck.pptx"), &bytes).unwrap();
+
+        let tool = PptxEditTool::new(artifacts.clone(), store.clone()).with_inbox(inbox);
+        let out = tool
+            .execute(
+                json!({
+                    "path": format!("{}/deck.pptx", crate::store::ADMIN_USER_ID),
+                    "edit": {
+                        "find_replace": [{"find": "Original", "replace": "Updated"}],
+                        "duplicate_slide": [{"slide": 1}],
+                        "set_notes": [{"slide": 1, "text": "New presenter notes"}]
+                    }
+                }),
+                &context(),
+            )
+            .await
+            .unwrap();
+        let hash = out.artifact_hash.unwrap();
+        let edited = artifacts.load(&hash).unwrap();
+        let info = summarize(&edited.bytes).unwrap();
+        assert_eq!(info.slide_count, 4);
+        let read = read_slides(&edited.bytes, 1, None, 10_000, true).unwrap();
+        assert!(read.slides[0].text.contains("Updated"));
+        assert!(read.slides[0].notes.contains("New presenter notes"));
     }
 }

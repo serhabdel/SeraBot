@@ -1502,21 +1502,25 @@ pub fn fill_forms(bytes: &[u8], values: &BTreeMap<String, FormValue>) -> Result<
 // ---------------------------------------------------------------------------
 
 /// A PDF resolved from the artifact store or the configured inbox.
-struct ResolvedSource {
-    bytes: Vec<u8>,
+pub(crate) struct ResolvedSource {
+    pub(crate) bytes: Vec<u8>,
     /// Store hash when the source was already an artifact.
-    artifact: Option<String>,
-    filename: String,
+    pub(crate) artifact: Option<String>,
+    pub(crate) filename: String,
 }
 
-struct SourceResolver {
+pub(crate) struct SourceResolver {
     artifacts: Arc<ArtifactStore>,
     store: Store,
     inbox: PathBuf,
 }
 
 impl SourceResolver {
-    fn new(artifacts: Arc<ArtifactStore>, store: Store, inbox: impl Into<PathBuf>) -> Result<Self> {
+    pub(crate) fn new(
+        artifacts: Arc<ArtifactStore>,
+        store: Store,
+        inbox: impl Into<PathBuf>,
+    ) -> Result<Self> {
         let inbox = inbox.into();
         std::fs::create_dir_all(&inbox)?;
         let inbox = inbox.canonicalize()?;
@@ -1529,7 +1533,7 @@ impl SourceResolver {
 
     /// Resolve exactly one of `artifact` (store hash) or `path` (inbox
     /// relative) into bytes.
-    fn resolve(&self, args: &Value, user_id: &str) -> Result<ResolvedSource> {
+    pub(crate) fn resolve(&self, args: &Value, user_id: &str) -> Result<ResolvedSource> {
         let artifact = args
             .get("artifact")
             .and_then(Value::as_str)
@@ -2104,6 +2108,7 @@ impl Tool for PdfMergeTool {
 
 pub struct PdfReadTool {
     sources: SourceResolver,
+    config: Option<crate::config::Config>,
 }
 
 impl PdfReadTool {
@@ -2114,7 +2119,13 @@ impl PdfReadTool {
     ) -> Result<Self> {
         Ok(Self {
             sources: SourceResolver::new(artifacts, store, inbox)?,
+            config: None,
         })
+    }
+
+    pub fn with_config(mut self, config: crate::config::Config) -> Self {
+        self.config = Some(config);
+        self
     }
 }
 
@@ -2125,7 +2136,8 @@ impl Tool for PdfReadTool {
             name: "pdf_read".into(),
             description:
                 "Extract text from a PDF page range (1-based inclusive) with optional header/footer \
-                 deduplication and character budget. Use pdf_inspect first on unknown PDFs to check \
+                 deduplication, character budget, and optional line bounding boxes (include_boxes=true \
+                 for pdf_patch coordinates). Use pdf_inspect first on unknown PDFs to check \
                  the page count."
                     .into(),
             parameters: json!({
@@ -2136,7 +2148,8 @@ impl Tool for PdfReadTool {
                     "start_page": {"type": "integer", "minimum": 1, "description": "First page to read (1-based, default 1)"},
                     "end_page": {"type": "integer", "minimum": 1, "description": "Last page to read (1-based inclusive, optional)"},
                     "deduplicate_headers": {"type": "boolean", "description": "Strip repeated headers/footers across pages (default true)"},
-                    "max_chars": {"type": "integer", "minimum": 1, "maximum": 80000, "description": "Maximum characters to return (default 40000, max 80000)"}
+                    "max_chars": {"type": "integer", "minimum": 1, "maximum": 80000, "description": "Maximum characters to return (default 40000, max 80000)"},
+                    "include_boxes": {"type": "boolean", "description": "Include page dimensions and line bounding boxes [x0, y0, x1, y1] in PDF points (for pdf_patch)"}
                 },
                 "additionalProperties": false
             }),
@@ -2154,6 +2167,7 @@ impl Tool for PdfReadTool {
                 "end_page",
                 "deduplicate_headers",
                 "max_chars",
+                "include_boxes",
             ],
         )?;
         let start_page = match args.get("start_page") {
@@ -2200,9 +2214,20 @@ impl Tool for PdfReadTool {
                 (n as usize).min(80_000)
             }
         };
+        let include_boxes = match args.get("include_boxes") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| invalid("include_boxes must be a boolean"))?,
+        };
 
         let source = self.sources.resolve(&args, &context.user_id)?;
         let bytes = source.bytes;
+        let bytes_for_boxes = if include_boxes {
+            Some(bytes.clone())
+        } else {
+            None
+        };
         let result = tokio::task::spawn_blocking(move || {
             crate::documents::extract_pdf_page_range(
                 &bytes,
@@ -2233,7 +2258,43 @@ impl Tool for PdfReadTool {
             content.push_str(&format!("\n--- Page {page} ---\n{text}\n"));
         }
 
-        let data = serde_json::to_value(&result)?;
+        let mut data = serde_json::to_value(&result)?;
+        if let Some(raw_pdf) = bytes_for_boxes
+            && let Some(cfg) = self
+                .config
+                .as_ref()
+                .filter(|c| c.pdf.reportlab_enabled)
+                .cloned()
+        {
+            let boxes = tokio::task::spawn_blocking(move || {
+                crate::pdf_reportlab::inspect_pdf_boxes(&cfg, &raw_pdf, 20)
+            })
+            .await
+            .map_err(|error| SeraError::Internal(format!("PDF boxes task failed: {error}")))??;
+            if let Some(pages) = boxes.get("pages").and_then(Value::as_array) {
+                content.push_str("\n[Layout boxes (PDF bottom-left pt)]\n");
+                for p in pages {
+                    let pnum = p.get("page").and_then(Value::as_u64).unwrap_or(0);
+                    let w = p.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                    let h = p.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                    content.push_str(&format!("Page {pnum} ({w}x{h} pt):\n"));
+                    if let Some(lines) = p.get("lines").and_then(Value::as_array) {
+                        for ln in lines.iter().take(60) {
+                            let t = ln.get("text").and_then(Value::as_str).unwrap_or("");
+                            let x0 = ln.get("x0").and_then(Value::as_f64).unwrap_or(0.0);
+                            let y0 = ln.get("y0").and_then(Value::as_f64).unwrap_or(0.0);
+                            let x1 = ln.get("x1").and_then(Value::as_f64).unwrap_or(0.0);
+                            let y1 = ln.get("y1").and_then(Value::as_f64).unwrap_or(0.0);
+                            content.push_str(&format!("  [{x0}, {y0}, {x1}, {y1}] {t}\n"));
+                        }
+                    }
+                }
+            }
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("boxes".into(), boxes);
+            }
+        }
+
         Ok(ToolOutput {
             content,
             data: Some(data),
