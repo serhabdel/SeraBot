@@ -1163,11 +1163,11 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
             ));
         }
     };
-    let jump_to_search_match = |index: usize,
-                                ids: Vec<String>,
-                                mut search_idx: Signal<usize>,
-                                feed_anchor: Signal<Option<String>>,
-                                at_bottom: Signal<bool>| {
+    let jump_to_search_match = move |index: usize,
+                                     ids: Vec<String>,
+                                     mut search_idx: Signal<usize>,
+                                     feed_anchor: Signal<Option<String>>,
+                                     at_bottom: Signal<bool>| {
         let Some(id) = ids.get(index).cloned() else {
             return;
         };

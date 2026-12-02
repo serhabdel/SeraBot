@@ -75,7 +75,7 @@ pub fn MembersView(session: Signal<Session>) -> Element {
         .read()
         .credentials
         .as_ref()
-        .map(|c| c.endpoint.clone())
+        .map(|c| c.endpoint.to_string())
         .unwrap_or_default();
     let provider_ids: Vec<String> = session
         .read()
