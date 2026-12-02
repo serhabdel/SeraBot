@@ -518,7 +518,8 @@ impl LlmClient {
             .filter_map(|m| m.content.as_deref())
             .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>()
-            .join("\n\n");
+            .join("\n\n")
+            .replace(crate::wire::anthropic::SYSTEM_CACHE_SPLIT, "\n\n");
         let non_system: Vec<LlmMessage> = messages
             .iter()
             .filter(|m| m.role != Role::System)
@@ -546,8 +547,19 @@ impl LlmClient {
             headers.push(("X-Claude-Profile", profile.clone()));
             body["profile"] = json!(profile);
         }
+        let ephemeral = super::is_ephemeral_call();
+        if ephemeral {
+            body["ephemeral"] = json!(true);
+        } else {
+            let conv = super::current_conversation();
+            if !conv.is_empty() {
+                body["session_key"] = json!(conv);
+            }
+        }
         if let Some(effort) = Self::claude_gateway_effort(extra) {
             body["effort"] = json!(effort);
+        } else if ephemeral {
+            body["effort"] = json!("low");
         }
         let call = WireCall {
             method: reqwest::Method::POST,
@@ -865,17 +877,36 @@ fn parse_claude_gateway_response(bytes: &[u8]) -> Result<LlmResponse> {
     let usage = match value.get("usage") {
         Some(u) if !u.is_null() => {
             let get = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or(0);
-            let prompt = get("prompt_tokens").max(get("input_tokens"));
             let completion = get("completion_tokens").max(get("output_tokens"));
-            let cached = get("cached_tokens")
-                .max(get("cache_read_input_tokens"))
-                .min(prompt);
-            let total = get("total_tokens").max(prompt.saturating_add(completion));
-            Usage {
-                prompt_tokens: prompt.saturating_sub(cached),
-                completion_tokens: completion,
-                total_tokens: total,
-                cached_tokens: cached,
+            let has_anthropic_keys = u.get("input_tokens").is_some()
+                || u.get("cache_read_input_tokens").is_some()
+                || u.get("cache_creation_input_tokens").is_some();
+            if has_anthropic_keys {
+                // In Anthropic's usage object, `input_tokens` is uncached only
+                // and `cache_creation_input_tokens` / `cache_read_input_tokens`
+                // are reported separately. Never clamp cache_read to input_tokens.
+                let uncached = get("input_tokens")
+                    .max(get("prompt_tokens"))
+                    .saturating_add(get("cache_creation_input_tokens"));
+                let cached = get("cache_read_input_tokens").max(get("cached_tokens"));
+                let total = get("total_tokens")
+                    .max(uncached.saturating_add(cached).saturating_add(completion));
+                Usage {
+                    prompt_tokens: uncached,
+                    completion_tokens: completion,
+                    total_tokens: total,
+                    cached_tokens: cached,
+                }
+            } else {
+                let prompt = get("prompt_tokens");
+                let cached = get("cached_tokens").min(prompt);
+                let total = get("total_tokens").max(prompt.saturating_add(completion));
+                Usage {
+                    prompt_tokens: prompt.saturating_sub(cached),
+                    completion_tokens: completion,
+                    total_tokens: total,
+                    cached_tokens: cached,
+                }
             }
         }
         _ => Usage::default(),
@@ -902,4 +933,51 @@ fn parse_claude_gateway_response(bytes: &[u8]) -> Result<LlmResponse> {
         finish_reason,
         reasoning,
     })
+}
+
+#[cfg(test)]
+mod claude_gateway_usage_tests {
+    use super::*;
+
+    #[test]
+    fn parses_anthropic_cache_usage_without_clamping() {
+        let raw = serde_json::to_vec(&json!({
+            "content": "Done.",
+            "tool_calls": [],
+            "usage": {
+                "input_tokens": 120,
+                "cache_creation_input_tokens": 300,
+                "cache_read_input_tokens": 18000,
+                "output_tokens": 90
+            },
+            "finish_reason": "stop"
+        }))
+        .unwrap();
+        let parsed = parse_claude_gateway_response(&raw).unwrap();
+        assert_eq!(parsed.usage.prompt_tokens, 420);
+        assert_eq!(parsed.usage.cached_tokens, 18000);
+        assert_eq!(parsed.usage.completion_tokens, 90);
+        assert_eq!(parsed.usage.total_tokens, 18510);
+    }
+
+    #[test]
+    fn parses_openai_style_usage_preserving_subtraction() {
+        let raw = serde_json::to_vec(&json!({
+            "content": "Done.",
+            "tool_calls": [],
+            "usage": {
+                "prompt_tokens": 1000,
+                "cached_tokens": 700,
+                "completion_tokens": 50,
+                "total_tokens": 1050
+            },
+            "finish_reason": "stop"
+        }))
+        .unwrap();
+        let parsed = parse_claude_gateway_response(&raw).unwrap();
+        assert_eq!(parsed.usage.prompt_tokens, 300);
+        assert_eq!(parsed.usage.cached_tokens, 700);
+        assert_eq!(parsed.usage.completion_tokens, 50);
+        assert_eq!(parsed.usage.total_tokens, 1050);
+    }
 }

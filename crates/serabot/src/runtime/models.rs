@@ -624,11 +624,49 @@ impl Runtime {
             .await
     }
 
+    /// Prefer `claude-haiku-4-5` for auxiliary background calls when
+    /// `memory.fast_background_model` is enabled and the primary route is a
+    /// non-Haiku Claude model; returns `(effective, fallback_if_fast_used)`.
+    pub(super) fn background_selection(
+        &self,
+        user_id: &str,
+        primary: ModelSelection,
+    ) -> (ModelSelection, Option<ModelSelection>) {
+        if !self.config.memory.fast_background_model {
+            return (primary, None);
+        }
+        let lower_model = primary.model.to_ascii_lowercase();
+        let is_claude_provider = matches!(
+            self.provider_kind(&primary.provider).as_deref(),
+            Some("claude-agent-sdk" | "anthropic")
+        ) || lower_model.starts_with("claude-");
+        if !is_claude_provider || lower_model.contains("haiku") {
+            return (primary, None);
+        }
+        let fast = ModelSelection {
+            provider: primary.provider.clone(),
+            model: "claude-haiku-4-5".to_owned(),
+            account: primary.account.clone(),
+        };
+        if self.router().validate_selection(user_id, &fast).is_ok() {
+            (fast, Some(primary))
+        } else {
+            (primary, None)
+        }
+    }
+
+    pub(super) fn provider_kind(&self, provider_id: &str) -> Option<String> {
+        self.config
+            .llm
+            .providers
+            .get(provider_id)
+            .and_then(|p| crate::providers::canonical_kind(&p.kind).ok())
+    }
+
     /// One tool-less model call under the acting user, for an auxiliary task.
     /// The route is `model` when given (a configured provider must serve it),
-    /// otherwise the bot's default route. `purpose` is recorded on the
-    /// `model.used` audit row. Model requests pass the same blocklist and vault
-    /// redaction as turns.
+    /// otherwise a fast Claude Haiku downgrade when eligible, or the bot's
+    /// default route. `purpose` is recorded on the `model.used` audit row.
     pub async fn bounded_completion_for(
         &self,
         purpose: &str,
@@ -638,20 +676,23 @@ impl Runtime {
         system: &str,
         input: &str,
     ) -> Result<String> {
-        let selection = match model {
+        let (selection, fallback_primary) = match model {
             Some(model) => {
                 let provider = self.router().provider_for_model(model).ok_or_else(|| {
                     SeraError::Config(format!("memory.extract_model {model} is not served"))
                 })?;
-                ModelSelection {
-                    provider,
-                    model: model.to_owned(),
-                    account: None,
-                }
+                (
+                    ModelSelection {
+                        provider,
+                        model: model.to_owned(),
+                        account: None,
+                    },
+                    None,
+                )
             }
             None => {
                 let candidate = format!("dir:{bot}");
-                if self.store.get_conversation(user_id, &candidate)?.is_some()
+                let primary = if self.store.get_conversation(user_id, &candidate)?.is_some()
                     || !self.store.conversation_exists(&candidate)?
                 {
                     self.effective_model_selection(user_id, &candidate, bot)?
@@ -660,7 +701,8 @@ impl Runtime {
                     let scoped =
                         format!("dir:{prefix}-{}", &crate::util::sha256_hex(user_id)[..16]);
                     self.effective_model_selection(user_id, &scoped, bot)?
-                }
+                };
+                self.background_selection(user_id, primary)
             }
         };
         let route = Some(self.router().pin(&selection)?);
@@ -668,10 +710,38 @@ impl Runtime {
         let messages = vec![LlmMessage::system(system), LlmMessage::user(input)];
         self.scan_model_messages(user_id, &messages)?;
         let outgoing = self.gateway.redact_messages(user_id, &messages)?;
-        let response = self
-            .router()
-            .complete(user_id, route, &outgoing, &[], Some(0.2))
-            .await?;
+        let fast_result = crate::llm::with_ephemeral_call(self.router().complete_on(
+            user_id,
+            &route.selection,
+            &outgoing,
+            &[],
+            Some(0.2),
+            Some("low"),
+        ))
+        .await;
+        let (used_selection, response) = match fast_result {
+            Ok(resp) => (route.selection.clone(), resp),
+            Err(err) if fallback_primary.is_some() => {
+                let primary = fallback_primary.expect("checked Some");
+                if let Ok(primary_pinned) = self.router().pin(&primary)
+                    && let Ok(checked_primary) = self.checked_route(user_id, &Some(primary_pinned))
+                {
+                    let retry = crate::llm::with_ephemeral_call(self.router().complete_on(
+                        user_id,
+                        &checked_primary.selection,
+                        &outgoing,
+                        &[],
+                        Some(0.2),
+                        Some("low"),
+                    ))
+                    .await?;
+                    (checked_primary.selection.clone(), retry)
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        };
         self.store.record_audit(
             user_id,
             "model.used",
@@ -681,8 +751,8 @@ impl Runtime {
             None,
             Some(self.gateway.policy().version()),
             Some(&json!({
-                "provider": route.selection.provider,
-                "model": route.selection.model,
+                "provider": used_selection.provider,
+                "model": used_selection.model,
                 "usage": response.usage,
                 "purpose": purpose,
             })),

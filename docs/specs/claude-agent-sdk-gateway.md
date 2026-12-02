@@ -219,8 +219,9 @@ is called from Rust at turn time. `LlmClient::with_claude_gateway()`
 speaks plain HTTP/JSON over loopback with the bearer token:
 
 - `GET {base}/v1/models` — model catalog (`resolve_catalog` for the kind).
-- `POST {base}/v1/turn` — one turn: `{model, system, messages, tools, max_tokens}`
-  → `{content, tool_calls, usage, finish_reason}`.
+- `POST {base}/v1/turn` — one turn: `{model, system, messages, tools, max_tokens, thinking, effort, session_key, ephemeral}`
+  → `{content, tool_calls, usage, finish_reason}`. Warm `ClaudeSDKClient` sessions keyed by `(profile, session_key)` reuse KV cache for prefix deltas (TTL 300s, up to 16 sessions), `max_turns=1` ends right after captured tool calls while preserving `ResultMessage.usage` cache tokens, and `ephemeral=true` sets `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1` and bypasses the pool.
+- `GET {base}/v1/stats` — authenticated pool/hit telemetry.
 - `GET {base}/health` — used by probes.
 
 Tool calls the SDK makes (`mcp__serabot__<name>`) are captured by the

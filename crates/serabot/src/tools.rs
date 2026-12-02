@@ -1258,6 +1258,8 @@ pub fn known_tool_names() -> Vec<&'static str> {
         "skill_list",
         "skill_search",
         "skill_load",
+        "pack_list",
+        "pack_load",
         "delegate",
         // Orchestrator-only bot management (v0.50); see `tools_bots.rs`.
         "bot_list",

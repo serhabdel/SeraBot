@@ -7,6 +7,7 @@
 use dioxus::prelude::*;
 use serabot_desktop::ops_view as ops;
 use serabot_desktop::pc_stats::FoldersSize;
+use serabot_desktop::provider_accounts::{QuotaView, quota_view};
 use serabot_desktop::session::{Session, humanize_label};
 use serabot_desktop::status_view::{
     Health, bar_percent, format_bytes, format_percent, format_uptime, health, member_label, percent,
@@ -67,6 +68,19 @@ fn quota_percent(used: i64, limit: u64) -> u32 {
         .saturating_mul(100)
         .saturating_div(limit)
         .min(100)) as u32
+}
+
+/// Share of prompt input served from cache, rounded to `0..=100` (`None` when
+/// no cached or input tokens were recorded).
+pub fn cache_hit_percent(cached_m: f64, uncached_input_m: f64) -> Option<u32> {
+    if !cached_m.is_finite() || !uncached_input_m.is_finite() {
+        return None;
+    }
+    let total = cached_m.max(0.0) + uncached_input_m.max(0.0);
+    if total <= 0.0 || cached_m <= 0.0 {
+        return None;
+    }
+    Some(((cached_m / total) * 100.0).round().clamp(1.0, 100.0) as u32)
 }
 
 /// Percentage share of `part` in `total`, clamped to `0..=100`.
@@ -272,8 +286,18 @@ pub fn UsagePage(session: Signal<Session>) -> Element {
             refreshed_at.set(Some(std::time::Instant::now()));
         }
     });
-    let (days, loading, report, error, server_health, is_admin) = {
+    let (days, loading, report, error, server_health, is_admin, plan_quotas) = {
         let s = session.read();
+        let mut plan_quotas = Vec::new();
+        for provider in &s.state.providers {
+            for account in &provider.accounts {
+                if let Some(ref raw_quota) = account.quota
+                    && let Some(QuotaView::Meter(meter)) = quota_view(raw_quota)
+                {
+                    plan_quotas.push((human_provider(&provider.id), account.label.clone(), meter));
+                }
+            }
+        }
         (
             s.usage_days,
             s.usage_loading,
@@ -281,6 +305,7 @@ pub fn UsagePage(session: Signal<Session>) -> Element {
             s.state.error.clone(),
             s.state.server_health.clone(),
             s.is_admin(),
+            plan_quotas,
         )
     };
     let bars = report.as_ref().map(chart_bars).unwrap_or_default();
@@ -319,6 +344,11 @@ pub fn UsagePage(session: Signal<Session>) -> Element {
         .as_ref()
         .and_then(|c| c["totals"]["month"]["cached_m"].as_f64())
         .unwrap_or(0.0);
+    let uncached_input_m = costs_val
+        .as_ref()
+        .and_then(|c| c["totals"]["month"]["input_m"].as_f64())
+        .unwrap_or(0.0);
+    let cache_pct = cache_hit_percent(cached_m, uncached_input_m);
     let month_usd = costs_val.as_ref().and_then(|c| c["month_usd"].as_f64());
     let budget_usd = costs_val
         .as_ref()
@@ -421,7 +451,16 @@ pub fn UsagePage(session: Signal<Session>) -> Element {
                         div { class: "usage-card usage-kpi-card",
                             div { class: "usage-kpi-head",
                                 span { class: "usage-kpi-label", "Tokens" }
-                                span { class: "usage-kpi-badge", "Last {days}d" }
+                                div { class: "usage-kpi-badges",
+                                    if let Some(pct) = cache_pct {
+                                        span {
+                                            class: "usage-kpi-badge ok",
+                                            title: "Share of this month's prompt input served from cache",
+                                            "{pct}% cached"
+                                        }
+                                    }
+                                    span { class: "usage-kpi-badge", "Last {days}d" }
+                                }
                             }
                             span { class: "usage-kpi-value",
                                 if let Some(ref r) = report {
@@ -537,6 +576,35 @@ pub fn UsagePage(session: Signal<Session>) -> Element {
                 // 3. Active Sub-View Content
                 match active_tab() {
                     UsageTab::Overview => rsx! {
+                        if !plan_quotas.is_empty() {
+                            div { class: "card usage-card usage-quota-strip",
+                                div { class: "card-head",
+                                    h3 { class: "card-title", "Connected Plan Quotas" }
+                                    span { class: "page-count", "{plan_quotas.len()} active" }
+                                }
+                                div { class: "usage-quota-grid",
+                                    for (prov, acct, meter) in plan_quotas.iter() {
+                                        div {
+                                            key: "{prov}/{acct}/{meter.label}",
+                                            class: "usage-quota-item",
+                                            div { class: "usage-quota-head",
+                                                span { class: "usage-model", "{prov} \u{b7} {acct}" }
+                                                span { class: "caption", "{meter.label}" }
+                                            }
+                                            Meter {
+                                                percent: meter.percent_used,
+                                                label: meter.label.clone(),
+                                                warn: meter.tone == Tone::Warn,
+                                                danger: meter.tone == Tone::Danger,
+                                            }
+                                            if let Some(ref reset) = meter.resets_at {
+                                                span { class: "tiny muted", "Resets {reset}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if loading && report.is_none() {
                             div { class: "usage-card skeleton usage-chart-skeleton", role: "status", "aria-busy": "true", " " }
                         } else if report.is_some() {
@@ -1500,5 +1568,14 @@ mod tests {
         let sorted_bots = filter_sort_bots(&bots, "ana", UsageSort::TokensDesc);
         assert_eq!(sorted_bots.len(), 1);
         assert_eq!(sorted_bots[0].bot.as_deref(), Some("analyst"));
+    }
+
+    #[test]
+    fn cache_hit_percent_computes_ratio() {
+        assert_eq!(cache_hit_percent(0.0, 1.0), None);
+        assert_eq!(cache_hit_percent(0.0, 0.0), None);
+        assert_eq!(cache_hit_percent(f64::NAN, 1.0), None);
+        assert_eq!(cache_hit_percent(0.85, 0.15), Some(85));
+        assert_eq!(cache_hit_percent(9.0, 1.0), Some(90));
     }
 }

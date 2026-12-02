@@ -18,6 +18,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import hashlib
 import hmac
 import http.client
 import inspect
@@ -53,7 +54,7 @@ from starlette.routing import Route
 
 logger = logging.getLogger("serabot.claude_gateway")
 
-GATEWAY_VERSION = "0.74.37"
+GATEWAY_VERSION = "0.74.46"
 TOKEN_ENV_VAR = "SERABOT_CLAUDE_GATEWAY_TOKEN"
 HOST_ENV_VAR = "SERABOT_CLAUDE_GATEWAY_HOST"
 STATE_DIR_ENV_VAR = "SERABOT_CLAUDE_GATEWAY_STATE_DIR"
@@ -69,6 +70,10 @@ BROWSER_CAPTURE_GRACE_SECS = 2.0
 MAX_AUTH_CODE_CHARS = 4096
 AUTH_COMPLETE_TIMEOUT_SECS = 20.0
 CLI_STATUS_TIMEOUT_SECS = 10.0
+
+SESSION_POOL_TTL_SECS = 300.0
+SESSION_POOL_MAX_ENTRIES = 16
+SESSION_KEY_RE = re.compile(r"^[A-Za-z0-9:_./-]{1,128}$")
 
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 VALID_EFFORTS = frozenset({"low", "medium", "high", "max"})
@@ -285,7 +290,9 @@ def _scrub_process_env() -> None:
             os.environ.pop(key, None)
 
 
-def _clean_claude_env(profile_dir: Path | None) -> dict[str, str]:
+def _clean_claude_env(
+    profile_dir: Path | None, *, ephemeral: bool = False
+) -> dict[str, str]:
     """Build a sanitized environment for spawning the Claude CLI / SDK."""
     env = {
         key: value
@@ -297,6 +304,8 @@ def _clean_claude_env(profile_dir: Path | None) -> dict[str, str]:
 
     env["CLAUDE_AGENT_SDK_CLIENT_APP"] = f"serabot-gateway/{GATEWAY_VERSION}"
     env["DISABLE_AUTOUPDATER"] = "1"
+    if ephemeral:
+        env["CLAUDE_CODE_SKIP_PROMPT_HISTORY"] = "1"
 
     if profile_dir is not None and str(profile_dir) != "default":
         env["CLAUDE_CONFIG_DIR"] = str(profile_dir)
@@ -1023,93 +1032,112 @@ def _build_agent_options(
     return sdk.ClaudeAgentOptions(**kwargs)
 
 
-async def _run_turn(
-    payload: dict[str, Any],
+def _normalize_messages(messages: list[Any]) -> list[tuple[Any, ...]]:
+    """Canonical representation of a message list for prefix matching."""
+    out: list[tuple[Any, ...]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "user")).strip().lower()
+        text = _render_content(msg.get("content", ""))
+        raw_calls = msg.get("tool_calls") or []
+        norm_calls: list[tuple[str, str]] = []
+        if isinstance(raw_calls, list):
+            for call in raw_calls:
+                if not isinstance(call, dict):
+                    continue
+                func = call.get("function") if isinstance(call.get("function"), dict) else call
+                name = str(func.get("name") or "")
+                args = func.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args_json = json.dumps(json.loads(args), sort_keys=True)
+                    except Exception:
+                        args_json = args
+                else:
+                    args_json = json.dumps(args if args is not None else {}, sort_keys=True)
+                norm_calls.append((name, args_json))
+        tool_call_id = str(msg.get("tool_call_id") or "")
+        out.append((role, text, tuple(norm_calls), tool_call_id))
+    return out
+
+
+class _PooledSession:
+    def __init__(
+        self,
+        *,
+        profile_key: str,
+        session_key: str,
+        fingerprint: str,
+        client: Any,
+        captured_calls: list[dict[str, Any]],
+    ) -> None:
+        self.profile_key = profile_key
+        self.session_key = session_key
+        self.fingerprint = fingerprint
+        self.client = client
+        self.captured_calls = captured_calls
+        self.committed: list[tuple[Any, ...]] = []
+        self.lock = asyncio.Lock()
+        self.last_used = time.monotonic()
+
+
+_session_pool: dict[tuple[str, str], _PooledSession] = {}
+_pool_guard: asyncio.Lock | None = None
+_pool_stats: dict[str, int] = {"hits": 0, "misses": 0, "evictions": 0}
+
+
+def _get_pool_guard() -> asyncio.Lock:
+    global _pool_guard
+    if _pool_guard is None:
+        _pool_guard = asyncio.Lock()
+    return _pool_guard
+
+
+async def _close_pooled_client(client: Any) -> None:
+    for method_name in ("disconnect", "close", "aclose"):
+        fn = getattr(client, method_name, None)
+        if callable(fn):
+            try:
+                res = fn()
+                if inspect.isawaitable(res):
+                    await res
+                return
+            except Exception:
+                return
+
+
+async def _evict_session_pool(*, close_all: bool = False) -> None:
+    now = time.monotonic()
+    stale: list[_PooledSession] = []
+    guard = _get_pool_guard()
+    async with guard:
+        for key in list(_session_pool):
+            entry = _session_pool[key]
+            if close_all or (now - entry.last_used) > SESSION_POOL_TTL_SECS:
+                if not entry.lock.locked() or close_all:
+                    stale.append(_session_pool.pop(key))
+        while len(_session_pool) > SESSION_POOL_MAX_ENTRIES:
+            victim_key = min(
+                (k for k, v in _session_pool.items() if not v.lock.locked()),
+                key=lambda k: _session_pool[k].last_used,
+                default=None,
+            )
+            if victim_key is None:
+                break
+            stale.append(_session_pool.pop(victim_key))
+    for entry in stale:
+        _pool_stats["evictions"] += 1
+        await _close_pooled_client(entry.client)
+
+
+async def _consume_turn_stream(
+    stream: Any,
+    sdk: Any,
     *,
-    profile_dir: Path | None = None,
-    profile_key: str | None = None,
-    effort: str | None = None,
+    resolved_profile_key: str,
+    captured_calls: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    resolved_profile_key = (
-        profile_key
-        if profile_key is not None
-        else (profile_dir.name if profile_dir is not None else "default")
-    )
-    sdk = _import_sdk()
-    _scrub_process_env()
-
-    model = str(payload.get("model") or DEFAULT_MODEL)
-    system = payload.get("system")
-    system_prompt = str(system) if system is not None else ""
-    messages = payload.get("messages") or []
-    if not isinstance(messages, list):
-        raise ValueError("'messages' must be a list")
-    raw_tools = payload.get("tools") or []
-    if not isinstance(raw_tools, list):
-        raise ValueError("'tools' must be a list")
-
-    prompt = _format_messages_prompt(messages)
-
-    captured_calls: list[dict[str, Any]] = []
-    sdk_tools: list[Any] = []
-    allowed_tools: list[str] = []
-
-    for tool_def in raw_tools:
-        if not isinstance(tool_def, dict) or not tool_def.get("name"):
-            raise ValueError("Each tool entry must be an object with a 'name'")
-        t_name = str(tool_def["name"])
-        t_desc = str(tool_def.get("description") or "")
-        t_schema = (
-            tool_def.get("input_schema")
-            or tool_def.get("parameters")
-            or {"type": "object", "properties": {}}
-        )
-
-        def _make_handler(captured_name: str) -> Any:
-            async def _capture(args: dict[str, Any]) -> dict[str, Any]:
-                captured_calls.append(
-                    {
-                        "id": f"call_{uuid.uuid4().hex[:12]}",
-                        "name": captured_name,
-                        "arguments": dict(args or {}),
-                    }
-                )
-                return {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": "Tool execution delegated to SeraBot gateway.",
-                        }
-                    ]
-                }
-
-            return _capture
-
-        decorated = sdk.tool(t_name, t_desc, t_schema)(_make_handler(t_name))
-        sdk_tools.append(decorated)
-        allowed_tools.append(f"{MCP_TOOL_PREFIX}{t_name}")
-
-    mcp_servers: dict[str, Any] = {}
-    if sdk_tools:
-        mcp_server = sdk.create_sdk_mcp_server(
-            name=MCP_SERVER_NAME,
-            version="1.0.0",
-            tools=sdk_tools,
-        )
-        mcp_servers[MCP_SERVER_NAME] = mcp_server
-
-    clean_env = _clean_claude_env(profile_dir)
-    options = _build_agent_options(
-        sdk,
-        model=model,
-        system_prompt=system_prompt,
-        mcp_servers=mcp_servers,
-        allowed_tools=allowed_tools,
-        max_turns=2 if sdk_tools else 1,
-        clean_env=clean_env,
-        effort=effort,
-    )
-
     assistant_msg_cls = getattr(sdk, "AssistantMessage", None)
     result_msg_cls = getattr(sdk, "ResultMessage", None)
     text_block_cls = getattr(sdk, "TextBlock", None)
@@ -1124,8 +1152,8 @@ async def _run_turn(
     api_status: int | None = None
     result_failed = False
     saw_result = False
+    saw_assistant_turn = False
 
-    stream = sdk.query(prompt=prompt, options=options)
     try:
         async for msg in stream:
             rate_info = _extract_rate_limit_info(msg)
@@ -1146,11 +1174,16 @@ async def _run_turn(
                         if isinstance(getattr(block, "text", None), str)
                     )
                     continue
+                if saw_assistant_turn and (assistant_tool_calls or captured_calls):
+                    # Defensive guard: never allow a second assistant turn
+                    # to corrupt a turn that already handed off a tool call.
+                    continue
+                saw_assistant_turn = True
                 for block in getattr(msg, "content", []) or []:
                     is_tool_block = (
                         isinstance(tool_use_block_cls, type)
                         and isinstance(block, tool_use_block_cls)
-                    ) or hasattr(block, "input") and hasattr(block, "name")
+                    ) or (hasattr(block, "input") and hasattr(block, "name"))
 
                     if is_tool_block:
                         raw_name = str(getattr(block, "name", ""))
@@ -1180,15 +1213,23 @@ async def _run_turn(
                     ) or isinstance(getattr(block, "text", None), str):
                         text_parts.append(str(block.text))
 
-                if assistant_tool_calls or captured_calls:
-                    break
-
             elif _is_instance_or_attr(msg, result_msg_cls, "subtype"):
                 msg_usage = getattr(msg, "usage", None)
                 if isinstance(msg_usage, dict):
                     usage = msg_usage
                 subtype = str(getattr(msg, "subtype", "") or "")
-                if getattr(msg, "is_error", False) or subtype.startswith("error"):
+                is_err = bool(getattr(msg, "is_error", False)) or subtype.startswith(
+                    "error"
+                )
+                if is_err:
+                    # With max_turns=1 and delegated MCP tools, the CLI emits
+                    # subtype="error_max_turns" after turn 1 returns ToolUseBlock(s);
+                    # treat that as normal completion carrying full token usage.
+                    if (assistant_tool_calls or captured_calls) and (
+                        subtype == "error_max_turns" or assistant_error is None
+                    ):
+                        saw_result = True
+                        break
                     result_failed = True
                     api_status = getattr(msg, "api_error_status", None)
                     errors = getattr(msg, "errors", None)
@@ -1205,12 +1246,8 @@ async def _run_turn(
                 if not text_parts and isinstance(getattr(msg, "result", None), str):
                     text_parts.append(msg.result)
     except Exception as exc:
-        # The exception may be all that carries the API status.
         if api_status is None:
             api_status = getattr(exc, "api_error_status", None)
-        # A handed-over tool call ends this query's part in the turn, so a
-        # later failure does not undo it. An error the CLI already reported
-        # says more than the exception that follows it.
         if not (captured_calls or assistant_tool_calls or assistant_error):
             raise
     finally:
@@ -1232,6 +1269,250 @@ async def _run_turn(
         "usage": usage,
         "finish_reason": finish_reason,
     }
+
+
+def _session_fingerprint(
+    *,
+    model: str,
+    system_prompt: str,
+    raw_tools: list[Any],
+    effort: str | None,
+) -> str:
+    h = hashlib.sha256()
+    h.update(model.encode("utf-8"))
+    h.update(b"\x00")
+    h.update(system_prompt.encode("utf-8"))
+    h.update(b"\x00")
+    h.update(json.dumps(raw_tools, sort_keys=True).encode("utf-8"))
+    h.update(b"\x00")
+    h.update((effort or "").encode("utf-8"))
+    return h.hexdigest()
+
+
+async def _run_turn(
+    payload: dict[str, Any],
+    *,
+    profile_dir: Path | None = None,
+    profile_key: str | None = None,
+    effort: str | None = None,
+) -> dict[str, Any]:
+    resolved_profile_key = (
+        profile_key
+        if profile_key is not None
+        else (profile_dir.name if profile_dir is not None else "default")
+    )
+    sdk = _import_sdk()
+    _scrub_process_env()
+
+    model = str(payload.get("model") or DEFAULT_MODEL)
+    system = payload.get("system")
+    system_prompt = str(system) if system is not None else ""
+    messages = payload.get("messages") or []
+    if not isinstance(messages, list):
+        raise ValueError("'messages' must be a list")
+    raw_tools = payload.get("tools") or []
+    if not isinstance(raw_tools, list):
+        raise ValueError("'tools' must be a list")
+    ephemeral = bool(payload.get("ephemeral", False))
+    raw_session_key = payload.get("session_key")
+    session_key: str | None = None
+    if not ephemeral and isinstance(raw_session_key, str):
+        candidate = raw_session_key.strip()
+        if candidate and SESSION_KEY_RE.match(candidate):
+            session_key = candidate
+
+    captured_calls: list[dict[str, Any]] = []
+    sdk_tools: list[Any] = []
+    allowed_tools: list[str] = []
+
+    for tool_def in raw_tools:
+        if not isinstance(tool_def, dict) or not tool_def.get("name"):
+            raise ValueError("Each tool entry must be an object with a 'name'")
+        t_name = str(tool_def["name"])
+        t_desc = str(tool_def.get("description") or "")
+        t_schema = (
+            tool_def.get("input_schema")
+            or tool_def.get("parameters")
+            or {"type": "object", "properties": {}}
+        )
+
+        def _make_handler(captured_name: str, bag: list[dict[str, Any]]) -> Any:
+            async def _capture(args: dict[str, Any]) -> dict[str, Any]:
+                bag.append(
+                    {
+                        "id": f"call_{uuid.uuid4().hex[:12]}",
+                        "name": captured_name,
+                        "arguments": dict(args or {}),
+                    }
+                )
+                return {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Tool execution delegated to SeraBot gateway.",
+                        }
+                    ]
+                }
+
+            return _capture
+
+        decorated = sdk.tool(t_name, t_desc, t_schema)(
+            _make_handler(t_name, captured_calls)
+        )
+        sdk_tools.append(decorated)
+        allowed_tools.append(f"{MCP_TOOL_PREFIX}{t_name}")
+
+    mcp_servers: dict[str, Any] = {}
+    if sdk_tools:
+        mcp_server = sdk.create_sdk_mcp_server(
+            name=MCP_SERVER_NAME,
+            version="1.0.0",
+            tools=sdk_tools,
+        )
+        mcp_servers[MCP_SERVER_NAME] = mcp_server
+
+    clean_env = _clean_claude_env(profile_dir, ephemeral=ephemeral)
+    options = _build_agent_options(
+        sdk,
+        model=model,
+        system_prompt=system_prompt,
+        mcp_servers=mcp_servers,
+        allowed_tools=allowed_tools,
+        # Strictly 1 LLM turn per gateway request: SeraBot owns tool execution
+        # and prevents the CLI from burning a second Anthropic API call on stub output.
+        max_turns=1,
+        clean_env=clean_env,
+        effort=effort,
+    )
+
+    client_cls = getattr(sdk, "ClaudeSDKClient", None)
+    if session_key is not None and callable(client_cls):
+        await _evict_session_pool()
+        norm_messages = _normalize_messages(messages)
+        fingerprint = _session_fingerprint(
+            model=model,
+            system_prompt=system_prompt,
+            raw_tools=raw_tools,
+            effort=effort,
+        )
+        pool_key = (resolved_profile_key, session_key)
+        guard = _get_pool_guard()
+        async with guard:
+            entry = _session_pool.get(pool_key)
+            if entry is not None and entry.fingerprint != fingerprint:
+                stale_entry = _session_pool.pop(pool_key)
+                entry = None
+            else:
+                stale_entry = None
+        if stale_entry is not None:
+            _pool_stats["evictions"] += 1
+            await _close_pooled_client(stale_entry.client)
+
+        if entry is not None:
+            async with entry.lock:
+                n_committed = len(entry.committed)
+                if (
+                    entry.fingerprint == fingerprint
+                    and n_committed > 0
+                    and len(norm_messages) > n_committed
+                    and norm_messages[:n_committed] == entry.committed
+                ):
+                    delta = messages[n_committed:]
+                    delta_prompt = _format_messages_prompt(delta)
+                    entry.captured_calls.clear()
+                    try:
+                        await entry.client.query(delta_prompt)
+                        result = await _consume_turn_stream(
+                            entry.client.receive_response(),
+                            sdk,
+                            resolved_profile_key=resolved_profile_key,
+                            captured_calls=entry.captured_calls,
+                        )
+                        _pool_stats["hits"] += 1
+                        entry.last_used = time.monotonic()
+                        entry.committed = norm_messages + _normalize_messages(
+                            [
+                                {
+                                    "role": "assistant",
+                                    "content": result["content"],
+                                    "tool_calls": result["tool_calls"],
+                                }
+                            ]
+                        )
+                        return result
+                    except TurnError:
+                        async with guard:
+                            if _session_pool.get(pool_key) is entry:
+                                _session_pool.pop(pool_key, None)
+                        _pool_stats["evictions"] += 1
+                        await _close_pooled_client(entry.client)
+                        raise
+                    except Exception:
+                        async with guard:
+                            if _session_pool.get(pool_key) is entry:
+                                _session_pool.pop(pool_key, None)
+                        _pool_stats["evictions"] += 1
+                        await _close_pooled_client(entry.client)
+                else:
+                    async with guard:
+                        if _session_pool.get(pool_key) is entry:
+                            _session_pool.pop(pool_key, None)
+                    _pool_stats["evictions"] += 1
+                    await _close_pooled_client(entry.client)
+
+        # Fresh warm session creation
+        _pool_stats["misses"] += 1
+        full_prompt = _format_messages_prompt(messages)
+        new_client = client_cls(options=options)
+        new_entry = _PooledSession(
+            profile_key=resolved_profile_key,
+            session_key=session_key,
+            fingerprint=fingerprint,
+            client=new_client,
+            captured_calls=captured_calls,
+        )
+        try:
+            connect_fn = getattr(new_client, "connect", None)
+            if callable(connect_fn):
+                res = connect_fn()
+                if inspect.isawaitable(res):
+                    await res
+            await new_client.query(full_prompt)
+            result = await _consume_turn_stream(
+                new_client.receive_response(),
+                sdk,
+                resolved_profile_key=resolved_profile_key,
+                captured_calls=captured_calls,
+            )
+        except Exception:
+            await _close_pooled_client(new_client)
+            raise
+        new_entry.committed = norm_messages + _normalize_messages(
+            [
+                {
+                    "role": "assistant",
+                    "content": result["content"],
+                    "tool_calls": result["tool_calls"],
+                }
+            ]
+        )
+        new_entry.last_used = time.monotonic()
+        async with guard:
+            old = _session_pool.pop(pool_key, None)
+            _session_pool[pool_key] = new_entry
+        if old is not None:
+            await _close_pooled_client(old.client)
+        return result
+
+    _pool_stats["misses"] += 1
+    prompt = _format_messages_prompt(messages)
+    stream = sdk.query(prompt=prompt, options=options)
+    return await _consume_turn_stream(
+        stream,
+        sdk,
+        resolved_profile_key=resolved_profile_key,
+        captured_calls=captured_calls,
+    )
 
 
 def _strip_ansi(text: str) -> str:
@@ -2376,6 +2657,20 @@ async def auth_verify(request: Request) -> JSONResponse:
     )
 
 
+async def stats(request: Request) -> JSONResponse:
+    auth_error = _check_bearer_auth(request)
+    if auth_error is not None:
+        return auth_error
+    return JSONResponse(
+        {
+            "active_sessions": len(_session_pool),
+            "hits": _pool_stats["hits"],
+            "misses": _pool_stats["misses"],
+            "evictions": _pool_stats["evictions"],
+        }
+    )
+
+
 @asynccontextmanager
 async def lifespan(_app: Starlette):
     env_host = os.environ.get(HOST_ENV_VAR, DEFAULT_HOST)
@@ -2384,6 +2679,7 @@ async def lifespan(_app: Starlette):
     try:
         yield
     finally:
+        await _evict_session_pool(close_all=True)
         for fid in list(_pending_auth_flows):
             fl = _pending_auth_flows.pop(fid, None)
             if fl is not None:
@@ -2393,6 +2689,7 @@ async def lifespan(_app: Starlette):
 app = Starlette(
     routes=[
         Route("/health", health, methods=["GET"]),
+        Route("/v1/stats", stats, methods=["GET"]),
         Route("/v1/models", list_models, methods=["GET"]),
         Route("/v1/turn", turn, methods=["POST"]),
         Route("/v1/auth/status", auth_status, methods=["GET"]),
