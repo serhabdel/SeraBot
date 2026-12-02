@@ -34,6 +34,7 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
     let audio_on = session.read().audio.enabled;
     let audio_transcription = session.read().audio.transcription_model.clone();
     let audio_understanding = session.read().audio.understanding_model.clone();
+    let is_admin = session.read().is_admin();
     let can_admin = session.read().can_admin();
     let mem0_available = session
         .read()
@@ -416,7 +417,22 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                         }
                     }
                     }
-                    if sel == SettingsSection::Admin && can_admin {
+                    if sel == SettingsSection::Admin && is_admin {
+                    div { class: "card",
+                        div { class: "settings-card-head",
+                            div { class: "settings-card-head-copy",
+                                h3 { class: "card-title", "Circle & invites" }
+                                p { class: "settings-card-desc", "Create invite codes, manage members, and share AI providers." }
+                            }
+                            button {
+                                class: "btn primary sm",
+                                r#type: "button",
+                                onclick: move |_| session.write().open_settings_section(SettingsSection::Members),
+                                Icon { name: "users", size: 14 }
+                                "Manage members & invites"
+                            }
+                        }
+                    }
                     div { class: "card",
                         div { class: "settings-card-head",
                             div { class: "settings-card-head-copy",
@@ -503,7 +519,7 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                         }
                     }
                     }
-                    if sel == SettingsSection::Admin && can_admin {
+                    if sel == SettingsSection::Admin && is_admin {
                     div { class: "card",
                         div { class: "settings-card-head",
                             div { class: "settings-card-head-copy",
@@ -764,10 +780,10 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                     if sel == SettingsSection::Safety {
                         super::approvals::ApprovalsView { session }
                     }
-                    if sel == SettingsSection::Members && can_admin {
+                    if sel == SettingsSection::Members && is_admin {
                         crate::ui_members::MembersView { session }
                     }
-                    if sel == SettingsSection::Audit && can_admin {
+                    if sel == SettingsSection::Audit && is_admin {
                         crate::ui_members::AuditView { session }
                     }
                     if sel == SettingsSection::About {

@@ -306,10 +306,57 @@ pub(super) async fn auth_logout(
     Ok(Json(json!({"revoked": true})))
 }
 
+fn default_invite_uses() -> u32 {
+    1
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MintInviteRequest {
+    #[serde(default = "default_invite_uses")]
     uses: u32,
+    #[serde(default)]
+    expires_in_hours: Option<u32>,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+fn invite_view(inv: &crate::store::InviteRecord, now: chrono::DateTime<chrono::Utc>) -> Value {
+    json!({
+        "id": inv.id,
+        "label": inv.label,
+        "uses_total": inv.uses_total,
+        "uses_left": inv.uses_left,
+        "status": inv.status(now),
+        "expires_at": inv.expires_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        "created_by": inv.created_by,
+        "created_at": inv.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        "revoked_at": inv
+            .revoked_at
+            .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+    })
+}
+
+/// List invitations (admin only). Never exposes `code_hash` or raw codes.
+pub(super) async fn list_invites(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+) -> Result<Json<Value>> {
+    require_admin(&user)?;
+    let now = chrono::Utc::now();
+    let invites: Vec<Value> = state
+        .store
+        .list_invites(200)?
+        .iter()
+        .map(|inv| invite_view(inv, now))
+        .collect();
+    let user_count = state.store.user_count()?;
+    Ok(Json(json!({
+        "invites": invites,
+        "auth_enabled": state.auth.is_some(),
+        "max_users": state.config.auth.max_users,
+        "user_count": user_count,
+    })))
 }
 
 /// Mint an invitation (admin only). The raw code is returned exactly once;
@@ -326,14 +373,44 @@ pub(super) async fn auth_invites(
             "uses must be between 1 and 100".into(),
         ));
     }
-    let code = service.mint_invite(request.uses, &user.id)?;
+    let (code, record) = service.mint_invite_with_options(
+        request.uses,
+        request.expires_in_hours,
+        request.label.as_deref(),
+        &user.id,
+    )?;
     audit_auth(
         &state,
         &user.id,
         "auth.invite_minted",
-        json!({"uses": request.uses}),
+        json!({"invite_id": record.id, "uses": request.uses, "label": record.label}),
     )?;
-    Ok(Json(json!({"code": code})))
+    let now = chrono::Utc::now();
+    Ok(Json(json!({
+        "code": code,
+        "invite": invite_view(&record, now),
+    })))
+}
+
+/// Revoke an active invitation by id (admin only).
+pub(super) async fn revoke_invite(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    require_admin(&user)?;
+    crate::util::validate_id(&id)?;
+    let revoked = state.store.revoke_invite(&id)?;
+    if !revoked {
+        return Err(SeraError::NotFound(format!("invite {id}")));
+    }
+    audit_auth(
+        &state,
+        &user.id,
+        "auth.invite_revoked",
+        json!({"invite_id": id}),
+    )?;
+    Ok(Json(json!({"revoked": true, "id": id})))
 }
 
 /// List accounts (admin only). Member sessions get 403 and never see the

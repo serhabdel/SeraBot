@@ -1586,11 +1586,18 @@ break
             .find('}')
             .expect("closing brace for chat-switcher-menu");
         let block = &system[block_start..block_start + block_end];
-        assert!(block.contains("background: var(--surface);"));
+        assert!(block.contains("background: var(--surface-elevated, var(--surface));"));
         assert!(block.contains("max-height: min(70vh, 620px);"));
         assert!(block.contains("z-index: 121;"));
         assert!(system.contains(".chat-history-btn {"));
         assert!(system.contains(".sidebar-recent-toggle {"));
+        assert!(system.contains(".chat-index-rail {"));
+        assert!(system.contains(".chat-index-card {"));
+
+        let app = include_str!("../assets/app.css");
+        assert!(app.contains("--surface-elevated:"));
+        assert!(app.contains("--glass-sheet: #201f2c;"));
+        assert!(app.contains("--glass-sheet: #ffffff;"));
 
         let data_css = include_str!("../assets/pages-data.css");
         assert!(data_css.contains(".mem-stats {"));

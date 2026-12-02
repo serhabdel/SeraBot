@@ -700,6 +700,8 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
     // Which search match the jump buttons are on (0-based, into the
     // matching rows in transcript order).
     let mut search_idx = use_signal(|| 0usize);
+    let mut index_open = use_signal(|| false);
+    let mut index_filter = use_signal(String::new);
     // Keyed by (message, attempt): the same sentence after another failed
     // send is a new failure and shows again.
     let mut dismissed_failure = use_signal(|| Option::<(String, u64)>::None);
@@ -897,6 +899,8 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
         search_query.set(String::new());
         search_idx.set(0);
         search_open.set(false);
+        index_open.set(false);
+        index_filter.set(String::new());
         dismissed_failure.set(None);
         dismissed_held.set(false);
         dismissed_transcript_err.set(None);
@@ -1148,22 +1152,57 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
     // turns off, and the page scrolls the row into view once it is drawn.
     // Takes the signals as arguments so the closure captures nothing and
     // stays Fn — it is called from three separate event handlers.
-    let jump_to_search_match = |index: usize,
-                                ids: Vec<String>,
-                                mut search_idx: Signal<usize>,
-                                mut feed_anchor: Signal<Option<String>>,
-                                mut at_bottom: Signal<bool>| {
-        let Some(id) = ids.get(index).cloned() else {
-            return;
-        };
-        search_idx.set(index);
+    let jump_to_message_id = |id: String,
+                              mut feed_anchor: Signal<Option<String>>,
+                              mut at_bottom: Signal<bool>| {
         feed_anchor.set(Some(id.clone()));
         at_bottom.set(false);
         if let Ok(id_json) = serde_json::to_string(&id) {
             let _ = dioxus::document::eval(&format!(
-                "requestAnimationFrame(() => requestAnimationFrame(() => {{ const el = document.querySelector('.msg[data-row-id=' + {id_json} + ']'); if (el) el.scrollIntoView({{ block: 'center' }}); }}));"
+                "requestAnimationFrame(() => requestAnimationFrame(() => {{ const el = document.querySelector('.msg[data-row-id=' + {id_json} + ']') || document.querySelector('[data-msg-id=' + {id_json} + ']'); if (!el) return; el.scrollIntoView({{ behavior: 'smooth', block: 'center' }}); el.classList.remove('msg-jump-flash'); void el.offsetWidth; el.classList.add('msg-jump-flash'); setTimeout(() => el.classList.remove('msg-jump-flash'), 1150); }}));"
             ));
         }
+    };
+    let jump_to_search_match = |index: usize,
+                                ids: Vec<String>,
+                                mut search_idx: Signal<usize>,
+                                feed_anchor: Signal<Option<String>>,
+                                at_bottom: Signal<bool>| {
+        let Some(id) = ids.get(index).cloned() else {
+            return;
+        };
+        search_idx.set(index);
+        jump_to_message_id(id, feed_anchor, at_bottom);
+    };
+    let pinned_id_set: HashSet<&str> = pins.iter().map(|p| p.id.as_str()).collect();
+    let index_entries = serabot_desktop::chat_index::build_index(
+        messages
+            .iter()
+            .map(|row| serabot_desktop::chat_index::IndexRowInput {
+                id: &row.id,
+                is_user: row.user,
+                content: &row.content,
+                stamp: &row.stamp,
+                pinned: row.pinned,
+            }),
+        &pinned_id_set,
+    );
+    let active_index_entry = serabot_desktop::chat_index::active_entry_index(
+        &index_entries,
+        feed_reported(),
+        at_bottom(),
+    );
+    let show_index_rail =
+        index_entries.len() >= serabot_desktop::chat_index::MIN_INDEX_ENTRIES && !history_loading;
+    let index_ticks = if show_index_rail {
+        serabot_desktop::chat_index::rail_ticks(&index_entries, active_index_entry)
+    } else {
+        Vec::new()
+    };
+    let index_filtered = if show_index_rail && index_open() {
+        serabot_desktop::chat_index::filter_entries(&index_entries, &index_filter())
+    } else {
+        Vec::new()
     };
     // Each row with the class it is drawn with this time (entrance animation
     // once per row, search highlight), its bot chips and its media cards.
@@ -1408,6 +1447,7 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                 // The Jobs/Activity panel (0.28.0): running/queued turns,
                 // media jobs and handoffs, collapsed to one line when idle.
                 crate::ui_jobs::JobsPanel { session }
+                div { class: "chat-feed-stage",
                 div {
                     class: if group_like { "messages group" } else { "messages" },
                     id: "messages",
@@ -1442,11 +1482,11 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                                                 r#type: "button",
                                                 title: "Jump to message: {preview}",
                                                 onclick: move |_| {
-                                                    let js = format!(
-                                                        "const el = document.querySelector('[data-msg-id=\"{}\"]'); if (el) el.scrollIntoView({{behavior:'smooth', block:'center'}});",
-                                                        jump_id.replace('"', "")
+                                                    jump_to_message_id(
+                                                        jump_id.clone(),
+                                                        feed_anchor,
+                                                        at_bottom,
                                                     );
-                                                    let _ = dioxus::document::eval(&js);
                                                 },
                                                 Icon { name: "pin", size: 12 }
                                                 span { class: "pinned-chip-text", "{preview}" }
@@ -1812,6 +1852,196 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                     // Bottom sentinel: the page watches it to know the reader
                     // is at the end of the conversation.
                     div { id: "messages-end", class: "messages-end", "aria-hidden": "true" }
+                }
+                if show_index_rail {
+                    if index_open() {
+                        div {
+                            class: "chat-index-scrim",
+                            onclick: move |_| index_open.set(false),
+                        }
+                        div {
+                            class: "chat-index-card",
+                            role: "dialog",
+                            "aria-label": "Conversation turn index",
+                            onkeydown: move |event: KeyboardEvent| {
+                                if event.key() == Key::Escape {
+                                    event.prevent_default();
+                                    index_open.set(false);
+                                }
+                            },
+                            div { class: "chat-index-card-head",
+                                div { class: "chat-index-card-title",
+                                    Icon { name: "list", size: 14 }
+                                    span { "Turns ({index_entries.len()})" }
+                                }
+                                button {
+                                    class: "icon-btn sm",
+                                    r#type: "button",
+                                    title: "Close index (Esc)",
+                                    "aria-label": "Close turn index",
+                                    onclick: move |_| index_open.set(false),
+                                    Icon { name: "x", size: 13 }
+                                }
+                            }
+                            if index_entries.len() >= 8 {
+                                div { class: "chat-index-search",
+                                    Icon { name: "search", size: 13 }
+                                    input {
+                                        class: "chat-index-search-input",
+                                        r#type: "search",
+                                        placeholder: "Filter turns or #number\u{2026}",
+                                        "aria-label": "Filter turns",
+                                        value: "{index_filter}",
+                                        oninput: move |e| index_filter.set(e.value()),
+                                    }
+                                    if !index_filter().is_empty() {
+                                        button {
+                                            class: "icon-btn sm",
+                                            r#type: "button",
+                                            title: "Clear",
+                                            onclick: move |_| index_filter.set(String::new()),
+                                            Icon { name: "x", size: 12 }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "chat-index-list", role: "listbox", "aria-label": "Turn list",
+                                if has_more_history {
+                                    button {
+                                        class: "chat-index-load-earlier",
+                                        r#type: "button",
+                                        disabled: older_loading,
+                                        onclick: move |_| {
+                                            let _ = dioxus::document::eval(chat_scroll::ANCHOR_CAPTURE_JS);
+                                            session.write().load_older_messages();
+                                        },
+                                        if older_loading { "Loading earlier turns\u{2026}" } else { "Load earlier turns" }
+                                    }
+                                }
+                                if index_filtered.is_empty() {
+                                    p { class: "chat-index-empty", "No matching turns." }
+                                }
+                                for idx in index_filtered.iter().copied() {
+                                    {
+                                        let entry = &index_entries[idx];
+                                        let is_active = active_index_entry == Some(idx);
+                                        let target_id = entry.message_id.clone();
+                                        let row_cls = match (is_active, entry.pinned) {
+                                            (true, true) => "chat-index-row active pinned",
+                                            (true, false) => "chat-index-row active",
+                                            (false, true) => "chat-index-row pinned",
+                                            (false, false) => "chat-index-row",
+                                        };
+                                        rsx! {
+                                            button {
+                                                key: "{entry.message_id}",
+                                                class: "{row_cls}",
+                                                r#type: "button",
+                                                role: "option",
+                                                "aria-selected": if is_active { "true" } else { "false" },
+                                                onclick: move |_| {
+                                                    index_open.set(false);
+                                                    jump_to_message_id(
+                                                        target_id.clone(),
+                                                        feed_anchor,
+                                                        at_bottom,
+                                                    );
+                                                },
+                                                span { class: "chat-index-ord", "#{entry.ordinal}" }
+                                                span { class: "chat-index-preview", "{entry.preview}" }
+                                                if entry.pinned {
+                                                    span { class: "chat-index-pin", title: "Pinned",
+                                                        Icon { name: "pin", size: 11 }
+                                                    }
+                                                }
+                                                if !entry.stamp.is_empty() {
+                                                    span { class: "chat-index-stamp", "{entry.stamp}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    nav {
+                        class: "chat-index-rail",
+                        "aria-label": "Chat turn index",
+                        button {
+                            class: if index_open() { "chat-index-toggle active" } else { "chat-index-toggle" },
+                            r#type: "button",
+                            title: "Open turn index ({index_entries.len()} turns)",
+                            "aria-expanded": if index_open() { "true" } else { "false" },
+                            onclick: move |_| index_open.set(!index_open()),
+                            Icon { name: "list", size: 13 }
+                            span { class: "chat-index-counter",
+                                "{active_index_entry.map(|i| i + 1).unwrap_or(index_entries.len())}/{index_entries.len()}"
+                            }
+                        }
+                        if let Some(first_entry) = index_entries.first() {
+                            {
+                                let top_id = first_entry.message_id.clone();
+                                rsx! {
+                                    button {
+                                        class: "chat-index-edge-btn",
+                                        r#type: "button",
+                                        title: "Jump to first turn",
+                                        "aria-label": "Jump to first turn",
+                                        onclick: move |_| {
+                                            jump_to_message_id(top_id.clone(), feed_anchor, at_bottom);
+                                        },
+                                        Icon { name: "chevron-up", size: 12 }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "chat-index-ticks",
+                            for idx in index_ticks.iter().copied() {
+                                {
+                                    let entry = &index_entries[idx];
+                                    let is_active = active_index_entry == Some(idx);
+                                    let target_id = entry.message_id.clone();
+                                    let tick_cls = match (is_active, entry.pinned) {
+                                        (true, true) => "chat-index-tick active pinned",
+                                        (true, false) => "chat-index-tick active",
+                                        (false, true) => "chat-index-tick pinned",
+                                        (false, false) => "chat-index-tick",
+                                    };
+                                    let tip = format!("#{} · {}", entry.ordinal, entry.preview);
+                                    rsx! {
+                                        button {
+                                            key: "tick-{entry.message_id}",
+                                            class: "{tick_cls}",
+                                            r#type: "button",
+                                            title: "{tip}",
+                                            "aria-label": "{tip}",
+                                            onclick: move |_| {
+                                                jump_to_message_id(
+                                                    target_id.clone(),
+                                                    feed_anchor,
+                                                    at_bottom,
+                                                );
+                                            },
+                                            span { class: "chat-index-tick-bar" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        button {
+                            class: "chat-index-edge-btn",
+                            r#type: "button",
+                            title: "Jump to latest",
+                            "aria-label": "Jump to latest",
+                            onclick: move |_| {
+                                let _ = dioxus::document::eval(chat_scroll::SCROLL_TO_BOTTOM_JS);
+                                at_bottom.set(true);
+                                unseen.set(0);
+                            },
+                            Icon { name: "chevron-down", size: 12 }
+                        }
+                    }
+                }
                 }
                 // Context used by the latest turn, visible in the chat itself
                 // (not only in the model popover): a thin meter above the

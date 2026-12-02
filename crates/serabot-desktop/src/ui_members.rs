@@ -1,9 +1,11 @@
-//! Multi-User Circle Admin (Members & Invites + Standing Grants) and
-//! Security Audit Log views (v0.74.43).
+//! Multi-User Circle Admin (Invitations, Members & Shared Provider Grants)
+//! and Security Audit Log views (v0.74.43, upgraded v0.74.47).
+
+use std::collections::HashMap;
 
 use dioxus::prelude::*;
 use serabot_desktop::session::Session;
-use serabot_desktop::{AdminGrant, AuditEntry, CircleUser};
+use serabot_desktop::{AdminGrant, AuditEntry, CircleUser, InvitesDirectory};
 
 use crate::ui::Icon;
 
@@ -12,11 +14,31 @@ fn api_client(s: &Session) -> Option<serabot_desktop::ApiClient> {
     serabot_desktop::ApiClient::new(creds.endpoint.clone(), creds.token.clone()).ok()
 }
 
+fn copy_to_clipboard(text: &str) {
+    if let Ok(json_text) = serde_json::to_string(text) {
+        let _ = dioxus::document::eval(&format!(
+            "(() => {{ try {{ navigator.clipboard?.writeText({json_text}); }} catch (_) {{}} }})();"
+        ));
+    }
+}
+
+fn short_date(raw: &str) -> String {
+    raw.get(..10).unwrap_or(raw).to_owned()
+}
+
 #[component]
 pub fn MembersView(session: Signal<Session>) -> Element {
     let mut users = use_signal(Vec::<CircleUser>::new);
     let mut grants = use_signal(Vec::<AdminGrant>::new);
-    let mut invite_token = use_signal(|| None::<String>);
+    let mut invites_dir = use_signal(InvitesDirectory::default);
+    let mut invite_code = use_signal(|| None::<String>);
+    let mut invite_copied = use_signal(|| false);
+    let mut invite_label = use_signal(String::new);
+    let mut invite_uses = use_signal(|| 1u32);
+    let mut invite_hours = use_signal(|| 168u32);
+    let mut minting = use_signal(|| false);
+    let mut grant_grantee = use_signal(String::new);
+    let mut grant_provider = use_signal(String::new);
     let mut error_msg = use_signal(|| None::<String>);
     let mut loading = use_signal(|| false);
     let mut loaded = use_signal(|| false);
@@ -30,14 +52,16 @@ pub fn MembersView(session: Signal<Session>) -> Element {
         spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 let u = c.list_users()?;
+                let inv = c.list_invites().unwrap_or_default();
                 let g = c.list_admin_grants().unwrap_or_default();
-                Ok::<_, serabot_desktop::ApiError>((u, g))
+                Ok::<_, serabot_desktop::ApiError>((u, inv, g))
             })
             .await;
             loading.set(false);
             match res {
-                Ok(Ok((u, g))) => {
+                Ok(Ok((u, inv, g))) => {
                     users.set(u);
+                    invites_dir.set(inv);
                     grants.set(g);
                     error_msg.set(None);
                 }
@@ -47,23 +71,143 @@ pub fn MembersView(session: Signal<Session>) -> Element {
         });
     }
 
+    let endpoint = session
+        .read()
+        .credentials
+        .as_ref()
+        .map(|c| c.endpoint.clone())
+        .unwrap_or_default();
+    let provider_ids: Vec<String> = session
+        .read()
+        .state
+        .providers
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+    let user_names: HashMap<String, String> = users()
+        .iter()
+        .map(|u| {
+            let label = u
+                .display_name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(u.email.as_deref().filter(|s| !s.trim().is_empty()))
+                .unwrap_or(&u.id)
+                .to_owned();
+            (u.id.clone(), label)
+        })
+        .collect();
+    let member_choices: Vec<(String, String)> = users()
+        .iter()
+        .filter(|u| u.role != "admin")
+        .map(|u| {
+            let label = user_names
+                .get(&u.id)
+                .cloned()
+                .unwrap_or_else(|| u.id.clone());
+            (u.id.clone(), label)
+        })
+        .collect();
+    let dir = invites_dir();
+    let active_grants: Vec<AdminGrant> = grants().into_iter().filter(|g| g.active).collect();
+
     rsx! {
         div { class: "settings-stack",
+            if let Some(err) = error_msg() {
+                div { class: "banner err", role: "alert", span { "{err}" } }
+            }
+
             div { class: "card",
-                div { class: "card-head",
-                    div {
-                        h3 { "Circle Members" }
-                        p { class: "caption", "Invite trusted people and manage access." }
+                div { class: "settings-card-head",
+                    div { class: "settings-card-head-copy",
+                        h3 { class: "card-title", "Invitations" }
+                        p { class: "settings-card-desc", "Mint one-time or bounded invite codes for new circle members." }
+                    }
+                    div { class: "settings-card-head-actions",
+                        if dir.max_users > 0 {
+                            span { class: "chip muted", "{dir.user_count} / {dir.max_users} members" }
+                        }
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            disabled: loading(),
+                            onclick: move |_| loaded.set(false),
+                            Icon { name: "refresh", size: 14 }
+                            "Refresh"
+                        }
+                    }
+                }
+
+                if loaded() && !loading() && !dir.auth_enabled {
+                    div { class: "banner info",
+                        "OIDC sign-in is currently disabled on this server ([auth] enabled = false). Enable [auth] to mint and redeem member invitations."
+                    }
+                }
+
+                div { class: "invite-form",
+                    input {
+                        class: "input invite-label-input",
+                        r#type: "text",
+                        maxlength: 120,
+                        placeholder: "Note or invitee name (optional)",
+                        "aria-label": "Invite note",
+                        value: "{invite_label}",
+                        oninput: move |e| invite_label.set(e.value()),
+                    }
+                    select {
+                        class: "select invite-select",
+                        "aria-label": "Invite uses",
+                        value: "{invite_uses}",
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<u32>() {
+                                invite_uses.set(v);
+                            }
+                        },
+                        option { value: "1", "1 use" }
+                        option { value: "2", "2 uses" }
+                        option { value: "5", "5 uses" }
+                        option { value: "10", "10 uses" }
+                    }
+                    select {
+                        class: "select invite-select",
+                        "aria-label": "Invite expiry",
+                        value: "{invite_hours}",
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<u32>() {
+                                invite_hours.set(v);
+                            }
+                        },
+                        option { value: "24", "24 hours" }
+                        option { value: "72", "3 days" }
+                        option { value: "168", "7 days" }
+                        option { value: "720", "30 days" }
                     }
                     button {
                         class: "btn primary sm",
                         r#type: "button",
+                        disabled: minting(),
                         onclick: move |_| {
                             let Some(c) = api_client(&session.read()) else { return; };
+                            let uses = invite_uses();
+                            let hours = Some(invite_hours());
+                            let label = invite_label();
+                            minting.set(true);
+                            invite_copied.set(false);
                             spawn(async move {
-                                match tokio::task::spawn_blocking(move || c.create_invite()).await {
-                                    Ok(Ok(inv)) => {
-                                        invite_token.set(Some(inv.token));
+                                let res = tokio::task::spawn_blocking(move || {
+                                    let reply = c.create_invite(uses, hours, Some(&label))?;
+                                    let dir = c.list_invites().ok();
+                                    Ok::<_, serabot_desktop::ApiError>((reply, dir))
+                                })
+                                .await;
+                                minting.set(false);
+                                match res {
+                                    Ok(Ok((reply, maybe_dir))) => {
+                                        invite_code.set(Some(reply.code));
+                                        invite_label.set(String::new());
+                                        if let Some(next_dir) = maybe_dir {
+                                            invites_dir.set(next_dir);
+                                        }
                                         error_msg.set(None);
                                     }
                                     Ok(Err(e)) => error_msg.set(Some(e.to_string())),
@@ -72,32 +216,178 @@ pub fn MembersView(session: Signal<Session>) -> Element {
                             });
                         },
                         Icon { name: "plus", size: 14 }
-                        "Create invite"
+                        if minting() { "Creating\u{2026}" } else { "Create invite" }
                     }
                 }
-                if let Some(err) = error_msg() {
-                    p { class: "inline-error", "{err}" }
+
+                if let Some(code) = invite_code() {
+                    div { class: "invite-code-box", role: "status",
+                        div { class: "invite-code-head",
+                            strong { "New invite code (shown once — copy now)" }
+                            div { class: "invite-code-actions",
+                                button {
+                                    class: "btn primary sm",
+                                    r#type: "button",
+                                    onclick: {
+                                        let code = code.clone();
+                                        move |_| {
+                                            copy_to_clipboard(&code);
+                                            invite_copied.set(true);
+                                        }
+                                    },
+                                    if invite_copied() { "Copied!" } else { "Copy code" }
+                                }
+                                if !endpoint.is_empty() {
+                                    button {
+                                        class: "btn ghost sm",
+                                        r#type: "button",
+                                        onclick: {
+                                            let code = code.clone();
+                                            let ep = endpoint.clone();
+                                            move |_| {
+                                                let guide = format!(
+                                                    "SeraBot server: {ep}\nInvite code: {code}\nChoose \"I have an invite code\" when signing in."
+                                                );
+                                                copy_to_clipboard(&guide);
+                                                invite_copied.set(true);
+                                            }
+                                        },
+                                        "Copy instructions"
+                                    }
+                                }
+                                button {
+                                    class: "icon-btn sm",
+                                    r#type: "button",
+                                    title: "Dismiss",
+                                    "aria-label": "Dismiss invite code",
+                                    onclick: move |_| invite_code.set(None),
+                                    Icon { name: "x", size: 13 }
+                                }
+                            }
+                        }
+                        code { class: "invite-code-value", "{code}" }
+                    }
                 }
-                if let Some(tok) = invite_token() {
-                    div { class: "banner info",
-                        strong { "Invite token: " }
-                        code { "{tok}" }
+
+                if loading() && dir.invites.is_empty() {
+                    p { class: "muted", "Loading invitations\u{2026}" }
+                } else if dir.invites.is_empty() {
+                    p { class: "muted", "No invitations have been created yet." }
+                } else {
+                    div { class: "member-list",
+                        for inv in dir.invites {
+                            {
+                                let iid = inv.id.clone();
+                                let title = if inv.label.trim().is_empty() {
+                                    format!("Invite {}", inv.id.get(..8).unwrap_or(&inv.id))
+                                } else {
+                                    inv.label.clone()
+                                };
+                                let is_active = inv.status == "active";
+                                let chip_cls = match inv.status.as_str() {
+                                    "active" => "chip ok",
+                                    "revoked" => "chip err",
+                                    "expired" | "exhausted" => "chip warn",
+                                    _ => "chip muted",
+                                };
+                                let status_label = match inv.status.as_str() {
+                                    "active" => "Active",
+                                    "revoked" => "Revoked",
+                                    "expired" => "Expired",
+                                    "exhausted" => "Used up",
+                                    other => other,
+                                };
+                                let exp = short_date(&inv.expires_at);
+                                rsx! {
+                                    div { class: "member-row", key: "{iid}",
+                                        div { class: "member-copy",
+                                            div { class: "member-title-row",
+                                                strong { "{title}" }
+                                                span { class: "{chip_cls}", "{status_label}" }
+                                            }
+                                            span { class: "caption",
+                                                "{inv.uses_left}/{inv.uses_total} uses left · expires {exp}"
+                                            }
+                                        }
+                                        if is_active {
+                                            button {
+                                                class: "btn ghost sm danger",
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let Some(c) = api_client(&session.read()) else { return; };
+                                                    let iid = iid.clone();
+                                                    spawn(async move {
+                                                        let res = tokio::task::spawn_blocking(move || {
+                                                            c.revoke_invite(&iid)?;
+                                                            c.list_invites()
+                                                        })
+                                                        .await;
+                                                        match res {
+                                                            Ok(Ok(next)) => {
+                                                                invites_dir.set(next);
+                                                                error_msg.set(None);
+                                                            }
+                                                            Ok(Err(e)) => error_msg.set(Some(e.to_string())),
+                                                            Err(e) => error_msg.set(Some(e.to_string())),
+                                                        }
+                                                    });
+                                                },
+                                                "Revoke"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            div { class: "card",
+                div { class: "settings-card-head",
+                    div { class: "settings-card-head-copy",
+                        h3 { class: "card-title", "Circle Members" }
+                        p { class: "settings-card-desc", "Review active members and enable or disable account access." }
                     }
                 }
                 if loading() && users().is_empty() {
-                    p { class: "muted", "Loading members…" }
+                    p { class: "muted", "Loading members\u{2026}" }
+                } else if users().is_empty() {
+                    p { class: "muted", "No members found." }
                 } else {
                     div { class: "member-list",
                         for u in users() {
                             {
                                 let uid = u.id.clone();
                                 let is_active = u.status == "active";
-                                let label = u.display_name.clone().or(u.email.clone()).unwrap_or_else(|| u.id.clone());
+                                let label = u
+                                    .display_name
+                                    .clone()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .or_else(|| u.email.clone().filter(|s| !s.trim().is_empty()))
+                                    .unwrap_or_else(|| u.id.clone());
+                                let email_part = u
+                                    .email
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty() && *s != label)
+                                    .map(|e| format!("{e} · "))
+                                    .unwrap_or_default();
+                                let joined = short_date(&u.created_at);
                                 rsx! {
                                     div { class: "member-row", key: "{uid}",
                                         div { class: "member-copy",
-                                            strong { "{label}" }
-                                            span { class: "caption", "{u.role} · {u.status}" }
+                                            div { class: "member-title-row",
+                                                strong { "{label}" }
+                                                span {
+                                                    class: if u.role == "admin" { "chip" } else { "chip muted" },
+                                                    "{u.role}"
+                                                }
+                                                span {
+                                                    class: if is_active { "chip ok" } else { "chip warn" },
+                                                    "{u.status}"
+                                                }
+                                            }
+                                            span { class: "caption", "{email_part}joined {joined}" }
                                         }
                                         if u.role != "admin" {
                                             button {
@@ -116,8 +406,13 @@ pub fn MembersView(session: Signal<Session>) -> Element {
                                                             c.list_users()
                                                         })
                                                         .await;
-                                                        if let Ok(Ok(list)) = res {
-                                                            users.set(list);
+                                                        match res {
+                                                            Ok(Ok(list)) => {
+                                                                users.set(list);
+                                                                error_msg.set(None);
+                                                            }
+                                                            Ok(Err(e)) => error_msg.set(Some(e.to_string())),
+                                                            Err(e) => error_msg.set(Some(e.to_string())),
                                                         }
                                                     });
                                                 },
@@ -133,38 +428,104 @@ pub fn MembersView(session: Signal<Session>) -> Element {
             }
 
             div { class: "card",
-                div { class: "card-head",
-                    h3 { "Standing Grants (Admin)" }
-                    p { class: "caption", "Pre-approved tool permissions across the circle." }
+                div { class: "settings-card-head",
+                    div { class: "settings-card-head-copy",
+                        h3 { class: "card-title", "Shared AI Provider Grants" }
+                        p { class: "settings-card-desc", "Let a member run models using one of your configured providers without seeing its key." }
+                    }
                 }
-                if grants().is_empty() {
-                    p { class: "muted", "No standing grants are active." }
+                if !member_choices.is_empty() && !provider_ids.is_empty() {
+                    div { class: "invite-form",
+                        select {
+                            class: "select",
+                            "aria-label": "Member to grant",
+                            value: "{grant_grantee}",
+                            onchange: move |e| grant_grantee.set(e.value()),
+                            option { value: "", "Choose member\u{2026}" }
+                            for (mid, mlabel) in member_choices {
+                                option { key: "{mid}", value: "{mid}", "{mlabel}" }
+                            }
+                        }
+                        select {
+                            class: "select",
+                            "aria-label": "Provider to share",
+                            value: "{grant_provider}",
+                            onchange: move |e| grant_provider.set(e.value()),
+                            option { value: "", "Choose provider\u{2026}" }
+                            for pid in provider_ids {
+                                option { key: "{pid}", value: "{pid}", "{pid}" }
+                            }
+                        }
+                        button {
+                            class: "btn primary sm",
+                            r#type: "button",
+                            disabled: grant_grantee().is_empty() || grant_provider().is_empty(),
+                            onclick: move |_| {
+                                let Some(c) = api_client(&session.read()) else { return; };
+                                let grantee = grant_grantee();
+                                let provider = grant_provider();
+                                spawn(async move {
+                                    let res = tokio::task::spawn_blocking(move || {
+                                        c.create_admin_grant(&grantee, &provider)?;
+                                        c.list_admin_grants()
+                                    })
+                                    .await;
+                                    match res {
+                                        Ok(Ok(list)) => {
+                                            grants.set(list);
+                                            error_msg.set(None);
+                                        }
+                                        Ok(Err(e)) => error_msg.set(Some(e.to_string())),
+                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                    }
+                                });
+                            },
+                            "Grant access"
+                        }
+                    }
+                }
+                if active_grants.is_empty() {
+                    p { class: "muted", "No shared provider grants are active." }
                 } else {
                     div { class: "member-list",
-                        for g in grants() {
+                        for g in active_grants {
                             {
-                                let gid = g.id.clone();
-                                let dest = g.destination.clone().unwrap_or_else(|| "any".into());
+                                let grantee = g.grantee.clone();
+                                let provider = g.provider.clone();
+                                let who = user_names
+                                    .get(&grantee)
+                                    .cloned()
+                                    .unwrap_or_else(|| grantee.clone());
+                                let since = short_date(&g.created_at);
                                 rsx! {
-                                    div { class: "member-row", key: "{gid}",
+                                    div { class: "member-row", key: "{grantee}:{provider}",
                                         div { class: "member-copy",
-                                            strong { "{g.tool}" }
-                                            span { class: "caption", "User {g.user_id} · {dest}" }
+                                            div { class: "member-title-row",
+                                                strong { "{who}" }
+                                                span { class: "chip", "{provider}" }
+                                            }
+                                            span { class: "caption", "Shared since {since}" }
                                         }
                                         button {
-                                            class: "btn ghost sm",
+                                            class: "btn ghost sm danger",
                                             r#type: "button",
                                             onclick: move |_| {
                                                 let Some(c) = api_client(&session.read()) else { return; };
-                                                let gid = gid.clone();
+                                                let grantee = grantee.clone();
+                                                let provider = provider.clone();
                                                 spawn(async move {
                                                     let res = tokio::task::spawn_blocking(move || {
-                                                        c.revoke_admin_grant(&gid)?;
+                                                        c.revoke_admin_grant(&grantee, &provider)?;
                                                         c.list_admin_grants()
                                                     })
                                                     .await;
-                                                    if let Ok(Ok(list)) = res {
-                                                        grants.set(list);
+                                                    match res {
+                                                        Ok(Ok(list)) => {
+                                                            grants.set(list);
+                                                            error_msg.set(None);
+                                                        }
+                                                        Ok(Err(e)) => error_msg.set(Some(e.to_string())),
+                                                        Err(e) => error_msg.set(Some(e.to_string())),
                                                     }
                                                 });
                                             },
@@ -221,16 +582,16 @@ pub fn AuditView(session: Signal<Session>) -> Element {
                     .unwrap_or("")
                     .to_lowercase()
                     .contains(&needle)
-                || e.user_id.to_lowercase().contains(&needle)
+                || e.actor.to_lowercase().contains(&needle)
         })
         .collect();
 
     rsx! {
         div { class: "card",
-            div { class: "card-head",
-                div {
-                    h3 { "Security Audit Log" }
-                    p { class: "caption", "Latest 100 audited actions across the server." }
+            div { class: "settings-card-head",
+                div { class: "settings-card-head-copy",
+                    h3 { class: "card-title", "Security Audit Log" }
+                    p { class: "settings-card-desc", "Latest 100 audited actions across the server." }
                 }
                 button {
                     class: "btn ghost sm",
@@ -243,7 +604,7 @@ pub fn AuditView(session: Signal<Session>) -> Element {
             input {
                 class: "input",
                 r#type: "search",
-                placeholder: "Filter by event, tool, or user…",
+                placeholder: "Filter by event, tool, or user\u{2026}",
                 value: "{filter}",
                 oninput: move |e| filter.set(e.value()),
             }
@@ -251,18 +612,20 @@ pub fn AuditView(session: Signal<Session>) -> Element {
                 p { class: "inline-error", "{err}" }
             }
             if loading() && filtered.is_empty() {
-                p { class: "muted", "Loading audit trail…" }
+                p { class: "muted", "Loading audit trail\u{2026}" }
             } else if filtered.is_empty() {
                 p { class: "muted", "No audit records match." }
             } else {
                 div { class: "audit-list",
                     for row in filtered {
                         div { class: "audit-row", key: "{row.id}",
-                            strong { "{row.event}" }
-                            if let Some(tool) = row.tool {
-                                span { class: "chip", "{tool}" }
+                            div { class: "audit-row-main",
+                                strong { "{row.event}" }
+                                if let Some(tool) = row.tool {
+                                    span { class: "chip", "{tool}" }
+                                }
                             }
-                            span { class: "caption", "{row.user_id} · {row.created_at}" }
+                            span { class: "caption", "{row.actor} · {row.at}" }
                         }
                     }
                 }

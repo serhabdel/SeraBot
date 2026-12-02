@@ -72,8 +72,9 @@
   --bg: #0e0d14;
   --surface: #17161f;
   --surface-2: #1f1e29;
-  --glass: rgba(21, 21, 26, 0.74);
-  --card-bg: rgba(24, 24, 30, 0.9);
+  --surface-elevated: #201f2c;
+  --glass: #1a1924;
+  --card-bg: #181722;
   --code-bg: #101015;
   --code-head-bg: #17171d;
 
@@ -125,7 +126,7 @@
   /* Three-pane workspace surfaces */
   --list-bg: rgba(21, 21, 26, 0.45);
   --dock-bg: rgba(10, 10, 13, 0.6);
-  --glass-sheet: rgba(28, 28, 34, 0.86);
+  --glass-sheet: #201f2c;
   --tool-bg: rgba(0, 0, 0, 0.25);
   --shadow-3: 0 24px 60px rgba(0, 0, 0, 0.6);
 
@@ -149,8 +150,9 @@
   --bg: #f6f5fb;
   --surface: #ffffff;
   --surface-2: #efedf8;
-  --glass: rgba(255, 255, 255, 0.78);
-  --card-bg: rgba(255, 255, 255, 0.94);
+  --surface-elevated: #ffffff;
+  --glass: #fbfafe;
+  --card-bg: #ffffff;
   --code-bg: #f6f6f8;
   --code-head-bg: #ededf1;
 
@@ -190,7 +192,7 @@
 
   --list-bg: rgba(255, 255, 255, 0.55);
   --dock-bg: rgba(246, 245, 251, 0.7);
-  --glass-sheet: rgba(255, 255, 255, 0.88);
+  --glass-sheet: #ffffff;
   --tool-bg: rgba(20, 20, 30, 0.04);
   --shadow-3: 0 24px 60px rgba(20, 20, 30, 0.18);
 
