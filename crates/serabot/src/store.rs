@@ -968,7 +968,34 @@ impl Store {
             connection.execute_batch(MIGRATION_55)?;
             connection.pragma_update(None, "user_version", 55)?;
         }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version < 56 {
+            for (table, col, ddl) in [
+                (
+                    "chat_attachments",
+                    "artifact_hash",
+                    "ALTER TABLE chat_attachments ADD COLUMN artifact_hash TEXT;",
+                ),
+                (
+                    "memories",
+                    "scope",
+                    "ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'general';",
+                ),
+                (
+                    "memories",
+                    "expires_at",
+                    "ALTER TABLE memories ADD COLUMN expires_at TEXT;",
+                ),
+            ] {
+                let present: bool = connection
+                    .prepare(&format!(
+                        "SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{col}'"
+                    ))?
+                    .exists([])?;
+                if !present {
+                    connection.execute_batch(ddl)?;
+                }
+            }
             connection.execute_batch(MIGRATION_56)?;
             connection.pragma_update(None, "user_version", 56)?;
         }
@@ -8395,7 +8422,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 55);
+        assert_eq!(version, 56);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -8460,7 +8487,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 55);
+        assert_eq!(version, 56);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -8534,7 +8561,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 55);
+        assert_eq!(version, 56);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -8623,7 +8650,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 55);
+        assert_eq!(version, 56);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -8754,7 +8781,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 55);
+        assert_eq!(version, 56);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -8909,7 +8936,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 55);
+        assert_eq!(version, 56);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.

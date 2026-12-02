@@ -536,7 +536,7 @@ mod tests {
             "up to 3 attempts per step",
             "Never retry a call the owner denied",
             "call conversation_library to get artifact hashes",
-            "local_list or local_search",
+            "local_list/local_search",
             "Never ask the owner for a hash",
             "deliver every variant to the owner's chat with telegram_send_document",
             "call yolo_toggle to enable auto-approve",

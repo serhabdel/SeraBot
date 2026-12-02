@@ -1,12 +1,10 @@
--- 0.74.45: Server-side attachment workspace & two-tier scoped memory.
-BEGIN;
+-- 0.74.45: chat attachment artifact staging + two-tier scoped/expiring memory
+-- Columns (`chat_attachments.artifact_hash`, `memories.scope`, `memories.expires_at`)
+-- are added idempotently in `store.rs` before executing this index batch.
 
-ALTER TABLE chat_attachments ADD COLUMN artifact_hash TEXT;
+CREATE INDEX IF NOT EXISTS idx_memories_scope_bot
+    ON memories(user_id, scope, bot, status);
 
-ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'general';
-ALTER TABLE memories ADD COLUMN expires_at TEXT;
-
-CREATE INDEX idx_memories_user_scope ON memories(user_id, scope, bot, status);
-CREATE INDEX idx_memories_user_expires ON memories(user_id, expires_at) WHERE expires_at IS NOT NULL;
-
-COMMIT;
+CREATE INDEX IF NOT EXISTS idx_memories_expires_at
+    ON memories(user_id, status, expires_at)
+    WHERE expires_at IS NOT NULL;
