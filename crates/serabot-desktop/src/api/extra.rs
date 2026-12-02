@@ -54,35 +54,81 @@ pub struct CircleUser {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-pub struct InviteReply {
-    pub token: String,
+pub struct InviteEntry {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub uses_total: u32,
+    #[serde(default)]
+    pub uses_left: u32,
+    #[serde(default)]
+    pub status: String,
     #[serde(default)]
     pub expires_at: String,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct InvitesDirectory {
+    #[serde(default)]
+    pub invites: Vec<InviteEntry>,
+    #[serde(default)]
+    pub auth_enabled: bool,
+    #[serde(default)]
+    pub max_users: usize,
+    #[serde(default)]
+    pub user_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct InviteReply {
+    #[serde(alias = "token")]
+    pub code: String,
+    #[serde(default)]
+    pub invite: Option<InviteEntry>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct AdminGrant {
-    pub id: String,
-    pub user_id: String,
-    pub tool: String,
-    #[serde(default)]
-    pub destination: Option<String>,
-    #[serde(default)]
-    pub expires_at: Option<String>,
+    pub grantee: String,
+    pub provider: String,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+}
+
+fn de_id_any<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match val {
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        _ => Ok(String::new()),
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct AuditEntry {
+    #[serde(default, deserialize_with = "de_id_any")]
     pub id: String,
-    #[serde(default)]
-    pub user_id: String,
+    #[serde(default, alias = "user_id")]
+    pub actor: String,
     pub event: String,
     #[serde(default)]
     pub tool: Option<String>,
-    #[serde(default)]
-    pub created_at: String,
+    #[serde(default, alias = "created_at")]
+    pub at: String,
     #[serde(default)]
     pub details: Option<serde_json::Value>,
 }
@@ -138,8 +184,23 @@ struct GrantsEnvelope {
 
 #[derive(Deserialize)]
 struct AuditEnvelope {
-    #[serde(default)]
-    entries: Vec<AuditEntry>,
+    #[serde(default, alias = "entries")]
+    audit: Vec<AuditEntry>,
+}
+
+#[derive(Serialize)]
+struct MintInviteBody<'a> {
+    uses: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_in_hours: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct CreateGrantBody<'a> {
+    grantee: &'a str,
+    provider: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -364,8 +425,28 @@ impl ApiClient {
         Ok(env.users)
     }
 
-    pub fn create_invite(&self) -> Result<InviteReply, ApiError> {
-        self.panel_json::<_, ()>(Method::POST, &["v1", "auth", "invites"], None)
+    pub fn list_invites(&self) -> Result<InvitesDirectory, ApiError> {
+        self.panel_json::<_, ()>(Method::GET, &["v1", "auth", "invites"], None)
+    }
+
+    pub fn create_invite(
+        &self,
+        uses: u32,
+        expires_in_hours: Option<u32>,
+        label: Option<&str>,
+    ) -> Result<InviteReply, ApiError> {
+        let body = MintInviteBody {
+            uses: uses.clamp(1, 100),
+            expires_in_hours,
+            label: label.map(str::trim).filter(|s| !s.is_empty()),
+        };
+        self.panel_json(Method::POST, &["v1", "auth", "invites"], Some(&body))
+    }
+
+    pub fn revoke_invite(&self, id: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value =
+            self.panel_json::<_, ()>(Method::DELETE, &["v1", "auth", "invites", id], None)?;
+        Ok(())
     }
 
     pub fn disable_user(&self, id: &str) -> Result<(), ApiError> {
@@ -386,9 +467,19 @@ impl ApiClient {
         Ok(env.grants)
     }
 
-    pub fn revoke_admin_grant(&self, id: &str) -> Result<(), ApiError> {
+    pub fn create_admin_grant(&self, grantee: &str, provider: &str) -> Result<(), ApiError> {
+        let body = CreateGrantBody { grantee, provider };
         let _: serde_json::Value =
-            self.panel_json::<_, ()>(Method::DELETE, &["v1", "admin", "grants", id], None)?;
+            self.panel_json(Method::POST, &["v1", "admin", "grants"], Some(&body))?;
+        Ok(())
+    }
+
+    pub fn revoke_admin_grant(&self, grantee: &str, provider: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value = self.panel_json::<_, ()>(
+            Method::DELETE,
+            &["v1", "admin", "grants", grantee, provider],
+            None,
+        )?;
         Ok(())
     }
 
@@ -402,7 +493,7 @@ impl ApiClient {
         )?;
         let env: AuditEnvelope =
             serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidResponse)?;
-        Ok(env.entries)
+        Ok(env.audit)
     }
 
     pub fn start_provider_gateway(&self, provider_id: &str) -> Result<serde_json::Value, ApiError> {

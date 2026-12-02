@@ -2430,3 +2430,123 @@ fn a_server_refusal_reaches_the_member_in_plain_words() {
         mock.handle.join().unwrap();
     }
 }
+
+#[test]
+fn admin_invites_grants_and_audit_match_server_contract() {
+    let (url, handle) = fixture(vec![
+        (
+            200,
+            serde_json::json!({
+                "code": "abcdef123456",
+                "invite": {
+                    "id": "inv-1",
+                    "label": "Sara",
+                    "uses_total": 2,
+                    "uses_left": 2,
+                    "status": "active",
+                    "expires_at": "2026-12-09T12:00:00.000Z",
+                    "created_by": "admin-1",
+                    "created_at": "2026-12-02T12:00:00.000Z",
+                    "revoked_at": null
+                }
+            })
+            .to_string(),
+        ),
+        (
+            200,
+            serde_json::json!({
+                "invites": [{
+                    "id": "inv-1",
+                    "label": "Sara",
+                    "uses_total": 2,
+                    "uses_left": 2,
+                    "status": "active",
+                    "expires_at": "2026-12-09T12:00:00.000Z",
+                    "created_by": "admin-1",
+                    "created_at": "2026-12-02T12:00:00.000Z",
+                    "revoked_at": null
+                }],
+                "auth_enabled": true,
+                "max_users": 10,
+                "user_count": 2
+            })
+            .to_string(),
+        ),
+        (200, r#"{"revoked":true,"id":"inv-1"}"#.into()),
+        (
+            200,
+            serde_json::json!({
+                "grants": [{
+                    "grantee": "user-2",
+                    "provider": "openai",
+                    "created_at": "2026-12-02T12:00:00Z",
+                    "revoked_at": null,
+                    "active": true
+                }]
+            })
+            .to_string(),
+        ),
+        (
+            200,
+            r#"{"grant":{"grantee":"user-2","provider":"anthropic"}}"#.into(),
+        ),
+        (
+            200,
+            r#"{"grantee":"user-2","provider":"openai","revoked":true}"#.into(),
+        ),
+        (
+            200,
+            serde_json::json!({
+                "audit": [{
+                    "id": 42,
+                    "at": "2026-12-02T12:00:00.000Z",
+                    "actor": "admin-1",
+                    "event": "auth.invite_minted",
+                    "tool": null,
+                    "details": {"uses": 2}
+                }]
+            })
+            .to_string(),
+        ),
+    ]);
+    let client = signin_client(&url);
+
+    let reply = client.create_invite(2, Some(168), Some("Sara")).unwrap();
+    assert_eq!(reply.code, "abcdef123456");
+    assert_eq!(reply.invite.as_ref().map(|i| i.id.as_str()), Some("inv-1"));
+
+    let dir = client.list_invites().unwrap();
+    assert!(dir.auth_enabled);
+    assert_eq!(dir.max_users, 10);
+    assert_eq!(dir.user_count, 2);
+    assert_eq!(dir.invites.len(), 1);
+    assert_eq!(dir.invites[0].label, "Sara");
+
+    client.revoke_invite("inv-1").unwrap();
+
+    let grants = client.list_admin_grants().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].grantee, "user-2");
+    assert!(grants[0].active);
+
+    client.create_admin_grant("user-2", "anthropic").unwrap();
+    client.revoke_admin_grant("user-2", "openai").unwrap();
+
+    let audit = client.list_audit(50).unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].id, "42");
+    assert_eq!(audit[0].actor, "admin-1");
+    assert_eq!(audit[0].event, "auth.invite_minted");
+
+    let reqs = handle.join().unwrap();
+    assert!(reqs[0].starts_with("POST /v1/auth/invites "));
+    assert!(reqs[0].contains(r#""uses":2"#));
+    assert!(reqs[0].contains(r#""expires_in_hours":168"#));
+    assert!(reqs[0].contains(r#""label":"Sara""#));
+    assert!(reqs[1].starts_with("GET /v1/auth/invites "));
+    assert!(reqs[2].starts_with("DELETE /v1/auth/invites/inv-1 "));
+    assert!(reqs[3].starts_with("GET /v1/admin/grants "));
+    assert!(reqs[4].starts_with("POST /v1/admin/grants "));
+    assert!(reqs[5].starts_with("DELETE /v1/admin/grants/user-2/openai "));
+    assert!(reqs[6].starts_with("GET /v1/audit?limit=50 "));
+}

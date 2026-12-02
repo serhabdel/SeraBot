@@ -5080,6 +5080,87 @@ async fn invites_are_minted_once_and_stored_hashed() {
 }
 
 #[tokio::test]
+async fn invites_list_label_ttl_and_revoke_enforced() {
+    let (app, _, store, _) = auth_app().await;
+    let (_, member_token) = member_with_session(&store);
+
+    // Mint an invite with label + custom TTL.
+    let res = app
+        .clone()
+        .oneshot(request(
+            &app,
+            "POST",
+            "/v1/auth/invites",
+            true,
+            Some(json!({"uses": 2, "expires_in_hours": 48, "label": "Sara laptop"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let minted = read_json(res).await;
+    let code = minted["code"].as_str().unwrap().to_owned();
+    let invite_id = minted["invite"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(minted["invite"]["label"], json!("Sara laptop"));
+    assert_eq!(minted["invite"]["uses_total"], json!(2));
+    assert_eq!(minted["invite"]["uses_left"], json!(2));
+    assert_eq!(minted["invite"]["status"], json!("active"));
+    assert!(store.invite_is_redeemable(&sha256_hex(&code)).unwrap());
+
+    // Admin can list invites without exposing code_hash or raw code.
+    let list_res = app
+        .clone()
+        .oneshot(request(&app, "GET", "/v1/auth/invites", true, None))
+        .await
+        .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let list_body = read_json(list_res).await;
+    assert_eq!(list_body["auth_enabled"], json!(true));
+    let invites = list_body["invites"].as_array().unwrap();
+    assert_eq!(invites.len(), 1);
+    assert_eq!(invites[0]["id"], json!(invite_id));
+    assert!(!list_body.to_string().contains(&code));
+
+    // Member is forbidden from listing or revoking invites.
+    for (method, uri) in [
+        ("GET", "/v1/auth/invites"),
+        ("DELETE", &format!("/v1/auth/invites/{invite_id}")),
+    ] {
+        let forbidden = app
+            .clone()
+            .oneshot(request_with_token(method, uri, &member_token, None))
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    }
+
+    // Admin revokes the invite; it can no longer be redeemed.
+    let revoke_res = app
+        .clone()
+        .oneshot(request(
+            &app,
+            "DELETE",
+            &format!("/v1/auth/invites/{invite_id}"),
+            true,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(revoke_res.status(), StatusCode::OK);
+    assert!(!store.invite_is_redeemable(&sha256_hex(&code)).unwrap());
+    assert!(store.consume_invite(&sha256_hex(&code)).is_err());
+
+    let after_list = read_json(
+        app.clone()
+            .oneshot(request(&app, "GET", "/v1/auth/invites", true, None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(after_list["invites"][0]["status"], json!("revoked"));
+    assert_eq!(after_list["invites"][0]["uses_left"], json!(0));
+}
+
+#[tokio::test]
 async fn logout_revokes_sessions_but_not_the_config_token() {
     let (app, _, store, _) = auth_app().await;
     let (_, member_token) = member_with_session(&store);

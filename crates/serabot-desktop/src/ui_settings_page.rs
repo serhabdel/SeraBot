@@ -49,7 +49,7 @@ pub fn SettingsNav(session: Signal<Session>) -> Element {
             .memory_settings
             .as_ref()
             .is_some_and(|view| view.mem0.available);
-        (s.settings_section, s.can_admin(), mem0_available)
+        (s.settings_section, s.is_admin(), mem0_available)
     };
     let mut query = use_signal(String::new);
     let needle = query().trim().to_owned();

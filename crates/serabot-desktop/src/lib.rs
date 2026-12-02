@@ -15,6 +15,7 @@ pub mod chat_cards;
 pub mod chat_compose;
 pub mod chat_failure;
 pub mod chat_feed;
+pub mod chat_index;
 pub mod chat_links;
 pub mod chat_plan;
 pub mod chat_scroll;

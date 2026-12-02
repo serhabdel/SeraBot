@@ -505,13 +505,42 @@ impl AuthService {
     /// Mint an invitation and return the raw code exactly once; only its
     /// SHA-256 hash is stored. `created_by` is the acting admin's user id.
     pub fn mint_invite(&self, uses: u32, created_by: &str) -> Result<String> {
+        let (code, _) = self.mint_invite_with_options(uses, None, None, created_by)?;
+        Ok(code)
+    }
+
+    /// Mint an invitation with optional TTL override (1..=720 hours) and admin
+    /// label/note, returning `(raw_code_shown_once, non_secret_record)`.
+    pub fn mint_invite_with_options(
+        &self,
+        uses: u32,
+        expires_in_hours: Option<u32>,
+        label: Option<&str>,
+        created_by: &str,
+    ) -> Result<(String, crate::store::InviteRecord)> {
+        let ttl = match expires_in_hours {
+            Some(hours) => {
+                if hours == 0 || hours > 720 {
+                    return Err(SeraError::Validation(
+                        "expires_in_hours must be between 1 and 720".into(),
+                    ));
+                }
+                chrono::Duration::hours(i64::from(hours))
+            }
+            None => self.invite_ttl,
+        };
         let mut bytes = [0u8; INVITE_CODE_BYTES];
         rand::rngs::OsRng.fill_bytes(&mut bytes);
         let code = hex::encode(bytes);
-        let expires_at = chrono::Utc::now() + self.invite_ttl;
-        self.store
-            .mint_invite(&code, uses, expires_at, created_by)?;
-        Ok(code)
+        let expires_at = chrono::Utc::now() + ttl;
+        let record = self.store.mint_invite_with_meta(
+            &code,
+            uses,
+            expires_at,
+            created_by,
+            label.unwrap_or(""),
+        )?;
+        Ok((code, record))
     }
 
     /// Start a browser sign-in: validate the request, bind a fresh

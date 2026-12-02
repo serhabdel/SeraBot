@@ -964,3 +964,11 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 - [x] **Desktop UI Polish (`ui_home.rs`, `ui_usage.rs`, `ui/chat.rs`, `turn_trace.rs`, `assets/{system,pages-data}.css`):** Styled `.home-*` Command Center & unified `.stat-*` tiles, added Connected Plan Quotas on Home/Overview, `{pct}% cached` KPI badge, `.turn-trace-packs` pill, and markdown/composer polish.
 - [x] **Version & Docs:** Bumped `Cargo.toml` (`0.74.46`), `apps/serabot_mobile/pubspec.yaml` (`0.74.46+120`), updated `docs/specs/{tool-packs,claude-agent-sdk-gateway}.md`, added `docs/release-0.74.46.md`, and updated `README.md`.
 
+## Release 0.74.47 — Chat History Opacity, Long-Chat Indice Scroller & Admin Invitee Management
+
+- [x] **Chat History Card & Floating Surface Opacity (`app.css`, `system.css`):** Added `--surface-elevated` and made `--glass`, `--glass-sheet`, and `--card-bg` crisp opaque surfaces across Light & Dark themes, with scrim separation and layered shadows on `.chat-switcher-menu`.
+- [x] **Chat View Indice Scroller (`chat_index.rs`, `ui/chat.rs`, `system.css`):** Added right-edge turn-index rail with active/pinned tick markers, hover snippets, Top/Latest buttons, expandable searchable Turn Index card, and unified virtualized `jump_to_message_id` (fixing `pinned-chip-jump` too).
+- [x] **Server Admin Invitee & Member Management (`0057_invite_management.sql`, `store.rs`, `auth.rs`, `api/accounts.rs`, `api/extra.rs`, `ui_members.rs`, `ui_settings_page.rs`, `ui/settings_view.rs`):** Added invite `id`/`label`/`uses_total`/`revoked_at`, `GET /v1/auth/invites`, `DELETE /v1/auth/invites/{id}`, fixed `is_admin()` Settings gating, fixed `create_invite`/`AdminGrant`/`AuditEntry` contracts, and rebuilt `MembersView` with full invite/member/provider-grant controls.
+- [x] **Version & Docs:** Bumped `Cargo.toml` (`0.74.47`), `apps/serabot_mobile/pubspec.yaml` (`0.74.47+121`), added `docs/release-0.74.47.md`, and updated `README.md`.
+
+

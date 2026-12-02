@@ -95,6 +95,7 @@ const MIGRATION_53: &str = include_str!("../migrations/0053_scheduled_mail_attac
 const MIGRATION_54: &str = include_str!("../migrations/0054_pinned_messages.sql");
 const MIGRATION_55: &str = include_str!("../migrations/0055_fts_and_productivity.sql");
 const MIGRATION_56: &str = include_str!("../migrations/0056_memory_scope_and_workspace.sql");
+const MIGRATION_57: &str = include_str!("../migrations/0057_invite_management.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -257,6 +258,33 @@ pub struct User {
 impl User {
     pub fn is_admin(&self) -> bool {
         self.role == UserRole::Admin
+    }
+}
+
+/// Non-secret metadata for one invitation row (raw code is never stored).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InviteRecord {
+    pub id: String,
+    pub label: String,
+    pub uses_total: u32,
+    pub uses_left: u32,
+    pub expires_at: DateTime<Utc>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+impl InviteRecord {
+    pub fn status(&self, now: DateTime<Utc>) -> &'static str {
+        if self.revoked_at.is_some() {
+            "revoked"
+        } else if self.uses_left == 0 {
+            "exhausted"
+        } else if self.expires_at <= now {
+            "expired"
+        } else {
+            "active"
+        }
     }
 }
 
@@ -999,6 +1027,40 @@ impl Store {
             connection.execute_batch(MIGRATION_56)?;
             connection.pragma_update(None, "user_version", 56)?;
         }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 57 {
+            for (col, ddl) in [
+                ("id", "ALTER TABLE invites ADD COLUMN id TEXT;"),
+                (
+                    "uses_total",
+                    "ALTER TABLE invites ADD COLUMN uses_total INTEGER;",
+                ),
+                (
+                    "label",
+                    "ALTER TABLE invites ADD COLUMN label TEXT NOT NULL DEFAULT '';",
+                ),
+                (
+                    "revoked_at",
+                    "ALTER TABLE invites ADD COLUMN revoked_at TEXT;",
+                ),
+            ] {
+                let present: bool = connection
+                    .prepare(&format!(
+                        "SELECT 1 FROM pragma_table_info('invites') WHERE name = '{col}'"
+                    ))?
+                    .exists([])?;
+                if !present {
+                    connection.execute_batch(ddl)?;
+                }
+            }
+            connection.execute_batch(
+                "UPDATE invites SET id = substr(code_hash, 1, 16) WHERE id IS NULL;
+                 UPDATE invites SET uses_total = uses_left WHERE uses_total IS NULL;
+                 CREATE UNIQUE INDEX IF NOT EXISTS idx_invites_id ON invites(id);",
+            )?;
+            let _ = MIGRATION_57;
+            connection.pragma_update(None, "user_version", 57)?;
+        }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
         crate::memory::refresh_fts_if_stale(&connection);
@@ -1565,6 +1627,20 @@ impl Store {
         expires_at: DateTime<Utc>,
         created_by: &str,
     ) -> Result<()> {
+        self.mint_invite_with_meta(code, uses, expires_at, created_by, "")?;
+        Ok(())
+    }
+
+    /// Store an invitation with an optional admin label/note and return its
+    /// non-secret [`InviteRecord`].
+    pub fn mint_invite_with_meta(
+        &self,
+        code: &str,
+        uses: u32,
+        expires_at: DateTime<Utc>,
+        created_by: &str,
+        label: &str,
+    ) -> Result<InviteRecord> {
         let code = code.trim();
         if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
             return Err(SeraError::Validation(
@@ -1576,19 +1652,81 @@ impl Store {
                 "invite uses must be between 1 and 100".into(),
             ));
         }
+        let label = label.trim();
+        if label.chars().count() > 120 || label.chars().any(char::is_control) {
+            return Err(SeraError::Validation(
+                "invite label must be at most 120 characters without control characters".into(),
+            ));
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let created_at = Utc::now();
         let connection = self.connection()?;
         connection.execute(
-            "INSERT INTO invites(code_hash, uses_left, expires_at, created_by, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO invites(id, code_hash, uses_total, uses_left, label, expires_at, created_by, created_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
             params![
+                id,
                 sha256_hex(code),
                 uses as i64,
+                uses as i64,
+                label,
                 to_string(expires_at),
                 created_by,
-                now_string()
+                to_string(created_at),
             ],
         )?;
-        Ok(())
+        Ok(InviteRecord {
+            id,
+            label: label.to_owned(),
+            uses_total: uses,
+            uses_left: uses,
+            expires_at,
+            created_by: created_by.to_owned(),
+            created_at,
+            revoked_at: None,
+        })
+    }
+
+    /// List invitations, newest first (never exposes `code_hash`).
+    pub fn list_invites(&self, limit: usize) -> Result<Vec<InviteRecord>> {
+        let limit = limit.clamp(1, 200) as i64;
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT COALESCE(id, substr(code_hash, 1, 16)), label, COALESCE(uses_total, uses_left),
+                    uses_left, expires_at, created_by, created_at, revoked_at
+             FROM invites
+             ORDER BY created_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit], |row| {
+            let uses_total = row.get::<_, i64>(2)?.max(0) as u32;
+            let uses_left = row.get::<_, i64>(3)?.max(0) as u32;
+            let expires_raw: String = row.get(4)?;
+            let created_raw: String = row.get(6)?;
+            let revoked_raw: Option<String> = row.get(7)?;
+            Ok(InviteRecord {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                uses_total,
+                uses_left,
+                expires_at: parse_datetime(&expires_raw),
+                created_by: row.get(5)?,
+                created_at: parse_datetime(&created_raw),
+                revoked_at: revoked_raw.as_deref().map(parse_datetime),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Revoke an active invitation by id. Returns `true` if a row was revoked.
+    pub fn revoke_invite(&self, id: &str) -> Result<bool> {
+        let connection = self.connection()?;
+        let changed = connection.execute(
+            "UPDATE invites SET revoked_at = ?2, uses_left = 0
+             WHERE id = ?1 AND revoked_at IS NULL",
+            params![id, now_string()],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Whether an invite can still be redeemed right now. Checked at
@@ -1599,7 +1737,7 @@ impl Store {
         let found = connection
             .query_row(
                 "SELECT 1 FROM invites
-                 WHERE code_hash = ?1 AND uses_left > 0 AND expires_at > ?2",
+                 WHERE code_hash = ?1 AND uses_left > 0 AND expires_at > ?2 AND revoked_at IS NULL",
                 params![code_hash, now_string()],
                 |row| row.get::<_, i64>(0),
             )
@@ -1608,18 +1746,18 @@ impl Store {
     }
 
     /// Consume one use of an invite, transactionally. Fails closed when the
-    /// invite is unknown, exhausted, or expired; concurrent consumers race on
-    /// the conditional update, so exactly one of them wins.
+    /// invite is unknown, exhausted, expired, or revoked; concurrent consumers race
+    /// on the conditional update, so exactly one of them wins.
     pub fn consume_invite(&self, code_hash: &str) -> Result<()> {
         let connection = self.connection()?;
         let changed = connection.execute(
             "UPDATE invites SET uses_left = uses_left - 1
-             WHERE code_hash = ?1 AND uses_left > 0 AND expires_at > ?2",
+             WHERE code_hash = ?1 AND uses_left > 0 AND expires_at > ?2 AND revoked_at IS NULL",
             params![code_hash, now_string()],
         )?;
         if changed == 0 {
             return Err(SeraError::InvalidState(
-                "invitation is unknown, expired, or exhausted".into(),
+                "invitation is unknown, expired, revoked, or exhausted".into(),
             ));
         }
         Ok(())
@@ -8422,7 +8560,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 56);
+        assert_eq!(version, 57);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -8487,7 +8625,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 56);
+        assert_eq!(version, 57);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -8561,7 +8699,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 56);
+        assert_eq!(version, 57);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -8650,7 +8788,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 56);
+        assert_eq!(version, 57);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -8781,7 +8919,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 56);
+        assert_eq!(version, 57);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -8936,7 +9074,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 56);
+        assert_eq!(version, 57);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.
