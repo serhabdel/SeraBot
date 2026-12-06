@@ -542,12 +542,34 @@ pub fn MembersView(session: Signal<Session>) -> Element {
     }
 }
 
+#[cfg(windows)]
+fn save_csv_file_dialog(bytes: Vec<u8>) -> Result<Option<String>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name("serabot-audit.csv")
+        .add_filter("CSV", &["csv"])
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    std::fs::write(&path, bytes).map_err(|e| format!("Failed writing CSV: {e}"))?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[cfg(not(windows))]
+fn save_csv_file_dialog(bytes: Vec<u8>) -> Result<Option<String>, String> {
+    let _ = bytes;
+    Err("File save dialog is available on Windows desktop builds; use GET /v1/audit/export.csv via API on other platforms.".into())
+}
+
 #[component]
 pub fn AuditView(session: Signal<Session>) -> Element {
     let mut entries = use_signal(Vec::<AuditEntry>::new);
     let mut filter = use_signal(String::new);
+    let mut event_prefix = use_signal(String::new);
     let mut error_msg = use_signal(|| None::<String>);
+    let mut export_notice = use_signal(|| None::<String>);
     let mut loading = use_signal(|| false);
+    let mut exporting = use_signal(|| false);
     let mut loaded = use_signal(|| false);
 
     let client = api_client(&session.read());
@@ -557,8 +579,16 @@ pub fn AuditView(session: Signal<Session>) -> Element {
     {
         loaded.set(true);
         loading.set(true);
+        let ev = event_prefix();
+        let q = filter();
+        let params = serabot_desktop::AuditQueryParams {
+            limit: Some(150),
+            event: (!ev.is_empty()).then_some(ev),
+            q: (!q.trim().is_empty()).then_some(q),
+            tool: None,
+        };
         spawn(async move {
-            let res = tokio::task::spawn_blocking(move || c.list_audit(100)).await;
+            let res = tokio::task::spawn_blocking(move || c.list_audit_filtered(&params)).await;
             loading.set(false);
             match res {
                 Ok(Ok(list)) => {
@@ -571,6 +601,7 @@ pub fn AuditView(session: Signal<Session>) -> Element {
         });
     }
 
+    let active_cat = event_prefix();
     let needle = filter().trim().to_lowercase();
     let filtered: Vec<AuditEntry> = entries()
         .into_iter()
@@ -586,30 +617,105 @@ pub fn AuditView(session: Signal<Session>) -> Element {
         })
         .collect();
 
+    const CATEGORIES: &[(&str, &str)] = &[
+        ("", "All"),
+        ("approval.*", "Approvals"),
+        ("boundary.*", "Boundaries"),
+        ("routine.*", "Routines"),
+        ("skill.*", "Skills"),
+        ("tool.*", "Tools"),
+    ];
+
     rsx! {
         div { class: "card",
             div { class: "settings-card-head",
                 div { class: "settings-card-head-copy",
                     h3 { class: "card-title", "Security Audit Log" }
-                    p { class: "settings-card-desc", "Latest 100 audited actions across the server." }
+                    p { class: "settings-card-desc", "Filterable audited events across the server with CSV export." }
                 }
-                button {
-                    class: "btn ghost sm",
-                    r#type: "button",
-                    onclick: move |_| loaded.set(false),
-                    Icon { name: "refresh", size: 14 }
-                    "Refresh"
+                div { class: "settings-card-head-actions",
+                    button {
+                        class: "btn ghost sm",
+                        r#type: "button",
+                        disabled: exporting(),
+                        onclick: move |_| {
+                            let Some(c) = api_client(&session.read()) else { return; };
+                            let ev = event_prefix();
+                            let q = filter();
+                            let params = serabot_desktop::AuditQueryParams {
+                                limit: Some(2000),
+                                event: (!ev.is_empty()).then_some(ev),
+                                q: (!q.trim().is_empty()).then_some(q),
+                                tool: None,
+                            };
+                            exporting.set(true);
+                            export_notice.set(None);
+                            spawn(async move {
+                                let res = tokio::task::spawn_blocking(move || {
+                                    let bytes = c.export_audit_csv(&params).map_err(|e| e.to_string())?;
+                                    save_csv_file_dialog(bytes)
+                                })
+                                .await;
+                                exporting.set(false);
+                                match res {
+                                    Ok(Ok(Some(path))) => {
+                                        error_msg.set(None);
+                                        export_notice.set(Some(format!("Exported audit CSV to {path}.")));
+                                    }
+                                    Ok(Ok(None)) => {}
+                                    Ok(Err(err)) => error_msg.set(Some(err)),
+                                    Err(err) => error_msg.set(Some(err.to_string())),
+                                }
+                            });
+                        },
+                        Icon { name: "download", size: 14 }
+                        if exporting() { " Exporting\u{2026}" } else { " Export CSV" }
+                    }
+                    button {
+                        class: "btn ghost sm",
+                        r#type: "button",
+                        onclick: move |_| loaded.set(false),
+                        Icon { name: "refresh", size: 14 }
+                        " Refresh"
+                    }
+                }
+            }
+            div { class: "audit-filter-bar", role: "group", "aria-label": "Audit category filters",
+                for (prefix, label) in CATEGORIES {
+                    {
+                        let p = (*prefix).to_owned();
+                        let active = active_cat == p;
+                        rsx! {
+                            button {
+                                key: "{prefix}",
+                                r#type: "button",
+                                class: if active { "btn sm wf-btn-active" } else { "btn ghost sm" },
+                                onclick: move |_| {
+                                    event_prefix.set(p.clone());
+                                    loaded.set(false);
+                                },
+                                "{label}"
+                            }
+                        }
+                    }
                 }
             }
             input {
                 class: "input",
                 r#type: "search",
-                placeholder: "Filter by event, tool, or user\u{2026}",
+                placeholder: "Filter by event, tool, user, or details (press Enter to search server)\u{2026}",
                 value: "{filter}",
                 oninput: move |e| filter.set(e.value()),
+                onkeydown: move |e: KeyboardEvent| {
+                    if e.key() == Key::Enter {
+                        loaded.set(false);
+                    }
+                },
             }
             if let Some(err) = error_msg() {
                 p { class: "inline-error", "{err}" }
+            } else if let Some(msg) = export_notice() {
+                p { class: "settings-notice-ok", role: "status", "{msg}" }
             }
             if loading() && filtered.is_empty() {
                 p { class: "muted", "Loading audit trail\u{2026}" }

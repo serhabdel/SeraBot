@@ -57,6 +57,7 @@ mod approvals;
 mod bot_chats;
 mod bot_health_api;
 mod bots;
+mod boundaries;
 mod browser;
 mod browser_live;
 mod cards;
@@ -694,6 +695,15 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/handoffs/{id}/retry", post(retry_handoff))
         .route("/v1/handoffs/{id}/cancel", post(cancel_handoff))
         .route("/v1/skills", get(list_skills).post(create_skill_pack))
+        .route("/v1/skills/proposals", get(list_skill_proposals))
+        .route(
+            "/v1/skills/proposals/{id}/approve",
+            post(approve_skill_proposal),
+        )
+        .route(
+            "/v1/skills/proposals/{id}/reject",
+            post(reject_skill_proposal),
+        )
         .route(
             "/v1/skills/{id}",
             get(get_skill).put(update_skill).delete(delete_skill),
@@ -972,6 +982,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/events", get(events))
         .route("/v1/events/head", get(events_head))
         .route("/v1/audit", get(audit))
+        .route("/v1/audit/export.csv", get(export_audit_csv))
         .route("/v1/artifacts/{hash}", get(artifact))
         .route("/v1/artifacts/{hash}/preview", get(artifact_preview))
         .route(
@@ -1008,6 +1019,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/users/{id}/enable", post(enable_user))
         .route("/v1/audio/speak", post(audio_speak))
         .merge(documents::routes())
+        .merge(boundaries::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,
         ));

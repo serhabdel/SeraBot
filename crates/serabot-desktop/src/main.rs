@@ -7,6 +7,8 @@ mod ui_bot_health;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_bots;
 #[cfg(any(windows, feature = "ui-check"))]
+mod ui_boundaries;
+#[cfg(any(windows, feature = "ui-check"))]
 mod ui_browser;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_cards;
@@ -62,6 +64,8 @@ mod ui_projects;
 mod ui_settings;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_settings_page;
+#[cfg(any(windows, feature = "ui-check"))]
+mod ui_skill_proposals;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_tasks;
 #[cfg(any(windows, feature = "ui-check"))]

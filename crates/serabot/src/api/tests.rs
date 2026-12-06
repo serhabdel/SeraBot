@@ -67,7 +67,10 @@ pub(super) fn app() -> (Router, Arc<Config>, Store) {
     app_with_policy(true, Policy::empty())
 }
 
-fn app_with_policy(egress_approved: bool, policy: Policy) -> (Router, Arc<Config>, Store) {
+pub(super) fn app_with_policy(
+    egress_approved: bool,
+    policy: Policy,
+) -> (Router, Arc<Config>, Store) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -452,7 +455,7 @@ pub(super) fn request_with_token(
 
 /// Mint a device token owned by a specific user (the CLI helper always
 /// mints for the admin).
-fn mint_for(store: &Store, user_id: &str, label: &str) -> String {
+pub(super) fn mint_for(store: &Store, user_id: &str, label: &str) -> String {
     let mut bytes = [0u8; crate::token_cli::TOKEN_BYTES];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     let token = hex::encode(bytes);

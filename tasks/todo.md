@@ -981,5 +981,15 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 - [x] **Version & Docs:** Bumped `Cargo.toml` (`0.75.0`), `apps/serabot_mobile/pubspec.yaml` (`0.75.0+122`), added `docs/release-0.75.0.md` and `docs/specs/python-workspace-and-custom-tools.md`, updated `docs/specs/lsp-workspace.md`, `docs/approvals.md`, `README.md`, and `AGENTS.md`.
 - [ ] Owner: exercise live PyPI wheel installs (`POST /v1/python/install`), a real custom webhook / custom HTTPS MCP server, and opt-in `rust-analyzer` on the Windows desktop against a scratch project.
 
+## Release 0.75.1 — Action Boundaries, Routine Chat Tools & 3-Strike Guard, Skill Proposals, Approval Headlines & Audit CSV
+
+- [x] **Named Action Boundary Rules & Dry-Run Simulator (`0059`, `boundaries.rs`, `gateway.rs`, `api/boundaries.rs`, `ui_boundaries.rs`):** Added UID-scoped `boundary_rules` enforced deny-before-allow in `Gateway::execute` & `Gateway::execute_approved` before own-chat delivery, standing grants, or YOLO; `POST /v1/boundaries/dry-run` simulator against historical audit events; and Desktop **Action Boundary Rules** card in **Settings → Safety**.
+- [x] **Conversational Routine Tools & 3-Strike Circuit Breaker (`routine_tools.rs`, `tool_packs.rs`, `scheduler.rs`, `store.rs`, `ops.rs`, `workflows.rs`, `ui_workflows.rs`):** Added `routine_{list,save,toggle,delete,run}` (`save`/`toggle`/`delete` in `DESTRUCTIVE_TOOLS`) in the new `"routines"` pack with schedule keyword auto-preloading, `ROUTINE_MAX_CONSECUTIVE_FAILURES = 3` auto-pause (`routine.auto_paused` audit/SSE event, `OpsWatch::sweep` `routine_paused` alert, `consecutive_failures`/`paused_reason` reset on re-enable), and Desktop `.routine-paused-banner`.
+- [x] **Teach-a-Task / Skill Proposals & Learning Queue (`skills.rs`, `store.rs`, `api/skills.rs`, `ui_skill_proposals.rs`):** Added non-destructive `skill_propose` tool, UID-scoped `skill_proposals` staging table, `/v1/skills/proposals{,/{id}/approve,/{id}/reject}` routes, and Desktop **Proposed Skills (Learning Queue)** panel in **Settings → Tools**.
+- [x] **Plain-English Approval Headlines & Filterable Audit + Safe CSV Export (`gateway.rs`, `store.rs`, `api/approvals.rs`, `ui_cards.rs`, `ui_members.rs`):** Added `human_approval_headline`, `"headline"` on `GET /v1/approvals`, collapsed `<details class="approval-payload-details">` in `ApprovalCard`, `AuditFilter` + `Store::query_audit` + RFC 4180 formula-safe `GET /v1/audit/export.csv`, and Desktop `AuditView` category filter chips + Export CSV (`#[cfg(windows)] rfd`).
+- [x] **Version & Docs:** Bumped `Cargo.toml` & `Cargo.lock` (`0.75.1`), `apps/serabot_mobile/pubspec.yaml` (`0.75.1+123`), added `docs/release-0.75.1.md`, and updated `docs/approvals.md`, `README.md`, `AGENTS.md`, and `tasks/todo.md`.
+- [ ] Owner: exercise Action Boundary dry-runs & live blocks in **Settings → Safety**, Skill Proposals Learning Queue in **Settings → Tools**, 3-strike routine pause recovery banner in **Workflows**, and Windows CSV export in **Settings → Audit**.
+
+
 
 

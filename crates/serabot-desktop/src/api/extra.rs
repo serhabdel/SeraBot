@@ -644,6 +644,282 @@ impl ApiClient {
         }
         self.request(Method::PUT, &["v1", "routines", name], &[], Some(body))
     }
+
+    /// Filtered `GET /v1/audit` (v0.75.1).
+    pub fn list_audit_filtered(
+        &self,
+        params: &AuditQueryParams,
+    ) -> Result<Vec<AuditEntry>, ApiError> {
+        let query = params.to_pairs(100);
+        let refs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let bytes = self.panel_exchange_query::<()>(Method::GET, &["v1", "audit"], &refs, None)?;
+        let env: AuditEnvelope =
+            serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidResponse)?;
+        Ok(env.audit)
+    }
+
+    /// `GET /v1/audit/export.csv` (v0.75.1).
+    pub fn export_audit_csv(&self, params: &AuditQueryParams) -> Result<Vec<u8>, ApiError> {
+        let query = params.to_pairs(2000);
+        let refs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let bytes = self.panel_exchange_query::<()>(
+            Method::GET,
+            &["v1", "audit", "export.csv"],
+            &refs,
+            None,
+        )?;
+        Ok(bytes.to_vec())
+    }
+
+    /// `GET /v1/boundaries` (v0.75.1).
+    pub fn list_boundaries(&self) -> Result<Vec<BoundaryRuleRecord>, ApiError> {
+        let env: BoundariesEnvelope =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "boundaries"], None)?;
+        Ok(env.boundaries)
+    }
+
+    /// `POST /v1/boundaries` (v0.75.1).
+    pub fn create_boundary(
+        &self,
+        body: &BoundaryRuleSaveBody,
+    ) -> Result<BoundaryRuleRecord, ApiError> {
+        let env: BoundaryEnvelope =
+            self.panel_json(Method::POST, &["v1", "boundaries"], Some(body))?;
+        Ok(env.boundary)
+    }
+
+    /// `PUT /v1/boundaries/{id}` (v0.75.1).
+    pub fn update_boundary(
+        &self,
+        id: &str,
+        body: &BoundaryRuleSaveBody,
+    ) -> Result<BoundaryRuleRecord, ApiError> {
+        let env: BoundaryEnvelope =
+            self.panel_json(Method::PUT, &["v1", "boundaries", id], Some(body))?;
+        Ok(env.boundary)
+    }
+
+    /// `DELETE /v1/boundaries/{id}` (v0.75.1).
+    pub fn delete_boundary(&self, id: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value =
+            self.panel_json::<_, ()>(Method::DELETE, &["v1", "boundaries", id], None)?;
+        Ok(())
+    }
+
+    /// `POST /v1/boundaries/dry-run` (v0.75.1).
+    pub fn dry_run_boundary(
+        &self,
+        body: &BoundaryRuleSaveBody,
+        limit: usize,
+    ) -> Result<BoundaryDryRunReport, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(flatten)]
+            rule: &'a BoundaryRuleSaveBody,
+            limit: usize,
+        }
+        self.panel_json(
+            Method::POST,
+            &["v1", "boundaries", "dry-run"],
+            Some(&Body { rule: body, limit }),
+        )
+    }
+
+    /// `GET /v1/skills/proposals` (v0.75.1).
+    pub fn list_skill_proposals(&self, status: &str) -> Result<Vec<SkillProposalRecord>, ApiError> {
+        let bytes = self.panel_exchange_query::<()>(
+            Method::GET,
+            &["v1", "skills", "proposals"],
+            &[("status", status)],
+            None,
+        )?;
+        let env: SkillProposalsEnvelope =
+            serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidResponse)?;
+        Ok(env.proposals)
+    }
+
+    /// `POST /v1/skills/proposals/{id}/approve` (v0.75.1).
+    pub fn approve_skill_proposal(
+        &self,
+        id: &str,
+        description: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<SkillProposalRecord, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            description: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            body: Option<&'a str>,
+        }
+        let env: SkillProposalSingleEnvelope = self.panel_json(
+            Method::POST,
+            &["v1", "skills", "proposals", id, "approve"],
+            Some(&Body { description, body }),
+        )?;
+        Ok(env.proposal)
+    }
+
+    /// `POST /v1/skills/proposals/{id}/reject` (v0.75.1).
+    pub fn reject_skill_proposal(&self, id: &str) -> Result<SkillProposalRecord, ApiError> {
+        let env: SkillProposalSingleEnvelope = self.panel_json::<_, ()>(
+            Method::POST,
+            &["v1", "skills", "proposals", id, "reject"],
+            None,
+        )?;
+        Ok(env.proposal)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AuditQueryParams {
+    pub limit: Option<usize>,
+    pub event: Option<String>,
+    pub tool: Option<String>,
+    pub q: Option<String>,
+}
+
+impl AuditQueryParams {
+    pub fn to_pairs(&self, default_limit: usize) -> Vec<(&'static str, String)> {
+        let mut pairs = vec![("limit", self.limit.unwrap_or(default_limit).to_string())];
+        if let Some(ev) = self
+            .event
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            pairs.push(("event", ev.to_owned()));
+        }
+        if let Some(t) = self
+            .tool
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            pairs.push(("tool", t.to_owned()));
+        }
+        if let Some(q) = self.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.push(("q", q.to_owned()));
+        }
+        pairs
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct BoundaryRuleRecord {
+    pub id: String,
+    #[serde(default)]
+    pub user_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub bot_pattern: String,
+    #[serde(default)]
+    pub tool_pattern: String,
+    #[serde(default)]
+    pub arg_contains: String,
+    #[serde(default)]
+    pub host_pattern: String,
+    pub action: String,
+    #[serde(default)]
+    pub hit_count: i64,
+    #[serde(default)]
+    pub last_hit_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct BoundaryRuleSaveBody {
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub bot_pattern: String,
+    pub tool_pattern: String,
+    pub arg_contains: String,
+    pub host_pattern: String,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct BoundaryDryRunMatch {
+    #[serde(default)]
+    pub audit_id: i64,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub bot: String,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub preview: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct BoundaryDryRunReport {
+    #[serde(default)]
+    pub scanned: usize,
+    #[serde(default)]
+    pub matched_count: usize,
+    #[serde(default)]
+    pub matches: Vec<BoundaryDryRunMatch>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BoundariesEnvelope {
+    #[serde(default)]
+    boundaries: Vec<BoundaryRuleRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BoundaryEnvelope {
+    boundary: BoundaryRuleRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct SkillProposalRecord {
+    pub id: String,
+    #[serde(default)]
+    pub user_id: String,
+    pub slug: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub rationale: String,
+    #[serde(default)]
+    pub source_conversation_id: Option<String>,
+    #[serde(default)]
+    pub source_bot: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SkillProposalsEnvelope {
+    #[serde(default)]
+    proposals: Vec<SkillProposalRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SkillProposalSingleEnvelope {
+    proposal: SkillProposalRecord,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]

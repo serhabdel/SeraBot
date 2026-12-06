@@ -779,11 +779,13 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                     }
                     if sel == SettingsSection::Safety {
                         super::approvals::ApprovalsView { session }
+                        crate::ui_boundaries::BoundaryRulesCard { session }
                     }
                     if sel == SettingsSection::Members && is_admin {
                         crate::ui_members::MembersView { session }
                     }
                     if sel == SettingsSection::Tools {
+                        crate::ui_skill_proposals::SkillProposalsCard { session }
                         crate::ui_custom_tools::CustomToolsView { session }
                     }
                     if sel == SettingsSection::Audit && is_admin {

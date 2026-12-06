@@ -30,11 +30,17 @@ pub(super) async fn list_approvals(
         .list_pending_approvals(&user.id, 100)?
         .into_iter()
         .map(|approval| {
+            let headline = approval
+                .summary
+                .split_once("\nPayload:")
+                .map(|(head, _)| head.trim())
+                .unwrap_or_else(|| approval.summary.trim());
             json!({
                 "id": approval.id,
                 "action_id": approval.action_id,
                 "tool": approval.tool,
                 "summary": approval.summary,
+                "headline": headline,
                 "expires_at": approval.expires_at,
             })
         })
@@ -198,10 +204,38 @@ pub(super) fn resume_cursor(headers: &HeaderMap, after: Option<i64>) -> i64 {
         .max(0)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(super) struct AuditQuery {
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    event: Option<String>,
+    #[serde(default)]
+    tool: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+}
+
+fn build_audit_filter<'a>(
+    user: &'a ActingUser,
+    query: &'a AuditQuery,
+    default_limit: usize,
+    max_limit: usize,
+) -> crate::store::AuditFilter<'a> {
+    let limit = query.limit.unwrap_or(default_limit).clamp(1, max_limit);
+    crate::store::AuditFilter {
+        scoped_user_id: (!user.is_admin()).then_some(user.id.as_str()),
+        actor: query.actor.as_deref(),
+        event: query.event.as_deref(),
+        tool: query.tool.as_deref(),
+        q: query.q.as_deref(),
+        since: query.since.as_deref(),
+        limit,
+    }
 }
 
 pub(super) async fn audit(
@@ -209,16 +243,83 @@ pub(super) async fn audit(
     Extension(user): Extension<ActingUser>,
     Query(query): Query<AuditQuery>,
 ) -> Result<Json<Value>> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 500);
     // Members see only their own rows; the admin keeps the cross-user audit
     // view (spec: the admin sees everything in audit — audit rows only,
     // never another user's data).
-    let entries = if user.is_admin() {
-        state.store.list_audit(limit)?
-    } else {
-        state.store.list_audit_for_user(&user.id, limit)?
-    };
+    let filter = build_audit_filter(&user, &query, 50, 500);
+    let entries = state.store.query_audit(&filter)?;
     Ok(Json(json!({"audit": entries})))
+}
+
+/// Format one CSV cell using RFC 4180 quoting and neutralizing formula-injection
+/// prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) so Excel/Sheets never execute it.
+pub fn csv_safe_cell(raw: &str) -> String {
+    let trimmed_start = raw.trim_start();
+    let needs_prefix = raw.starts_with(['=', '+', '-', '@', '\t', '\r'])
+        || trimmed_start.starts_with(['=', '+', '-', '@']);
+    let neutralized = if needs_prefix {
+        format!("'{raw}")
+    } else {
+        raw.to_owned()
+    };
+    if neutralized.contains([',', '"', '\n', '\r']) || neutralized.starts_with('\'') {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
+    } else {
+        neutralized
+    }
+}
+
+/// `GET /v1/audit/export.csv`: stream filtered audit rows as safe CSV.
+pub(super) async fn export_audit_csv(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Query(query): Query<AuditQuery>,
+) -> Result<Response> {
+    let filter = build_audit_filter(&user, &query, 500, 2_000);
+    let entries = state.store.query_audit(&filter)?;
+    let policy = state.runtime.policy();
+    let mut csv = String::from(
+        "id,at,actor,event,tool,task_id,approval_id,action_id,policy_version,details\r\n",
+    );
+    for entry in entries {
+        let details_str = match entry.details {
+            Some(ref v) => {
+                let raw = v.to_string();
+                if policy.is_allowed(&raw) {
+                    raw
+                } else {
+                    "[withheld by policy]".to_owned()
+                }
+            }
+            None => String::new(),
+        };
+        let row = [
+            csv_safe_cell(&entry.id.to_string()),
+            csv_safe_cell(&entry.at.to_rfc3339()),
+            csv_safe_cell(&entry.actor),
+            csv_safe_cell(&entry.event),
+            csv_safe_cell(entry.tool.as_deref().unwrap_or("")),
+            csv_safe_cell(entry.task_id.as_deref().unwrap_or("")),
+            csv_safe_cell(entry.approval_id.as_deref().unwrap_or("")),
+            csv_safe_cell(entry.action_id.as_deref().unwrap_or("")),
+            csv_safe_cell(entry.policy_version.as_deref().unwrap_or("")),
+            csv_safe_cell(&details_str),
+        ];
+        csv.push_str(&row.join(","));
+        csv.push_str("\r\n");
+    }
+    Ok((
+        [
+            ("content-type", "text/csv; charset=utf-8"),
+            ("x-content-type-options", "nosniff"),
+            (
+                "content-disposition",
+                "attachment; filename=\"serabot-audit.csv\"",
+            ),
+        ],
+        Body::from(csv),
+    )
+        .into_response())
 }
 
 pub(super) async fn artifact(
@@ -327,4 +428,151 @@ pub(super) async fn revoke_standing_grant_endpoint(
         )?;
     }
     Ok(Json(json!({ "grant": standing_grant_view(&grant) })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::tests::{app_with_policy, mint_for, read_json, request_with_token};
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    #[test]
+    fn csv_safe_cell_neutralizes_formulas_and_quotes_rfc4180() {
+        assert_eq!(csv_safe_cell("plain"), "plain");
+        assert_eq!(csv_safe_cell("a,b"), "\"a,b\"");
+        assert_eq!(csv_safe_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_safe_cell("=CMD|'/C calc'!A0"), "\"'=CMD|'/C calc'!A0\"");
+        assert_eq!(csv_safe_cell("  +1+2"), "\"'  +1+2\"");
+        assert_eq!(csv_safe_cell("-2+3"), "\"'-2+3\"");
+        assert_eq!(csv_safe_cell("@SUM(1,2)"), "\"'@SUM(1,2)\"");
+        assert_eq!(csv_safe_cell("\t=1"), "\"'\t=1\"");
+    }
+
+    #[tokio::test]
+    async fn filtered_audit_and_csv_export_are_uid_scoped_and_policy_scanned() {
+        let policy = crate::policy::Policy::from_text("top_secret_leak");
+        let (app, _config, store) = app_with_policy(true, policy.clone());
+        let alice = store
+            .create_user("sub-au-a", "aua@example.example", "Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-au-b", "aub@example.example", "Bob")
+            .unwrap();
+        let alice_tok = mint_for(&store, &alice.id, "au-alice");
+        let bob_tok = mint_for(&store, &bob.id, "au-bob");
+
+        store
+            .record_audit(
+                &alice.id,
+                "boundary.denied",
+                Some("mail_send"),
+                None,
+                None,
+                None,
+                Some(policy.version()),
+                Some(&json!({"rule_name": "=HYPERLINK(\"http://evil\",\"click\")"})),
+            )
+            .unwrap();
+        store
+            .record_audit(
+                &bob.id,
+                "tool.completed",
+                Some("echo"),
+                None,
+                None,
+                None,
+                Some(policy.version()),
+                Some(&json!({"note": "contains top_secret_leak inside"})),
+            )
+            .unwrap();
+
+        // Bob tries filtering actor=alice.id — MUST stay scoped to Bob's own rows only!
+        let bob_res = app
+            .clone()
+            .oneshot(request_with_token(
+                "GET",
+                &format!("/v1/audit?actor={}&event=boundary.*", alice.id),
+                &bob_tok,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(bob_res.status(), StatusCode::OK);
+        assert!(
+            read_json(bob_res).await["audit"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Alice filters event=boundary.* and exports CSV.
+        let alice_res = app
+            .clone()
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/audit?event=boundary.*&tool=mail_send",
+                &alice_tok,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            read_json(alice_res).await["audit"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let csv_resp = app
+            .clone()
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/audit/export.csv?event=boundary.*",
+                &alice_tok,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(csv_resp.status(), StatusCode::OK);
+        let ct = csv_resp
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(ct.starts_with("text/csv"), "{ct}");
+        let body = String::from_utf8(
+            to_bytes(csv_resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("boundary.denied"));
+        assert!(!body.contains("top_secret_leak"));
+
+        // Policy-blocked details in Bob's export are withheld safely.
+        let bob_csv = app
+            .clone()
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/audit/export.csv",
+                &bob_tok,
+                None,
+            ))
+            .await
+            .unwrap();
+        let bob_body = String::from_utf8(
+            to_bytes(bob_csv.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(bob_body.contains("[withheld by policy]"));
+        assert!(!bob_body.contains("top_secret_leak"));
+    }
 }

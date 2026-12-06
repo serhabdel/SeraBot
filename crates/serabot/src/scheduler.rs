@@ -41,13 +41,26 @@ pub struct DueRoutine {
     pub config: Value,
 }
 
+/// Number of consecutive failed runs after which a routine is auto-paused.
+pub const ROUTINE_MAX_CONSECUTIVE_FAILURES: i64 = 3;
+
 /// Enable or disable the acting user's routine without changing its schedule.
+/// Re-enabling a routine clears any consecutive-failure auto-pause state.
 pub fn set_routine_enabled(store: &Store, user_id: &str, name: &str, enabled: bool) -> Result<()> {
     let connection = store.connection()?;
-    let changed = connection.execute(
-        "UPDATE routines SET enabled = ?1, updated_at = ?2 WHERE name = ?3 AND user_id = ?4",
-        params![enabled as i64, utc_string(Utc::now()), name, user_id],
-    )?;
+    let changed = if enabled {
+        connection.execute(
+            "UPDATE routines
+             SET enabled = 1, consecutive_failures = 0, paused_reason = NULL, updated_at = ?1
+             WHERE name = ?2 AND user_id = ?3",
+            params![utc_string(Utc::now()), name, user_id],
+        )?
+    } else {
+        connection.execute(
+            "UPDATE routines SET enabled = 0, updated_at = ?1 WHERE name = ?2 AND user_id = ?3",
+            params![utc_string(Utc::now()), name, user_id],
+        )?
+    };
     if changed == 0 {
         return Err(SeraError::NotFound(format!("routine {name}")));
     }

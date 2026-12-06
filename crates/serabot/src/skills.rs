@@ -434,6 +434,7 @@ pub struct SkillRuntime {
     catalog: Arc<SkillCatalog>,
     fleet: Arc<FleetRegistry>,
     store: Store,
+    policy: Arc<Policy>,
 }
 
 impl SkillRuntime {
@@ -442,7 +443,13 @@ impl SkillRuntime {
             catalog,
             fleet,
             store,
+            policy: Arc::new(Policy::empty()),
         }
+    }
+
+    pub fn with_policy(mut self, policy: Arc<Policy>) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// The acting user's loaded bot. A bot id is only resolvable inside its
@@ -468,7 +475,10 @@ pub fn register_skill_tools(registry: &mut ToolRegistry, runtime: SkillRuntime) 
     registry.register(SkillSearchTool {
         runtime: runtime.clone(),
     })?;
-    registry.register(SkillLoadTool { runtime })?;
+    registry.register(SkillLoadTool {
+        runtime: runtime.clone(),
+    })?;
+    registry.register(SkillProposeTool { runtime })?;
     Ok(())
 }
 
@@ -595,6 +605,137 @@ impl Tool for SkillLoadTool {
         Ok(ToolOutput {
             content: content.clone(),
             data: Some(json!({ "id": id })),
+            ..ToolOutput::default()
+        })
+    }
+}
+
+#[derive(Clone)]
+struct SkillProposeTool {
+    runtime: SkillRuntime,
+}
+
+#[async_trait]
+impl Tool for SkillProposeTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "skill_propose".into(),
+            description:
+                "Propose a reusable SKILL.md workflow draft into the owner's Learning Queue \
+                 (Teach-a-Task). Stages the draft for review under Settings → Tools without \
+                 activating it immediately."
+                    .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Skill slug matching ^[a-z][a-z0-9-]{0,63}$, e.g. weekly-kpi-report"
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "One-line summary of when to use the skill"
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Full Markdown instructions (steps, tools, constraints)"
+                    },
+                    "rationale": {
+                        "type": "string",
+                        "description": "Short explanation of why this skill is helpful or what workflow it captures"
+                    }
+                },
+                "required": ["id", "description", "body"],
+                "additionalProperties": false
+            }),
+            external_effect: false,
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
+        let id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .ok_or_else(|| SeraError::Validation("id is required".into()))?;
+        validate_skill_id(id)?;
+        if is_reserved_skill_id(id) {
+            return Err(SeraError::Validation("skill id is reserved".into()));
+        }
+        if self.runtime.catalog.skills.contains_key(id) {
+            return Err(SeraError::InvalidState(format!(
+                "skill '{id}' already exists in the shipped catalog; choose a distinct slug"
+            )));
+        }
+        let description = args
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("Proposed reusable workflow");
+        let body = args
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| SeraError::Validation("body is required".into()))?;
+        let rationale = args
+            .get("rationale")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if rationale.chars().count() > 500
+            || rationale
+                .chars()
+                .any(|c| c != '\n' && c != '\t' && c.is_control())
+        {
+            return Err(SeraError::Validation(
+                "rationale must be at most 500 characters with no invalid control characters"
+                    .into(),
+            ));
+        }
+
+        let rendered = render_skill_markdown(id, description, Some(body))?;
+        if !self.runtime.policy.is_allowed(&rendered.markdown)
+            || !self.runtime.policy.is_allowed(rationale)
+        {
+            return Err(SeraError::PolicyViolation);
+        }
+
+        let proposal = self.runtime.store.create_skill_proposal(
+            &context.user_id,
+            id,
+            &rendered.name,
+            &rendered.description,
+            &rendered.instructions,
+            rationale,
+            context.conversation_id.as_deref(),
+            Some(&context.bot),
+        )?;
+        let details = json!({
+            "proposal_id": proposal.id,
+            "slug": proposal.slug,
+            "bot": context.bot,
+            "conversation_id": context.conversation_id,
+        });
+        let _ = self.runtime.store.record_audit(
+            &context.actor,
+            "skill.proposal_created",
+            Some("skill_propose"),
+            context.task_id.as_deref(),
+            None,
+            None,
+            Some(self.runtime.policy.version()),
+            Some(&details),
+        );
+        let _ =
+            self.runtime
+                .store
+                .append_event(&context.user_id, "skill.proposal_created", &details);
+        Ok(ToolOutput {
+            content: format!(
+                "Staged skill proposal '{}' ({}) for review in Settings → Tools.",
+                proposal.slug, proposal.id
+            ),
+            data: Some(json!({ "proposal": proposal })),
             ..ToolOutput::default()
         })
     }
@@ -1525,5 +1666,91 @@ mod tests {
         let bots = crate::config::load_bots_with_builtin(&config, &config.fleet.bots_dir).unwrap();
         assert_eq!(bots.len(), 22);
         catalog.validate_bot_skills(&bots).unwrap();
+    }
+
+    #[tokio::test]
+    async fn skill_propose_stages_draft_and_enforces_policy_and_shipped_collision() {
+        let base = tempfile::tempdir().unwrap();
+        write_skill(&base.path().join("skills"), "ask", "# Ask\n\nShipped.\n");
+        let config = test_config(base.path());
+        let catalog = Arc::new(SkillCatalog::load_with_builtin(&config).unwrap());
+        let store = Store::open_in_memory(384).unwrap();
+        let bots = crate::config::load_bots_with_builtin(&config, &config.fleet.bots_dir).unwrap();
+        let fleet = Arc::new(
+            FleetRegistry::new(Arc::new(config), store.clone(), bots, catalog.clone()).unwrap(),
+        );
+        let policy = Arc::new(Policy::from_text("forbidden_term"));
+
+        let mut reg = ToolRegistry::default();
+        register_skill_tools(
+            &mut reg,
+            SkillRuntime::new(catalog, fleet, store.clone()).with_policy(policy),
+        )
+        .unwrap();
+        let alice = store
+            .create_user("sub-skp-a", "ska@example.example", "Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-skp-b", "skb@example.example", "Bob")
+            .unwrap();
+        let tool = reg.get("skill_propose").unwrap();
+        let ctx = ToolContext {
+            user_id: alice.id.clone(),
+            actor: alice.id.clone(),
+            bot: "main".into(),
+            task_id: None,
+            turn_id: None,
+            conversation_id: Some("dir:main".into()),
+            allowed_tools: Default::default(),
+            require_approval: Default::default(),
+        };
+
+        // Shipped skill collision rejected.
+        assert!(
+            tool.execute(
+                json!({"id": "ask", "description": "dup", "body": "# Dup\n\nSteps."}),
+                &ctx
+            )
+            .await
+            .is_err()
+        );
+        // Policy violation rejected.
+        assert!(matches!(
+            tool.execute(
+                json!({"id": "my-flow", "description": "ok", "body": "# Flow\n\nContains forbidden_term."}),
+                &ctx
+            )
+            .await,
+            Err(SeraError::PolicyViolation)
+        ));
+
+        // Valid draft stages cleanly for Alice only, without modifying live user_skills.
+        let out = tool
+            .execute(
+                json!({
+                    "id": "monthly-close",
+                    "description": "Checklist for month-end finance close",
+                    "body": "# Monthly Close\n\n1. Export ledger.\n2. Reconcile tax.",
+                    "rationale": "Automated from repeated owner walkthrough"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(out.content.contains("monthly-close"));
+        assert!(store.list_user_skills(&alice.id).unwrap().is_empty());
+        assert_eq!(
+            store
+                .list_skill_proposals(&alice.id, Some("pending"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .list_skill_proposals(&bob.id, Some("pending"))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

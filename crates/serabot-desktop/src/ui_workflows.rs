@@ -848,6 +848,12 @@ fn RoutineCard(
                     WfStatusPill { status }
                 }
             }
+            if let Some(reason) = routine.paused_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                div { class: "routine-paused-banner", role: "status",
+                    Icon { name: "alert-circle", size: 14 }
+                    span { "Paused ({routine.consecutive_failures} failures): {reason}" }
+                }
+            }
             if let Some(prompt_text) = routine.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 p { class: "wf-meta", "{prompt_text}" }
             }
