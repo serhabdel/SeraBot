@@ -215,7 +215,28 @@ fn normalize_path_lexical(path: &Path) -> PathBuf {
 }
 
 fn canonical_or_lexical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| normalize_path_lexical(path))
+    let lex = normalize_path_lexical(path);
+    if let Ok(canon) = std::fs::canonicalize(&lex) {
+        return canon;
+    }
+    let mut tail = Vec::new();
+    let mut cur: Option<&Path> = Some(&lex);
+    while let Some(p) = cur {
+        if let Ok(canon) = std::fs::canonicalize(p) {
+            let mut out = canon;
+            for seg in tail.into_iter().rev() {
+                out.push(seg);
+            }
+            return out;
+        }
+        if let Some(name) = p.file_name() {
+            tail.push(name.to_os_string());
+            cur = p.parent();
+        } else {
+            break;
+        }
+    }
+    lex
 }
 
 pub fn file_uri_for(root: &Path, rel: &str) -> Result<String, String> {
@@ -237,6 +258,15 @@ pub fn rel_path_from_uri(root: &Path, uri: &str) -> Result<String, String> {
     let target = parsed
         .to_file_path()
         .map_err(|_| format!("could not convert file URI '{uri}' to path"))?;
+    if target
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "LSP edit path '{}' contains '..'",
+            target.display()
+        ));
+    }
     let norm_root = canonical_or_lexical(root);
     let norm_target = canonical_or_lexical(&target);
     let stripped = norm_target
