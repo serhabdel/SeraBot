@@ -63,7 +63,7 @@ fn admin(store: &Store) -> String {
     store.admin_user_id().unwrap()
 }
 
-fn app() -> (Router, Arc<Config>, Store) {
+pub(super) fn app() -> (Router, Arc<Config>, Store) {
     app_with_policy(true, Policy::empty())
 }
 
@@ -113,6 +113,8 @@ fn test_bot(name: &str, role: crate::orchestration::BotRole) -> LoadedBot {
             fallbacks: Vec::new(),
             failover: Default::default(),
             catalog_only: false,
+            strict_tools: false,
+            packs: Vec::new(),
         },
         prompt: "test prompt".into(),
     }
@@ -430,7 +432,12 @@ fn request(
         .unwrap()
 }
 
-fn request_with_token(method: &str, uri: &str, token: &str, body: Option<Value>) -> Request<Body> {
+pub(super) fn request_with_token(
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Option<Value>,
+) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(uri)
@@ -1398,7 +1405,7 @@ async fn admin_can_remove_saved_connector_secrets_but_not_per_account_signins() 
     assert!(!body.to_string().contains("sk_"));
 }
 
-async fn read_json(response: Response) -> Value {
+pub(super) async fn read_json(response: Response) -> Value {
     let bytes = http_body_util::BodyExt::collect(response.into_body())
         .await
         .unwrap()
@@ -4216,7 +4223,7 @@ async fn json_routes_keep_the_server_body_limit() {
 
 /// A member account plus a session token minted directly in the store,
 /// for exercising role gates without the OIDC flow.
-fn member_with_session(store: &Store) -> (User, String) {
+pub(super) fn member_with_session(store: &Store) -> (User, String) {
     let user = store
         .create_user("microsoft:api-member", "member@example.example", "Member")
         .unwrap();

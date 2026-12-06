@@ -502,6 +502,8 @@ impl FleetRegistry {
                 tools: bot.config.tools,
                 skills: bot.config.skills,
                 require_approval: bot.config.require_approval,
+                strict_tools: bot.config.strict_tools,
+                packs: bot.config.packs,
             })
             .collect())
     }
@@ -698,6 +700,8 @@ mod tests {
                 fallbacks: Vec::new(),
                 failover: Default::default(),
                 catalog_only: false,
+                strict_tools: false,
+                packs: Vec::new(),
             },
             prompt: format!("{name} prompt"),
         }

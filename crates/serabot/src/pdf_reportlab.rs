@@ -1009,6 +1009,7 @@ pub struct PdfBuildTool {
     policy: Arc<Policy>,
     config: Config,
     install: Arc<ManagedPdfInstall>,
+    python_workspace: Option<Arc<crate::python_runtime::ManagedPythonWorkspace>>,
 }
 
 impl PdfBuildTool {
@@ -1030,7 +1031,37 @@ impl PdfBuildTool {
             policy,
             config,
             install: Arc::new(ManagedPdfInstall::new(dir, explicit)),
+            python_workspace: None,
         }
+    }
+
+    pub fn with_python_workspace(
+        mut self,
+        workspace: Arc<crate::python_runtime::ManagedPythonWorkspace>,
+    ) -> Self {
+        self.python_workspace = Some(workspace);
+        self
+    }
+
+    async fn resolve_build_python(&self) -> Result<(PathBuf, PathBuf)> {
+        if let Some(ws) = &self.python_workspace
+            && ws.config().enabled
+        {
+            let python = ws.ensure_ready().await?;
+            let script = ws.dir().join("build_pdf.py");
+            write_if_changed(&script, BUILD_PDF_PY).map_err(|err| {
+                SeraError::Internal(format!(
+                    "could not write build_pdf.py to {}: {err}",
+                    script.display()
+                ))
+            })?;
+            return Ok((python, script));
+        }
+        let python = self
+            .install
+            .python(self.config.pdf.reportlab_auto_install)?;
+        let script = self.install.write_script()?;
+        Ok((python, script))
     }
 }
 
@@ -1150,7 +1181,11 @@ impl Tool for PdfBuildTool {
         let use_reportlab = match engine.as_str() {
             "builtin" => false,
             "reportlab" => {
-                if !self.config.pdf.reportlab_enabled {
+                let python_ws_enabled = self
+                    .python_workspace
+                    .as_ref()
+                    .is_some_and(|w| w.config().enabled);
+                if !self.config.pdf.reportlab_enabled && !python_ws_enabled {
                     return Err(SeraError::Rejected {
                         code: "reportlab_disabled",
                         message: "ReportLab PDF builder is disabled in [pdf] config".into(),
@@ -1158,23 +1193,58 @@ impl Tool for PdfBuildTool {
                 }
                 true
             }
-            _ => self.config.pdf.reportlab_enabled,
+            _ => {
+                self.config.pdf.reportlab_enabled
+                    || self
+                        .python_workspace
+                        .as_ref()
+                        .is_some_and(|w| w.config().enabled)
+            }
         };
 
         let filename = sanitize_pdf_filename(spec.filename.as_deref(), spec.title.as_deref());
         let timeout_secs = self.config.pdf.clamped_timeout_secs();
+        let mut fallback_reason: Option<String> = None;
         let (pdf_bytes, used_engine) = if use_reportlab {
-            let python = self
-                .install
-                .python(self.config.pdf.reportlab_auto_install)?;
-            let script = self.install.write_script()?;
-            let spec_clone = spec.clone();
-            let bytes = tokio::task::spawn_blocking(move || {
-                render_with_reportlab(&python, &script, &spec_clone, &images, timeout_secs)
-            })
-            .await
-            .map_err(|e| SeraError::Internal(format!("PDF build task failed: {e}")))??;
-            (bytes, "reportlab")
+            let reportlab_result = match self.resolve_build_python().await {
+                Ok((python, script)) => {
+                    let spec_clone = spec.clone();
+                    let images_clone = images.clone();
+                    tokio::task::spawn_blocking(move || {
+                        render_with_reportlab(
+                            &python,
+                            &script,
+                            &spec_clone,
+                            &images_clone,
+                            timeout_secs,
+                        )
+                    })
+                    .await
+                    .map_err(|e| SeraError::Internal(format!("PDF build task failed: {e}")))
+                    .and_then(|res| res)
+                }
+                Err(err) => Err(err),
+            };
+            match reportlab_result {
+                Ok(bytes) => (bytes, "reportlab"),
+                Err(err) if engine == "auto" => {
+                    let reason = err.to_string();
+                    tracing::warn!(
+                        error = %reason,
+                        "ReportLab PDF build unavailable; falling back to builtin renderer"
+                    );
+                    fallback_reason = Some(reason);
+                    let spec_clone = spec.clone();
+                    let bytes =
+                        tokio::task::spawn_blocking(move || render_builtin_pdf(&spec_clone))
+                            .await
+                            .map_err(|e| {
+                                SeraError::Internal(format!("PDF build task failed: {e}"))
+                            })??;
+                    (bytes, "builtin")
+                }
+                Err(err) => return Err(err),
+            }
         } else {
             let spec_clone = spec.clone();
             let bytes = tokio::task::spawn_blocking(move || render_builtin_pdf(&spec_clone))
@@ -1206,6 +1276,15 @@ impl Tool for PdfBuildTool {
                 spec.title.as_deref().or(Some(&stored.filename)),
             )?;
         }
+        let mut details = json!({
+            "artifact_hash": stored.hash,
+            "filename": stored.filename,
+            "engine": used_engine,
+            "pages": info.page_count,
+        });
+        if let Some(reason) = &fallback_reason {
+            details["fallback_reason"] = json!(reason);
+        }
         self.store.record_audit(
             &context.actor,
             "pdf.built",
@@ -1214,12 +1293,7 @@ impl Tool for PdfBuildTool {
             None,
             None,
             Some(self.policy.version()),
-            Some(&json!({
-                "artifact_hash": stored.hash,
-                "filename": stored.filename,
-                "engine": used_engine,
-                "pages": info.page_count,
-            })),
+            Some(&details),
         )?;
 
         Ok(ToolOutput {
@@ -1227,12 +1301,7 @@ impl Tool for PdfBuildTool {
                 "built PDF ({used_engine})\nfilename: {}\nartifact: {}\npages: {}\n",
                 stored.filename, stored.hash, info.page_count
             ),
-            data: Some(json!({
-                "artifact_hash": stored.hash,
-                "filename": stored.filename,
-                "engine": used_engine,
-                "pages": info.page_count,
-            })),
+            data: Some(details),
             artifact_path: Some(format!("artifacts/{}", stored.filename)),
             artifact_hash: Some(stored.hash),
             filename: Some(stored.filename),
@@ -1250,7 +1319,7 @@ fn run_patch_python(
     timeout_secs: u64,
 ) -> Result<Vec<u8>> {
     let mut cmd = Command::new(python);
-    cmd.arg(script);
+    cmd.arg("-I").arg(script);
     for a in args {
         cmd.arg(a);
     }
@@ -1295,6 +1364,33 @@ fn run_patch_python(
     Ok(output.stdout)
 }
 
+fn run_inspect_boxes_blocking(
+    python: &Path,
+    script: &Path,
+    pdf_bytes: &[u8],
+    max_pages: usize,
+    timeout_secs: u64,
+) -> Result<Value> {
+    let tmp = tempfile::Builder::new()
+        .prefix("serabot-pdf-boxes-")
+        .tempdir()
+        .map_err(|e| SeraError::Internal(format!("failed to create temp dir: {e}")))?;
+    let in_path = tmp.path().join("input.pdf");
+    std::fs::write(&in_path, pdf_bytes)?;
+
+    let max_pages_str = max_pages.clamp(1, 50).to_string();
+    let in_str = in_path.to_string_lossy().into_owned();
+    let stdout = run_patch_python(
+        python,
+        script,
+        &["inspect_boxes", &in_str, &max_pages_str],
+        tmp.path(),
+        timeout_secs,
+    )?;
+    serde_json::from_slice(&stdout)
+        .map_err(|e| SeraError::Internal(format!("invalid inspect_boxes JSON: {e}")))
+}
+
 /// Inspect page dimensions and line bounding boxes in PDF bottom-left pt coordinates.
 pub fn inspect_pdf_boxes(config: &Config, pdf_bytes: &[u8], max_pages: usize) -> Result<Value> {
     if !config.pdf.reportlab_enabled {
@@ -1312,25 +1408,46 @@ pub fn inspect_pdf_boxes(config: &Config, pdf_bytes: &[u8], max_pages: usize) ->
     let install = ManagedPdfInstall::new(dir, explicit);
     let python = install.python(config.pdf.reportlab_auto_install)?;
     let script = install.write_patch_script()?;
-
-    let tmp = tempfile::Builder::new()
-        .prefix("serabot-pdf-boxes-")
-        .tempdir()
-        .map_err(|e| SeraError::Internal(format!("failed to create temp dir: {e}")))?;
-    let in_path = tmp.path().join("input.pdf");
-    std::fs::write(&in_path, pdf_bytes)?;
-
-    let max_pages_str = max_pages.clamp(1, 50).to_string();
-    let in_str = in_path.to_string_lossy().into_owned();
-    let stdout = run_patch_python(
+    run_inspect_boxes_blocking(
         &python,
         &script,
-        &["inspect_boxes", &in_str, &max_pages_str],
-        tmp.path(),
+        pdf_bytes,
+        max_pages,
         config.pdf.clamped_timeout_secs(),
-    )?;
-    serde_json::from_slice(&stdout)
-        .map_err(|e| SeraError::Internal(format!("invalid inspect_boxes JSON: {e}")))
+    )
+}
+
+/// Async version that reuses `ManagedPythonWorkspace` when available and enabled.
+pub async fn inspect_pdf_boxes_async(
+    config: &Config,
+    workspace: Option<&crate::python_runtime::ManagedPythonWorkspace>,
+    pdf_bytes: &[u8],
+    max_pages: usize,
+) -> Result<Value> {
+    if let Some(ws) = workspace
+        && ws.config().enabled
+    {
+        let python = ws.ensure_ready().await?;
+        let script = ws.dir().join("patch_pdf.py");
+        write_if_changed(&script, PATCH_PDF_PY).map_err(|err| {
+            SeraError::Internal(format!(
+                "could not write patch_pdf.py to {}: {err}",
+                script.display()
+            ))
+        })?;
+        let raw = pdf_bytes.to_vec();
+        let timeout = config.pdf.clamped_timeout_secs();
+        return tokio::task::spawn_blocking(move || {
+            run_inspect_boxes_blocking(&python, &script, &raw, max_pages, timeout)
+        })
+        .await
+        .map_err(|e| SeraError::Internal(format!("PDF boxes task failed: {e}")))?;
+    }
+    let cfg = config.clone();
+    let raw = pdf_bytes.to_vec();
+    tokio::task::spawn_blocking(move || inspect_pdf_boxes(&cfg, &raw, max_pages))
+        .await
+        .map_err(|e| SeraError::Internal(format!("PDF boxes task failed: {e}")))?
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1404,6 +1521,7 @@ pub struct PdfPatchTool {
     policy: Arc<Policy>,
     config: Config,
     install: Arc<ManagedPdfInstall>,
+    python_workspace: Option<Arc<crate::python_runtime::ManagedPythonWorkspace>>,
 }
 
 impl PdfPatchTool {
@@ -1427,7 +1545,37 @@ impl PdfPatchTool {
             policy,
             config,
             install: Arc::new(ManagedPdfInstall::new(dir, explicit)),
+            python_workspace: None,
         })
+    }
+
+    pub fn with_python_workspace(
+        mut self,
+        workspace: Arc<crate::python_runtime::ManagedPythonWorkspace>,
+    ) -> Self {
+        self.python_workspace = Some(workspace);
+        self
+    }
+
+    async fn resolve_patch_python(&self) -> Result<(PathBuf, PathBuf)> {
+        if let Some(ws) = &self.python_workspace
+            && ws.config().enabled
+        {
+            let python = ws.ensure_ready().await?;
+            let script = ws.dir().join("patch_pdf.py");
+            write_if_changed(&script, PATCH_PDF_PY).map_err(|err| {
+                SeraError::Internal(format!(
+                    "could not write patch_pdf.py to {}: {err}",
+                    script.display()
+                ))
+            })?;
+            return Ok((python, script));
+        }
+        let python = self
+            .install
+            .python(self.config.pdf.reportlab_auto_install)?;
+        let script = self.install.write_patch_script()?;
+        Ok((python, script))
     }
 }
 
@@ -1488,7 +1636,11 @@ impl Tool for PdfPatchTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
-        if !self.config.pdf.reportlab_enabled {
+        let python_ws_enabled = self
+            .python_workspace
+            .as_ref()
+            .is_some_and(|w| w.config().enabled);
+        if !self.config.pdf.reportlab_enabled && !python_ws_enabled {
             return Err(SeraError::Rejected {
                 code: "reportlab_disabled",
                 message: "ReportLab PDF builder is disabled in [pdf] config".into(),
@@ -1577,10 +1729,7 @@ impl Tool for PdfPatchTool {
             }
         }
 
-        let python = self
-            .install
-            .python(self.config.pdf.reportlab_auto_install)?;
-        let script = self.install.write_patch_script()?;
+        let (python, script) = self.resolve_patch_python().await?;
         let timeout_secs = self.config.pdf.clamped_timeout_secs();
         let src_bytes = source.bytes;
         let source_artifact = source.artifact.clone();
@@ -1897,6 +2046,7 @@ mod tests {
         let output = runtime
             .block_on(tool.execute(
                 json!({
+                    "engine": "builtin",
                     "filename": "quarterly-summary.pdf",
                     "title": "Quarterly Summary",
                     "blocks": [
@@ -1915,6 +2065,66 @@ mod tests {
             .list_conversation_artifacts(crate::store::ADMIN_USER_ID, "conv-build")
             .unwrap();
         assert_eq!(conv.len(), 1);
+    }
+
+    #[test]
+    fn pdf_config_enables_reportlab_by_default_and_auto_falls_back_gracefully() {
+        let dir = tempfile::tempdir().unwrap();
+        let artifacts = Arc::new(ArtifactStore::new(dir.path().join("artifacts")).unwrap());
+        let store = Store::open_in_memory(384).unwrap();
+        let policy = Arc::new(Policy::empty());
+        let mut config = Config {
+            base_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        assert!(config.pdf.reportlab_enabled);
+        config.pdf.reportlab_auto_install = false;
+        config.python.auto_install = false;
+
+        let ws = Arc::new(crate::python_runtime::ManagedPythonWorkspace::new(&config));
+        let tool =
+            PdfBuildTool::new(artifacts.clone(), store, policy, config).with_python_workspace(ws);
+        let context = ToolContext {
+            user_id: crate::store::ADMIN_USER_ID.to_owned(),
+            actor: "owner".into(),
+            bot: "maker".into(),
+            task_id: None,
+            turn_id: None,
+            conversation_id: Some("conv-fallback".into()),
+            allowed_tools: ["pdf_build".to_string()].into_iter().collect(),
+            require_approval: HashSet::new(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // In "auto" mode, missing venv with auto_install=false falls back to builtin + reports reason.
+        let out = runtime
+            .block_on(tool.execute(
+                json!({
+                    "title": "Fallback PDF",
+                    "blocks": [{"type": "paragraph", "text": "Hello fallback"}]
+                }),
+                &context,
+            ))
+            .unwrap();
+        let data = out.data.unwrap();
+        assert_eq!(data["engine"], "builtin");
+        assert!(data["fallback_reason"].as_str().is_some());
+
+        // In explicit "reportlab" mode, failure propagates instead of silently falling back.
+        let err = runtime
+            .block_on(tool.execute(
+                json!({
+                    "engine": "reportlab",
+                    "title": "Strict ReportLab PDF",
+                    "blocks": [{"type": "paragraph", "text": "Hello strict"}]
+                }),
+                &context,
+            ))
+            .unwrap_err();
+        assert!(matches!(err, SeraError::Rejected { .. }), "{err:?}");
     }
 
     #[test]

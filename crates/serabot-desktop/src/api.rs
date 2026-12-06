@@ -531,6 +531,38 @@ pub fn valid_speaker(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+/// Pack id (`^[a-z0-9_-]{1,32}$`).
+pub fn valid_pack_id(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Built-in, `custom.<slug>`, or `plugin.<slug>.<tool>` identifier allowed in bot tool lists.
+pub fn valid_tool_id(name: &str) -> bool {
+    if valid_speaker(name) {
+        return true;
+    }
+    if let Some(slug) = name.strip_prefix("custom.") {
+        return (2..=48).contains(&slug.len())
+            && slug
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    }
+    if let Some(rest) = name.strip_prefix("plugin.")
+        && let Some((slug, tool)) = rest.split_once('.')
+    {
+        return !slug.is_empty()
+            && !tool.is_empty()
+            && name.len() <= 128
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    }
+    false
+}
+
 /// Lowercase slug shared by bot ids and conversation slugs (`^[a-z][a-z0-9-]{0,31}$`).
 pub fn valid_slug(slug: &str) -> bool {
     let mut chars = slug.chars();
@@ -666,7 +698,7 @@ pub fn validate_tool_edit(tools: &[String]) -> Result<(), ApiError> {
     }
     let mut seen = HashSet::with_capacity(tools.len());
     for tool in tools {
-        if !valid_speaker(tool) {
+        if !valid_tool_id(tool) {
             return Err(ApiError::Validation("A tool name is not valid."));
         }
         if !seen.insert(tool.as_str()) {
@@ -934,6 +966,10 @@ pub struct BotSummary {
     pub skills: Vec<String>,
     #[serde(default)]
     pub require_approval: Vec<String>,
+    #[serde(default)]
+    pub strict_tools: bool,
+    #[serde(default)]
+    pub packs: Vec<String>,
 }
 
 /// One shipped template on "Meet your team" (`GET /v1/bots/catalog`).
@@ -989,6 +1025,10 @@ pub struct BotDetail {
     pub tools: Vec<String>,
     #[serde(default)]
     pub require_approval: Vec<String>,
+    #[serde(default)]
+    pub strict_tools: bool,
+    #[serde(default)]
+    pub packs: Vec<String>,
     #[serde(default)]
     pub memory_count: i64,
     #[serde(default)]
@@ -4953,13 +4993,15 @@ impl ApiClient {
             }
             if bot.require_approval.len() > MAX_BOT_SUMMARY_ITEMS
                 || bot.require_approval.iter().any(|tool| {
-                    !valid_speaker(tool) || !bot.tools.iter().any(|listed| listed == tool)
+                    !valid_tool_id(tool) || !bot.tools.iter().any(|listed| listed == tool)
                 })
             {
                 return Err(ApiError::InvalidResponse);
             }
-            if bot.tools.iter().any(|tool| !valid_speaker(tool))
+            if bot.tools.iter().any(|tool| !valid_tool_id(tool))
                 || bot.skills.iter().any(|skill| !valid_speaker(skill))
+                || bot.packs.len() > 32
+                || bot.packs.iter().any(|pack| !valid_pack_id(pack))
             {
                 return Err(ApiError::InvalidResponse);
             }
@@ -9225,12 +9267,14 @@ fn check_bot_detail(detail: BotDetail) -> Result<BotDetail, ApiError> {
         || detail.skills.len() > MAX_BOT_CONFIG_ITEMS
         || detail.tools.len() > MAX_BOT_CONFIG_ITEMS
         || detail.require_approval.len() > MAX_BOT_CONFIG_ITEMS
-        || detail.tools.iter().any(|tool| !valid_speaker(tool))
+        || detail.tools.iter().any(|tool| !valid_tool_id(tool))
         || detail.skills.iter().any(|skill| !valid_speaker(skill))
+        || detail.packs.len() > 32
+        || detail.packs.iter().any(|pack| !valid_pack_id(pack))
         || detail
             .require_approval
             .iter()
-            .any(|tool| !valid_speaker(tool) || !detail.tools.iter().any(|listed| listed == tool))
+            .any(|tool| !valid_tool_id(tool) || !detail.tools.iter().any(|listed| listed == tool))
         || detail.memory_count < 0
         || detail.artifact_count < 0
         || detail

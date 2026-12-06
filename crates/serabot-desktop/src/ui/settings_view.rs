@@ -783,6 +783,9 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                     if sel == SettingsSection::Members && is_admin {
                         crate::ui_members::MembersView { session }
                     }
+                    if sel == SettingsSection::Tools {
+                        crate::ui_custom_tools::CustomToolsView { session }
+                    }
                     if sel == SettingsSection::Audit && is_admin {
                         crate::ui_members::AuditView { session }
                     }

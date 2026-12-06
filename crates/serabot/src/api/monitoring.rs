@@ -135,6 +135,7 @@ pub(super) async fn run_all_sources(
         &serde_json::to_value(ScheduledPayload {
             conversation_id: conversation_id.clone(),
             user_id: user.id.clone(),
+            routine_name: None,
         })?,
         5,
         chrono::Utc::now(),
@@ -229,6 +230,8 @@ mod tests {
                     fallbacks: Vec::new(),
                     failover: Default::default(),
                     catalog_only: false,
+                    strict_tools: false,
+                    packs: Vec::new(),
                 },
                 prompt: "test prompt".into(),
             }],

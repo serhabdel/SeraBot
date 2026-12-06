@@ -662,6 +662,8 @@ pub(super) async fn onboarding_confirm(
         thinking: None,
         temperature: None,
         browser_profile: None,
+        strict_tools: None,
+        packs: None,
     };
     let _saved = update_bot(
         State(state.clone()),

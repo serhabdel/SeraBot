@@ -257,6 +257,21 @@ pub const TOOL_PACKS: &[ToolPack] = &[
             "suggest_marketplace_app",
         ],
     },
+    ToolPack {
+        id: "python",
+        description: "Managed Python 3 workspace with pre-installed PDF, Office, data & chart libraries (reportlab, python-docx, openpyxl, python-pptx, pandas, matplotlib, pypdfium2) plus dynamic pip wheels",
+        tools: &["python_run", "python_packages"],
+    },
+    ToolPack {
+        id: "custom",
+        description: "Per-member reusable Custom Tools Studio (list, inspect, save, delete Python or HTTPS webhook tools)",
+        tools: &[
+            "custom_tool_list",
+            "custom_tool_get",
+            "custom_tool_save",
+            "custom_tool_delete",
+        ],
+    },
 ];
 
 /// Look up a pack definition by exact id.
@@ -313,7 +328,7 @@ pub fn available_unloaded_packs(
 /// - Explicit specialist manifests (when `!bot_tools_all`) load any pack whose
 ///   tools the specialist explicitly lists.
 /// - `ask_mode` pre-loads `office` (`rag_search`).
-/// - Attached files pre-load `office` / `image` / `social` by extension.
+/// - Attached files pre-load `office` / `python` / `image` / `social` by extension.
 /// - Clear user intent keywords pre-load matching packs.
 pub fn auto_preload_packs(
     bot_tools: &[String],
@@ -348,6 +363,10 @@ pub fn auto_preload_packs(
             "pdf" | "docx" | "doc" | "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "tsv" | "pptx"
             | "ppt" => {
                 packs.insert("office".to_owned());
+                packs.insert("python".to_owned());
+            }
+            "py" | "json" | "parquet" | "sqlite" => {
+                packs.insert("python".to_owned());
             }
             "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" => {
                 packs.insert("image".to_owned());
@@ -382,6 +401,43 @@ pub fn auto_preload_packs(
         "rag",
     ]) {
         packs.insert("office".to_owned());
+    }
+    if has_any(&[
+        "python",
+        "reportlab",
+        "openpyxl",
+        "python-docx",
+        "python-pptx",
+        "pandas",
+        "matplotlib",
+        "chart",
+        "plot",
+        "graph",
+        "script",
+        "qrcode",
+        "qr code",
+        "pdf",
+        "excel",
+        "xlsx",
+        "docx",
+        "pptx",
+        "csv",
+        "diagram",
+        "data analysis",
+        "pivot",
+        "formula",
+    ]) {
+        packs.insert("python".to_owned());
+    }
+    if has_any(&[
+        "custom tool",
+        "custom_tool",
+        "webhook tool",
+        "create a tool",
+        "build a tool",
+        "reusable tool",
+    ]) {
+        packs.insert("custom".to_owned());
     }
     if has_any(&[
         "mail",
@@ -526,7 +582,7 @@ impl Tool for PackListTool {
         ToolSpec {
             name: PACK_LIST_TOOL.into(),
             description:
-                "List on-demand capability tool packs (office, browser, image, local, mail, cloud, social, projects, jobs, vault, fleet) you can load with pack_load when needed."
+                "List on-demand capability tool packs (office, python, custom, browser, image, local, mail, cloud, social, projects, jobs, vault, fleet) you can load with pack_load when needed."
                     .into(),
             parameters: json!({
                 "type": "object",
@@ -662,6 +718,8 @@ mod tests {
                 }
             }
         }
+        assert!(find_pack("python").is_some());
+        assert!(find_pack("custom").is_some());
     }
 
     #[test]
@@ -687,6 +745,8 @@ mod tests {
         assert!(!is_tool_visible("browser_click", true, &empty));
         assert!(!is_tool_visible("pdf_read", true, &empty));
         assert!(!is_tool_visible("xlsx_edit", true, &empty));
+        assert!(!is_tool_visible("python_run", true, &empty));
+        assert!(!is_tool_visible("custom_tool_save", true, &empty));
     }
 
     #[test]
@@ -703,7 +763,7 @@ mod tests {
             "expected no packs on greeting: {loaded:?}"
         );
 
-        // Spreadsheet attachment pre-loads office without any extra round-trip.
+        // Spreadsheet attachment pre-loads office and python without any extra round-trip.
         let loaded = auto_preload_packs(
             &["all".into()],
             false,
@@ -713,6 +773,28 @@ mod tests {
             |_| true,
         );
         assert!(loaded.contains("office"));
+        assert!(loaded.contains("python"));
+
+        // Chart/Python and custom tool prompts preload their respective packs.
+        let loaded = auto_preload_packs(
+            &["all".into()],
+            false,
+            &[],
+            "Plot a matplotlib chart and save it",
+            &allowed,
+            |_| true,
+        );
+        assert!(loaded.contains("python"));
+
+        let loaded = auto_preload_packs(
+            &["all".into()],
+            false,
+            &[],
+            "Can you build a custom tool webhook for invoices?",
+            &allowed,
+            |_| true,
+        );
+        assert!(loaded.contains("custom"));
 
         // Specialist bot explicitly naming mail tools pre-loads mail automatically.
         let loaded = auto_preload_packs(

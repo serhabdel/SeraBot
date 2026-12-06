@@ -58,6 +58,7 @@ impl Runtime {
                 &serde_json::to_value(ScheduledPayload {
                     conversation_id: conversation_id.to_owned(),
                     user_id: user_id.to_owned(),
+                    routine_name: None,
                 })?,
                 5,
                 Utc::now(),
@@ -78,6 +79,7 @@ impl Runtime {
                 &serde_json::to_value(ScheduledPayload {
                     conversation_id: conversation_id.to_owned(),
                     user_id: user_id.to_owned(),
+                    routine_name: None,
                 })?,
                 5,
                 Utc::now(),

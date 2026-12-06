@@ -268,6 +268,7 @@ impl Runtime {
                 "resume" => self.resume_turn(&task).await,
                 "brief" => self.run_brief(&task).await,
                 "watch" => self.run_watch(&task).await,
+                "custom_routine" => self.run_custom_routine(&task).await,
                 other => Err(SeraError::Validation(format!(
                     "unsupported task kind in this build: {other}"
                 ))),

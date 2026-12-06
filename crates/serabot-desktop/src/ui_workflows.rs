@@ -206,15 +206,40 @@ fn CreateWorkflowSheet(
     on_created_routine: EventHandler<String>,
     on_created_source: EventHandler<String>,
 ) -> Element {
+    const CUSTOM_SLOT: &str = "__custom__";
+    const WEEKDAYS: &[(&str, &str)] = &[
+        ("mon", "Mon"),
+        ("tue", "Tue"),
+        ("wed", "Wed"),
+        ("thu", "Thu"),
+        ("fri", "Fri"),
+        ("sat", "Sat"),
+        ("sun", "Sun"),
+    ];
+
     let mut session = session;
     let mut kind = use_signal(|| {
-        if initial_mode == "source" || free_slots.is_empty() {
+        if initial_mode == "source" {
             "source".to_owned()
         } else {
             "routine".to_owned()
         }
     });
-    let mut slot = use_signal(|| free_slots.first().cloned().unwrap_or_default());
+    let mut slot = use_signal(|| {
+        if free_slots.is_empty() {
+            CUSTOM_SLOT.to_owned()
+        } else {
+            free_slots
+                .first()
+                .cloned()
+                .unwrap_or_else(|| CUSTOM_SLOT.to_owned())
+        }
+    });
+    let mut custom_slug = use_signal(String::new);
+    let mut sched_kind = use_signal(|| "daily".to_owned());
+    let mut custom_days = use_signal(|| vec!["mon".to_owned()]);
+    let mut interval_mins = use_signal(|| "60".to_owned());
+    let mut target_bot = use_signal(|| "main".to_owned());
     let mut label = use_signal(String::new);
     let mut time = use_signal(|| "08:00".to_owned());
     let mut timezone = use_signal(|| {
@@ -228,11 +253,31 @@ fn CreateWorkflowSheet(
     let mut feed_name = use_signal(String::new);
     let mut feed_url = use_signal(String::new);
     let mut form_error = use_signal(|| Option::<String>::None);
+    let mut submitting = use_signal(|| false);
 
-    let selected_slot = if free_slots.contains(&slot.read()) {
-        slot.read().clone()
-    } else {
-        free_slots.first().cloned().unwrap_or_default()
+    let selected_slot = {
+        let cur = slot.read().clone();
+        if cur == CUSTOM_SLOT || free_slots.contains(&cur) {
+            cur
+        } else if !free_slots.is_empty() {
+            free_slots[0].clone()
+        } else {
+            CUSTOM_SLOT.to_owned()
+        }
+    };
+    let is_custom_routine = selected_slot == CUSTOM_SLOT;
+    let cur_sched_kind = sched_kind.read().clone();
+    let bot_choices: Vec<(String, String)> = {
+        let s = session.read();
+        if s.state.listed_bots.is_empty() {
+            vec![("main".to_owned(), "Main".to_owned())]
+        } else {
+            s.state
+                .listed_bots
+                .iter()
+                .map(|b| (b.id.clone(), s.bot_display_name(&b.id)))
+                .collect()
+        }
     };
     let tz_preset = if TIMEZONE_PRESETS.contains(&timezone.read().as_str()) {
         timezone.read().clone()
@@ -261,7 +306,7 @@ fn CreateWorkflowSheet(
             div { class: "wf-modal-head",
                 div {
                     h2 { class: "wf-modal-title", "New Automation" }
-                    p { class: "wf-modal-sub", "Schedule a daily routine or register an RSS monitoring feed." }
+                    p { class: "wf-modal-sub", "Schedule a recurring routine for any bot or register an RSS monitoring feed." }
                 }
                 button {
                     class: "icon-btn escape-close",
@@ -276,7 +321,6 @@ fn CreateWorkflowSheet(
                     button {
                         class: if is_routine { "seg-btn active" } else { "seg-btn" },
                         r#type: "button",
-                        disabled: free_slots.is_empty(),
                         onclick: move |_| {
                             form_error.set(None);
                             kind.set("routine".into());
@@ -295,46 +339,99 @@ fn CreateWorkflowSheet(
                 }
 
                 if is_routine {
-                    if free_slots.is_empty() {
-                        p { class: "wf-field-help", "All routine slots (Morning Brief and 12 Watch slots) are already configured. Edit or pause an existing routine, or add an RSS feed instead." }
-                    } else {
-                        div { class: "wf-editor-grid",
+                    div { class: "wf-editor-grid",
+                        label { class: "wf-field",
+                            span { class: "wf-field-label", "Routine type" }
+                            select {
+                                class: "select",
+                                value: "{selected_slot}",
+                                onchange: move |e| {
+                                    form_error.set(None);
+                                    slot.set(e.value());
+                                },
+                                option {
+                                    value: "{CUSTOM_SLOT}",
+                                    selected: is_custom_routine,
+                                    "Custom Recurring Routine (custom_<slug>)"
+                                }
+                                for item in free_slots.clone() {
+                                    option {
+                                        value: "{item}",
+                                        selected: item == selected_slot,
+                                        "{workflows::slot_display_label(&item)}"
+                                    }
+                                }
+                            }
+                        }
+                        if is_custom_routine {
                             label { class: "wf-field",
-                                span { class: "wf-field-label", "Routine slot" }
+                                span { class: "wf-field-label", "Custom slug (custom_<slug>)" }
+                                input {
+                                    class: "input mono",
+                                    r#type: "text",
+                                    maxlength: "48",
+                                    placeholder: "weekly_digest",
+                                    value: "{custom_slug}",
+                                    oninput: move |e| {
+                                        form_error.set(None);
+                                        custom_slug.set(e.value());
+                                    },
+                                }
+                                span { class: "wf-field-help", "2-48 lowercase [a-z0-9_-] characters." }
+                            }
+                            label { class: "wf-field",
+                                span { class: "wf-field-label", "Schedule cadence" }
                                 select {
                                     class: "select",
-                                    value: "{selected_slot}",
+                                    value: "{cur_sched_kind}",
                                     onchange: move |e| {
                                         form_error.set(None);
-                                        slot.set(e.value());
+                                        sched_kind.set(e.value());
                                     },
-                                    for item in free_slots.clone() {
+                                    option { value: "daily", selected: cur_sched_kind == "daily", "Daily" }
+                                    option { value: "weekdays", selected: cur_sched_kind == "weekdays", "Weekdays (Mon–Fri)" }
+                                    option { value: "weekly", selected: cur_sched_kind == "weekly", "Weekly (selected days)" }
+                                    option { value: "interval", selected: cur_sched_kind == "interval", "Interval (every N minutes)" }
+                                }
+                            }
+                            label { class: "wf-field",
+                                span { class: "wf-field-label", "Target bot" }
+                                select {
+                                    class: "select",
+                                    value: "{target_bot}",
+                                    onchange: move |e| {
+                                        form_error.set(None);
+                                        target_bot.set(e.value());
+                                    },
+                                    for (bot_id, bot_name) in bot_choices {
                                         option {
-                                            value: "{item}",
-                                            selected: item == selected_slot,
-                                            "{workflows::slot_display_label(&item)}"
+                                            key: "{bot_id}",
+                                            value: "{bot_id}",
+                                            selected: *target_bot.read() == bot_id,
+                                            "{bot_name} ({bot_id})"
                                         }
                                     }
                                 }
-                                span { class: "wf-field-help", "Runs under your Watcher bot on the server." }
                             }
-                            label { class: "wf-field",
-                                span { class: "wf-field-label", "Display name (optional)" }
-                                input {
-                                    class: "input",
-                                    r#type: "text",
-                                    maxlength: "120",
-                                    placeholder: "e.g. Daily Market Radar",
-                                    value: "{label}",
-                                    oninput: move |e| {
-                                        form_error.set(None);
-                                        label.set(e.value());
-                                    },
-                                }
-                                span { class: "wf-field-help", "Shown on cards instead of the slot id." }
+                        }
+                        label { class: "wf-field",
+                            span { class: "wf-field-label", "Display name (optional)" }
+                            input {
+                                class: "input",
+                                r#type: "text",
+                                maxlength: "120",
+                                placeholder: "e.g. Daily Market Radar",
+                                value: "{label}",
+                                oninput: move |e| {
+                                    form_error.set(None);
+                                    label.set(e.value());
+                                },
                             }
+                            span { class: "wf-field-help", "Shown on cards instead of the slot id." }
+                        }
+                        if !is_custom_routine || cur_sched_kind != "interval" {
                             label { class: "wf-field",
-                                span { class: "wf-field-label", "Daily run time (24h)" }
+                                span { class: "wf-field-label", "Run time (24h)" }
                                 input {
                                     class: "input",
                                     r#type: "time",
@@ -346,54 +443,104 @@ fn CreateWorkflowSheet(
                                 }
                                 span { class: "wf-field-help", "Uses HH:MM in the chosen timezone." }
                             }
+                        } else {
                             label { class: "wf-field",
-                                span { class: "wf-field-label", "Timezone preset" }
-                                select {
-                                    class: "select",
-                                    value: "{tz_preset}",
-                                    onchange: move |e| {
+                                span { class: "wf-field-label", "Repeat every (minutes, 15–10080)" }
+                                input {
+                                    class: "input",
+                                    r#type: "number",
+                                    min: "15",
+                                    max: "10080",
+                                    value: "{interval_mins}",
+                                    oninput: move |e| {
                                         form_error.set(None);
-                                        let v = e.value();
-                                        if v != "__custom__" {
-                                            timezone.set(v);
-                                        }
+                                        interval_mins.set(e.value());
                                     },
-                                    for tz in TIMEZONE_PRESETS {
-                                        option { value: "{tz}", selected: tz_preset == *tz, "{tz}" }
-                                    }
-                                    option { value: "__custom__", selected: tz_preset == "__custom__", "Custom IANA…" }
                                 }
-                                span { class: "wf-field-help", "Pick a preset or enter an IANA zone below." }
                             }
                         }
-                        label { class: "wf-field wf-field-full",
-                            span { class: "wf-field-label", "IANA Timezone" }
-                            input {
-                                class: "input",
-                                r#type: "text",
-                                maxlength: "64",
-                                placeholder: "Europe/Paris",
-                                value: "{timezone}",
-                                oninput: move |e| {
+                        label { class: "wf-field",
+                            span { class: "wf-field-label", "Timezone preset" }
+                            select {
+                                class: "select",
+                                value: "{tz_preset}",
+                                onchange: move |e| {
                                     form_error.set(None);
-                                    timezone.set(e.value());
+                                    let v = e.value();
+                                    if v != "__custom__" {
+                                        timezone.set(v);
+                                    }
                                 },
+                                for tz in TIMEZONE_PRESETS {
+                                    option { value: "{tz}", selected: tz_preset == *tz, "{tz}" }
+                                }
+                                option { value: "__custom__", selected: tz_preset == "__custom__", "Custom IANA…" }
                             }
                         }
-                        label { class: "wf-field wf-field-full",
-                            span { class: "wf-field-label", "Instructions / Prompt (optional)" }
-                            textarea {
-                                class: "wf-textarea textarea",
-                                rows: "3",
-                                maxlength: "240",
-                                placeholder: "Summarize key updates and highlight deadlines…",
-                                value: "{prompt}",
-                                oninput: move |e| {
-                                    form_error.set(None);
-                                    prompt.set(e.value());
-                                },
+                    }
+                    if is_custom_routine && cur_sched_kind == "weekly" {
+                        div { class: "wf-field wf-field-full",
+                            span { class: "wf-field-label", "Days of week" }
+                            div { class: "chips",
+                                for (code, lbl) in WEEKDAYS {
+                                    {
+                                        let active = custom_days.read().iter().any(|d| d == code);
+                                        let day_code = (*code).to_owned();
+                                        rsx! {
+                                            button {
+                                                key: "{code}",
+                                                r#type: "button",
+                                                class: if active { "chip-toggle on" } else { "chip-toggle" },
+                                                "aria-pressed": if active { "true" } else { "false" },
+                                                onclick: move |_| {
+                                                    let mut days = custom_days.write();
+                                                    if let Some(pos) = days.iter().position(|d| d == &day_code) {
+                                                        if days.len() > 1 {
+                                                            days.remove(pos);
+                                                        }
+                                                    } else {
+                                                        days.push(day_code.clone());
+                                                    }
+                                                },
+                                                "{lbl}"
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            span { class: "wf-field-help", "Up to 240 characters, no control characters." }
+                        }
+                    }
+                    label { class: "wf-field wf-field-full",
+                        span { class: "wf-field-label", "IANA Timezone" }
+                        input {
+                            class: "input",
+                            r#type: "text",
+                            maxlength: "64",
+                            placeholder: "Europe/Paris",
+                            value: "{timezone}",
+                            oninput: move |e| {
+                                form_error.set(None);
+                                timezone.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "wf-field wf-field-full",
+                        span { class: "wf-field-label",
+                            if is_custom_routine { "Prompt (required)" } else { "Instructions / Prompt (optional)" }
+                        }
+                        textarea {
+                            class: "wf-textarea textarea",
+                            rows: "3",
+                            maxlength: if is_custom_routine { "2000" } else { "240" },
+                            placeholder: "Summarize key updates and highlight deadlines…",
+                            value: "{prompt}",
+                            oninput: move |e| {
+                                form_error.set(None);
+                                prompt.set(e.value());
+                            },
+                        }
+                        span { class: "wf-field-help",
+                            if is_custom_routine { "Up to 2000 characters." } else { "Up to 240 characters, no control characters." }
                         }
                     }
                 } else {
@@ -445,42 +592,125 @@ fn CreateWorkflowSheet(
                     button {
                         class: "btn primary",
                         r#type: "button",
-                        disabled: free_slots.is_empty(),
+                        disabled: *submitting.read(),
                         onclick: move |_| {
-                            let target_slot = selected_slot.clone();
-                            let t = time.read().trim().to_owned();
                             let tz = timezone.read().trim().to_owned();
                             let lbl = label.read().trim().to_owned();
                             let pr = prompt.read().trim().to_owned();
-                            if target_slot.is_empty() {
-                                form_error.set(Some("No routine slots available.".into()));
-                                return;
-                            }
-                            if !t.is_empty() && !workflows::is_valid_routine_time(&t) {
-                                form_error.set(Some("Enter a valid 24-hour time (HH:MM).".into()));
-                                return;
-                            }
                             if !tz.is_empty() && !workflows::is_valid_timezone_name(&tz) {
                                 form_error.set(Some("Enter a valid IANA timezone with no spaces.".into()));
                                 return;
                             }
-                            if lbl.chars().count() > 120 || pr.chars().count() > 240 {
-                                form_error.set(Some("Label max 120 chars; prompt max 240 chars.".into()));
+                            if !is_custom_routine {
+                                let target_slot = selected_slot.clone();
+                                let t = time.read().trim().to_owned();
+                                if !t.is_empty() && !workflows::is_valid_routine_time(&t) {
+                                    form_error.set(Some("Enter a valid 24-hour time (HH:MM).".into()));
+                                    return;
+                                }
+                                if lbl.chars().count() > 120 || pr.chars().count() > 240 {
+                                    form_error.set(Some("Label max 120 chars; prompt max 240 chars.".into()));
+                                    return;
+                                }
+                                session.write().update_routine(
+                                    target_slot.clone(),
+                                    Some(true),
+                                    (!t.is_empty()).then_some(t),
+                                    (!tz.is_empty()).then_some(tz),
+                                    (!lbl.is_empty()).then_some(lbl),
+                                    (!pr.is_empty()).then_some(pr),
+                                );
+                                on_created_routine.call(target_slot);
+                                on_close.call(());
                                 return;
                             }
-                            session.write().update_routine(
-                                target_slot.clone(),
-                                Some(true),
-                                (!t.is_empty()).then_some(t),
-                                (!tz.is_empty()).then_some(tz),
-                                (!lbl.is_empty()).then_some(lbl),
-                                (!pr.is_empty()).then_some(pr),
-                            );
-                            on_created_routine.call(target_slot);
-                            on_close.call(());
+
+                            let raw_slug = custom_slug.read().trim().to_owned();
+                            let clean_slug = raw_slug.strip_prefix("custom_").unwrap_or(&raw_slug).to_owned();
+                            let slug_ok = (2..=48).contains(&clean_slug.len())
+                                && clean_slug
+                                    .bytes()
+                                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+                            if !slug_ok {
+                                form_error.set(Some("Custom slug must be 2-48 lowercase [a-z0-9_-] characters.".into()));
+                                return;
+                            }
+                            if pr.is_empty() || pr.chars().count() > 2000 {
+                                form_error.set(Some("Custom routine prompt is required (1-2000 characters).".into()));
+                                return;
+                            }
+                            let kind_str = cur_sched_kind.clone();
+                            let t = time.read().trim().to_owned();
+                            if kind_str != "interval" && !workflows::is_valid_routine_time(&t) {
+                                form_error.set(Some("Enter a valid 24-hour time (HH:MM).".into()));
+                                return;
+                            }
+                            let interval_val = if kind_str == "interval" {
+                                let mins = interval_mins.read().trim().parse::<i64>().unwrap_or(0);
+                                if !(15..=10_080).contains(&mins) {
+                                    form_error.set(Some("Interval must be between 15 and 10080 minutes.".into()));
+                                    return;
+                                }
+                                Some(mins)
+                            } else {
+                                None
+                            };
+                            let days_opt = (kind_str == "weekly").then(|| custom_days.read().clone());
+                            let full_name = format!("custom_{clean_slug}");
+                            let bot_id = target_bot.read().clone();
+                            let creds = session.read().credentials.clone();
+                            let Some(creds) = creds else {
+                                form_error.set(Some("Not signed in.".into()));
+                                return;
+                            };
+                            let body = serabot_desktop::CustomRoutineBody {
+                                enabled: Some(true),
+                                kind: Some(kind_str),
+                                time: (cur_sched_kind != "interval").then_some(t),
+                                timezone: (!tz.is_empty()).then_some(tz),
+                                days: days_opt,
+                                interval_minutes: interval_val,
+                                label: (!lbl.is_empty()).then_some(lbl),
+                                prompt: Some(pr),
+                                bot: Some(bot_id),
+                            };
+                            submitting.set(true);
+                            form_error.set(None);
+                            let full_name_req = full_name.clone();
+                            spawn(async move {
+                                let (tx, rx) = tokio::sync::oneshot::channel();
+                                let spawn_res = std::thread::Builder::new()
+                                    .name("serabot-custom-routine".into())
+                                    .spawn(move || {
+                                        let r = serabot_desktop::ApiClient::new(
+                                            creds.endpoint.clone(),
+                                            creds.token.clone(),
+                                        )
+                                        .and_then(|c| c.put_custom_routine(&full_name_req, &body))
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string());
+                                        let _ = tx.send(r);
+                                    });
+                                let res = match spawn_res {
+                                    Ok(_) => rx
+                                        .await
+                                        .map_err(|_| "Request thread exited unexpectedly.".to_owned())
+                                        .and_then(|inner| inner),
+                                    Err(e) => Err(format!("Could not start request thread: {e}")),
+                                };
+                                submitting.set(false);
+                                match res {
+                                    Ok(()) => {
+                                        session.write().refresh_workflows();
+                                        on_created_routine.call(full_name);
+                                        on_close.call(());
+                                    }
+                                    Err(e) => form_error.set(Some(e)),
+                                }
+                            });
                         },
                         Icon { name: "plus", size: 14 }
-                        "Create Routine"
+                        if *submitting.read() { "Creating…" } else { "Create Routine" }
                     }
                 } else {
                     button {
@@ -567,8 +797,7 @@ fn RoutineCard(
 
     let is_editing = editing_routine.read().as_deref() == Some(routine.name.as_str());
     let display_title = workflows::routine_display_title(&routine);
-    let human_schedule =
-        workflows::format_human_schedule(routine.time.as_deref(), routine.timezone.as_deref());
+    let human_schedule = workflows::format_routine_schedule(&routine);
     let status = workflows::routine_status(&routine, &sources);
     let bot_id = workflows::routine_bot_id(&routine);
     let now = workflows::now_secs();
@@ -767,18 +996,25 @@ fn RoutineCard(
                     }
                     label { class: "wf-field wf-field-full",
                         span { class: "wf-field-label", "Custom instructions / prompt" }
-                        textarea {
-                            class: "wf-textarea textarea",
-                            rows: "2",
-                            maxlength: "240",
-                            placeholder: "Optional instructions for this routine…",
-                            value: "{draft_prompt}",
-                            oninput: move |e| {
-                                editor_error.set(None);
-                                draft_prompt.set(e.value());
-                            },
+                        {
+                            let is_custom = routine.name.starts_with("custom_");
+                            let max_prompt = if is_custom { "2000" } else { "240" };
+                            let help_prompt = if is_custom { "Up to 2000 characters." } else { "Up to 240 characters." };
+                            rsx! {
+                                textarea {
+                                    class: "wf-textarea textarea",
+                                    rows: "3",
+                                    maxlength: "{max_prompt}",
+                                    placeholder: "Optional instructions for this routine…",
+                                    value: "{draft_prompt}",
+                                    oninput: move |e| {
+                                        editor_error.set(None);
+                                        draft_prompt.set(e.value());
+                                    },
+                                }
+                                span { class: "wf-field-help", "{help_prompt}" }
+                            }
                         }
-                        span { class: "wf-field-help", "Up to 240 characters." }
                     }
                     if let Some(err) = editor_error.read().as_ref() {
                         p { class: "wf-inline-err", role: "alert", "{err}" }
@@ -799,38 +1035,91 @@ fn RoutineCard(
                                 onclick: move |_| editing_routine.set(None),
                                 "Cancel"
                             }
-                            button {
-                                class: "btn primary sm",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    let t = draft_time.read().trim().to_owned();
-                                    let tz = draft_tz.read().trim().to_owned();
-                                    let lbl = draft_label.read().trim().to_owned();
-                                    let pr = draft_prompt.read().trim().to_owned();
-                                    let en = *draft_enabled.read();
-                                    if !t.is_empty() && !workflows::is_valid_routine_time(&t) {
-                                        editor_error.set(Some("Enter a valid 24-hour time (HH:MM).".into()));
-                                        return;
+                            {
+                                let is_custom_save = routine.name.starts_with("custom_");
+                                let kind_save = routine.kind.clone();
+                                let days_save = routine.days.clone();
+                                let interval_save = routine.interval_minutes;
+                                let bot_save = routine.bot.clone();
+                                rsx! {
+                                    button {
+                                        class: "btn primary sm",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            let t = draft_time.read().trim().to_owned();
+                                            let tz = draft_tz.read().trim().to_owned();
+                                            let lbl = draft_label.read().trim().to_owned();
+                                            let pr = draft_prompt.read().trim().to_owned();
+                                            let en = *draft_enabled.read();
+                                            if !t.is_empty() && !workflows::is_valid_routine_time(&t) {
+                                                editor_error.set(Some("Enter a valid 24-hour time (HH:MM).".into()));
+                                                return;
+                                            }
+                                            if !tz.is_empty() && !workflows::is_valid_timezone_name(&tz) {
+                                                editor_error.set(Some("Enter a valid IANA timezone with no spaces.".into()));
+                                                return;
+                                            }
+                                            let limit = if is_custom_save { 2000 } else { 240 };
+                                            if pr.chars().count() > limit {
+                                                editor_error.set(Some(format!("Prompt must be {limit} characters or fewer.")));
+                                                return;
+                                            }
+                                            if is_custom_save {
+                                                let creds = session.read().credentials.clone();
+                                                let Some(creds) = creds else {
+                                                    editor_error.set(Some("Not signed in.".into()));
+                                                    return;
+                                                };
+                                                let name_req = save_name.clone();
+                                                let body = serabot_desktop::CustomRoutineBody {
+                                                    enabled: Some(en),
+                                                    kind: Some(kind_save.clone()),
+                                                    time: (kind_save != "interval" && !t.is_empty()).then_some(t),
+                                                    timezone: (!tz.is_empty()).then_some(tz),
+                                                    days: (kind_save == "weekly" && !days_save.is_empty()).then(|| days_save.clone()),
+                                                    interval_minutes: interval_save,
+                                                    label: Some(lbl),
+                                                    prompt: Some(pr),
+                                                    bot: bot_save.clone(),
+                                                };
+                                                spawn(async move {
+                                                    let (tx, rx) = tokio::sync::oneshot::channel();
+                                                    if std::thread::Builder::new()
+                                                        .name("serabot-edit-routine".into())
+                                                        .spawn(move || {
+                                                            let r = serabot_desktop::ApiClient::new(
+                                                                creds.endpoint.clone(),
+                                                                creds.token.clone(),
+                                                            )
+                                                            .and_then(|c| c.put_custom_routine(&name_req, &body))
+                                                            .map(|_| ())
+                                                            .map_err(|e| e.to_string());
+                                                            let _ = tx.send(r);
+                                                        })
+                                                        .is_ok()
+                                                        && let Ok(Ok(())) = rx.await
+                                                    {
+                                                        session.write().refresh_workflows();
+                                                        editing_routine.set(None);
+                                                    } else {
+                                                        editor_error.set(Some("Failed to save custom routine.".into()));
+                                                    }
+                                                });
+                                            } else {
+                                                session.write().update_routine(
+                                                    save_name.clone(),
+                                                    Some(en),
+                                                    (!t.is_empty()).then_some(t),
+                                                    (!tz.is_empty()).then_some(tz),
+                                                    (!lbl.is_empty()).then_some(lbl),
+                                                    (!pr.is_empty()).then_some(pr),
+                                                );
+                                                editing_routine.set(None);
+                                            }
+                                        },
+                                        "Save Changes"
                                     }
-                                    if !tz.is_empty() && !workflows::is_valid_timezone_name(&tz) {
-                                        editor_error.set(Some("Enter a valid IANA timezone with no spaces.".into()));
-                                        return;
-                                    }
-                                    if pr.chars().count() > 240 {
-                                        editor_error.set(Some("Prompt must be 240 characters or fewer.".into()));
-                                        return;
-                                    }
-                                    session.write().update_routine(
-                                        save_name.clone(),
-                                        Some(en),
-                                        (!t.is_empty()).then_some(t),
-                                        (!tz.is_empty()).then_some(tz),
-                                        (!lbl.is_empty()).then_some(lbl),
-                                        (!pr.is_empty()).then_some(pr),
-                                    );
-                                    editing_routine.set(None);
-                                },
-                                "Save Changes"
+                                }
                             }
                         }
                     }
@@ -1535,13 +1824,8 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
         *active_tab.read()
     };
 
-    let no_free_slots = free_slots.is_empty();
     let open_routine_creator = move |_| {
-        create_mode.set(if no_free_slots {
-            "source".into()
-        } else {
-            "routine".into()
-        });
+        create_mode.set("routine".into());
         create_open.set(true);
     };
 
@@ -1561,7 +1845,7 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
                         disabled: !loaded,
                         onclick: open_routine_creator,
                         Icon { name: "plus", size: 14 }
-                        if no_free_slots { "New Feed" } else { "New Routine" }
+                        "New Routine"
                     }
                     if has_brief {
                         button {

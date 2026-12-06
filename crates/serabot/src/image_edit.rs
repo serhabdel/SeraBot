@@ -953,6 +953,7 @@ pub struct PdfToImagesTool {
     sources: Sources,
     saver: Saver,
     inbox: PathBuf,
+    python_workspace: Option<Arc<crate::python_runtime::ManagedPythonWorkspace>>,
 }
 
 #[async_trait]
@@ -960,38 +961,94 @@ impl Tool for PdfToImagesTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "pdf_to_images",
-            "Take the page pictures out of a scanned or photographed PDF (one image per page, \
-             up to 30), as new image artifacts you can crop, adjust or send. A PDF made of \
-             text has no page pictures; read it with pdf_read instead.",
+            "Convert PDF pages to image artifacts (up to 30 pages). Mode 'auto' (default) \
+             extracts embedded page pictures if present, and otherwise renders vector/text pages \
+             to crisp images via pypdfium2. Use mode='extract' for raw embedded images only, or \
+             mode='render' to always rasterize pages at the chosen dpi (72..=300, default 150).",
             json!({
                 "format": {"type": "string", "enum": ["png", "jpg"], "description": "Default jpg"},
+                "mode": {"type": "string", "enum": ["auto", "extract", "render"], "description": "Default auto"},
+                "dpi": {"type": "integer", "minimum": 72, "maximum": 300, "description": "Render DPI (72-300, default 150)"}
             }),
             &[],
         )
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<ToolOutput> {
-        reject_unknown(&args, &["artifact", "path", "format"])?;
+        reject_unknown(&args, &["artifact", "path", "format", "mode", "dpi"])?;
         let output = Output::parse(args.get("format").and_then(Value::as_str).unwrap_or("jpg"))?;
-        let (bytes, name, source_hash) = self.load_pdf(&args, &context.user_id)?;
-        let pages = blocking(move || {
-            let found =
-                crate::documents::extract_pdf_images(&bytes, MAX_EXTRACTED_PAGES, MAX_IMAGE_BYTES);
-            let mut out = Vec::new();
-            for (_, raw) in found {
-                // Re-encode so every result is a plain image without metadata.
-                if let Ok(image) = decode_oriented(&raw) {
-                    out.push(encode(&image, output, 90)?);
-                }
-            }
-            Ok(out)
-        })
-        .await?;
-        if pages.is_empty() {
-            return Err(invalid(
-                "this PDF has no page pictures (it is probably text); read it with pdf_read",
-            ));
+        let mode = args.get("mode").and_then(Value::as_str).unwrap_or("auto");
+        if !matches!(mode, "auto" | "extract" | "render") {
+            return Err(invalid("mode must be auto, extract, or render"));
         }
+        let dpi = match args.get("dpi") {
+            None | Some(Value::Null) => 150u32,
+            Some(v) => v
+                .as_u64()
+                .filter(|d| (72..=300).contains(d))
+                .map(|d| d as u32)
+                .ok_or_else(|| invalid("dpi must be 72-300"))?,
+        };
+        let (bytes, name, source_hash) = self.load_pdf(&args, &context.user_id)?;
+
+        let mut pages = if mode == "render" {
+            Vec::new()
+        } else {
+            let pdf_copy = bytes.clone();
+            blocking(move || {
+                let found = crate::documents::extract_pdf_images(
+                    &pdf_copy,
+                    MAX_EXTRACTED_PAGES,
+                    MAX_IMAGE_BYTES,
+                );
+                let mut out = Vec::new();
+                for (_, raw) in found {
+                    // Re-encode so every result is a plain image without metadata.
+                    if let Ok(image) = decode_oriented(&raw) {
+                        out.push(encode(&image, output, 90)?);
+                    }
+                }
+                Ok(out)
+            })
+            .await?
+        };
+
+        let mut used_mode = "extract";
+        if pages.is_empty() && mode != "extract" {
+            if let Some(ws) = &self.python_workspace
+                && ws.config().enabled
+            {
+                let rendered = ws
+                    .render_pdf_pages(&bytes, output.extension(), dpi, MAX_EXTRACTED_PAGES)
+                    .await?;
+                if !rendered.is_empty() {
+                    let reencoded = blocking(move || {
+                        let mut out = Vec::with_capacity(rendered.len());
+                        for (_, raw) in rendered {
+                            let img = decode_oriented(&raw)?;
+                            out.push(encode(&img, output, 90)?);
+                        }
+                        Ok(out)
+                    })
+                    .await?;
+                    pages = reencoded;
+                    used_mode = "render";
+                }
+            } else if mode == "render" {
+                return Err(invalid(
+                    "PDF page rendering requires [python] enabled in config; use mode='extract' for scanned PDFs",
+                ));
+            }
+        }
+
+        if pages.is_empty() {
+            return Err(invalid(if mode == "extract" {
+                "this PDF has no embedded page pictures; use mode='render' or 'auto', or read it with pdf_read"
+            } else {
+                "no pages could be extracted or rendered from this PDF; read it with pdf_read"
+            }));
+        }
+
         let mut lines = Vec::new();
         let mut results = Vec::new();
         let stem = Path::new(&name)
@@ -1007,15 +1064,35 @@ impl Tool for PdfToImagesTool {
                 page,
                 &filename,
                 source_hash.clone(),
-                json!({"page": index + 1}),
+                json!({"page": index + 1, "mode": used_mode}),
             )?;
+            if let Some(conv_id) = context.conversation_id.as_deref() {
+                self.saver.store.record_conversation_artifact(
+                    &context.user_id,
+                    conv_id,
+                    context.turn_id.as_deref(),
+                    "pdf_to_images",
+                    &hash,
+                    &filename,
+                    Some(&filename),
+                )?;
+            }
+            if index > 0
+                && let Ok(stored) = self.saver.artifacts.load(&hash)
+            {
+                crate::maker::list_saved_artifact(&stored);
+            }
             lines.push(format!("page {}: {filename} artifact {hash}", index + 1));
             results.push(json!({"page": index + 1, "artifact_hash": hash, "filename": filename}));
         }
         let first = results[0].clone();
         Ok(ToolOutput {
-            content: format!("{} page images\n{}", pages.len(), lines.join("\n")),
-            data: Some(json!({"pages": results})),
+            content: format!(
+                "{} page images ({used_mode})\n{}",
+                pages.len(),
+                lines.join("\n")
+            ),
+            data: Some(json!({"mode": used_mode, "pages": results})),
             artifact_hash: first["artifact_hash"].as_str().map(str::to_string),
             filename: first["filename"].as_str().map(str::to_string),
             ..ToolOutput::default()
@@ -1082,6 +1159,16 @@ pub fn register_image_edit_tools(
     store: &Store,
     inbox: &Path,
 ) -> Result<()> {
+    register_image_edit_tools_with_python(registry, artifacts, store, inbox, None)
+}
+
+pub fn register_image_edit_tools_with_python(
+    registry: &mut ToolRegistry,
+    artifacts: &Arc<ArtifactStore>,
+    store: &Store,
+    inbox: &Path,
+    python_workspace: Option<Arc<crate::python_runtime::ManagedPythonWorkspace>>,
+) -> Result<()> {
     let sources = || Sources {
         artifacts: artifacts.clone(),
         store: store.clone(),
@@ -1115,6 +1202,7 @@ pub fn register_image_edit_tools(
         sources: sources(),
         saver: saver(),
         inbox: inbox.to_path_buf(),
+        python_workspace,
     })?;
     Ok(())
 }

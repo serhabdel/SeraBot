@@ -25,7 +25,7 @@ pub const GET_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_millis(400), Duration::from_millis(1200)];
 
 /// Route pieces that mark a request that legitimately takes a while.
-const SLOW_PARTS: [&str; 9] = [
+const SLOW_PARTS: [&str; 10] = [
     "composio",
     "transcribe",
     "attachments",
@@ -35,6 +35,7 @@ const SLOW_PARTS: [&str; 9] = [
     "start",
     "avatar",
     "chat",
+    "install",
 ];
 
 /// The total timeout for one request.

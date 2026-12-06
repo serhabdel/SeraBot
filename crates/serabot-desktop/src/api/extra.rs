@@ -523,4 +523,306 @@ impl ApiClient {
             self.panel_json::<_, ()>(Method::GET, &["v1", "routines", name, "runs"], None)?;
         Ok(env.runs)
     }
+
+    /// `GET /v1/python/status` (v0.75.0).
+    pub fn python_status(&self) -> Result<PythonWorkspaceStatus, ApiError> {
+        self.panel_json::<_, ()>(Method::GET, &["v1", "python", "status"], None)
+    }
+
+    /// `POST /v1/python/install` (v0.75.0): prepare workspace or install validated PyPI wheels.
+    pub fn python_install(&self, packages: &[String]) -> Result<PythonInstallResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            packages: &'a [String],
+        }
+        self.panel_json(
+            Method::POST,
+            &["v1", "python", "install"],
+            Some(&Body { packages }),
+        )
+    }
+
+    /// `GET /v1/custom-tools` (v0.75.0).
+    pub fn list_custom_tools(&self) -> Result<Vec<CustomToolRecord>, ApiError> {
+        let env: CustomToolsEnvelope =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "custom-tools"], None)?;
+        Ok(env.tools)
+    }
+
+    /// `GET /v1/custom-tools/{slug}` (v0.75.0).
+    pub fn get_custom_tool(&self, slug: &str) -> Result<CustomToolRecord, ApiError> {
+        let env: CustomToolEnvelope =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "custom-tools", slug], None)?;
+        Ok(env.tool)
+    }
+
+    /// `PUT /v1/custom-tools/{slug}` (v0.75.0).
+    pub fn save_custom_tool(
+        &self,
+        slug: &str,
+        body: &CustomToolSaveBody,
+    ) -> Result<CustomToolRecord, ApiError> {
+        let env: CustomToolEnvelope =
+            self.panel_json(Method::PUT, &["v1", "custom-tools", slug], Some(body))?;
+        Ok(env.tool)
+    }
+
+    /// `DELETE /v1/custom-tools/{slug}` (v0.75.0).
+    pub fn delete_custom_tool(&self, slug: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value =
+            self.panel_json::<_, ()>(Method::DELETE, &["v1", "custom-tools", slug], None)?;
+        Ok(())
+    }
+
+    /// `POST /v1/custom-tools/{slug}/test` (v0.75.0).
+    pub fn test_custom_tool(
+        &self,
+        slug: &str,
+        args: &serde_json::Value,
+    ) -> Result<CustomToolTestResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            args: &'a serde_json::Value,
+        }
+        self.panel_json(
+            Method::POST,
+            &["v1", "custom-tools", slug, "test"],
+            Some(&Body { args }),
+        )
+    }
+
+    /// `GET /v1/marketplace/custom` (v0.75.0).
+    pub fn list_custom_mcp_servers(&self) -> Result<Vec<CustomMcpServerRecord>, ApiError> {
+        let env: CustomMcpEnvelope =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "marketplace", "custom"], None)?;
+        Ok(env.servers)
+    }
+
+    /// `POST /v1/marketplace/custom` (v0.75.0).
+    pub fn save_custom_mcp_server(
+        &self,
+        body: &CustomMcpServerSaveBody,
+    ) -> Result<CustomMcpServerRecord, ApiError> {
+        let env: CustomMcpSingleEnvelope =
+            self.panel_json(Method::POST, &["v1", "marketplace", "custom"], Some(body))?;
+        Ok(env.server)
+    }
+
+    /// `DELETE /v1/marketplace/custom/{slug}` (v0.75.0).
+    pub fn delete_custom_mcp_server(&self, slug: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value =
+            self.panel_json::<_, ()>(Method::DELETE, &["v1", "marketplace", "custom", slug], None)?;
+        Ok(())
+    }
+
+    /// `GET /v1/marketplace/plugins/{slug}/tools` (v0.75.0): probes/lists tools for a catalog or custom MCP server.
+    pub fn list_marketplace_plugin_tools(
+        &self,
+        slug: &str,
+    ) -> Result<Vec<CustomMcpToolRow>, ApiError> {
+        let env: CustomMcpToolsEnvelope = self.panel_json::<_, ()>(
+            Method::GET,
+            &["v1", "marketplace", "plugins", slug, "tools"],
+            None,
+        )?;
+        Ok(env.tools)
+    }
+
+    /// `PUT /v1/routines/{name}` supporting custom routines and extended schedules (v0.75.0).
+    pub fn put_custom_routine(
+        &self,
+        name: &str,
+        body: &CustomRoutineBody,
+    ) -> Result<serde_json::Value, ApiError> {
+        if name.is_empty() || name.len() > 128 {
+            return Err(ApiError::Validation("Invalid routine name."));
+        }
+        if let Some(time) = body.time.as_deref()
+            && !Self::valid_routine_time(time)
+        {
+            return Err(ApiError::Validation("Time must be HH:MM (24-hour)."));
+        }
+        self.request(Method::PUT, &["v1", "routines", name], &[], Some(body))
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct PythonWorkspaceStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub installing: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub python_version: Option<String>,
+    #[serde(default)]
+    pub allow_dynamic_packages: bool,
+    #[serde(default)]
+    pub wheel_only: bool,
+    #[serde(default)]
+    pub block_network: bool,
+    #[serde(default)]
+    pub default_packages: Vec<String>,
+    #[serde(default)]
+    pub extra_packages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct PythonInstallResponse {
+    #[serde(default)]
+    pub installed: Vec<String>,
+    #[serde(default)]
+    pub status: PythonWorkspaceStatus,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct CustomToolRecord {
+    #[serde(default)]
+    pub user_id: String,
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub kind: String,
+    #[serde(default)]
+    pub config: serde_json::Value,
+    #[serde(default)]
+    pub parameters_schema: serde_json::Value,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CustomToolSaveBody {
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    pub config: serde_json::Value,
+    pub parameters_schema: serde_json::Value,
+    pub read_only: bool,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CustomToolTestResponse {
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+    #[serde(default)]
+    pub artifact_hash: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CustomToolsEnvelope {
+    #[serde(default)]
+    tools: Vec<CustomToolRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CustomToolEnvelope {
+    tool: CustomToolRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct CustomMcpServerRecord {
+    #[serde(default)]
+    pub user_id: String,
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub url: String,
+    #[serde(default)]
+    pub auth_header: String,
+    #[serde(default)]
+    pub auth_scheme: String,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CustomMcpServerSaveBody {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub url: String,
+    pub auth_header: String,
+    pub auth_scheme: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct CustomMcpToolRow {
+    #[serde(default)]
+    pub app: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub destructive: bool,
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CustomMcpEnvelope {
+    #[serde(default)]
+    servers: Vec<CustomMcpServerRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CustomMcpSingleEnvelope {
+    server: CustomMcpServerRecord,
+}
+
+#[derive(Debug, Deserialize)]
+struct CustomMcpToolsEnvelope {
+    #[serde(default)]
+    tools: Vec<CustomMcpToolRow>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CustomRoutineBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval_minutes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }

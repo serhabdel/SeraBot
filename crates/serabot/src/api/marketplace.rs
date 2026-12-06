@@ -421,16 +421,211 @@ pub(super) async fn oauth_start(
     })))
 }
 
-/// `GET /v1/marketplace/plugins/{slug}/tools`: the tools the plugin offers this
-/// caller, with the hints and the caller's override, for the per-tool switches.
-/// Empty when this server has no plugin runtime.
+fn resolve_plugin_or_custom(
+    state: &ApiState,
+    user: &ActingUser,
+    slug: &str,
+) -> Result<PluginManifest> {
+    if let Ok(manifest) = find(state, slug) {
+        require_install(state, user, slug)?;
+        return Ok(manifest.clone());
+    }
+    if let Some(custom) = state.store.get_custom_mcp_server(&user.id, slug)? {
+        return crate::plugin_runtime::manifest_from_custom_mcp(&custom);
+    }
+    Err(SeraError::NotFound(format!("plugin {slug}")))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CustomMcpRequest {
+    slug: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    url: String,
+    #[serde(default = "default_custom_mcp_header")]
+    auth_header: String,
+    #[serde(default = "default_custom_mcp_scheme")]
+    auth_scheme: String,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    clear_api_key: bool,
+    #[serde(default = "default_custom_mcp_enabled")]
+    enabled: bool,
+}
+
+fn default_custom_mcp_header() -> String {
+    "Authorization".into()
+}
+
+fn default_custom_mcp_scheme() -> String {
+    "bearer".into()
+}
+
+fn default_custom_mcp_enabled() -> bool {
+    true
+}
+
+/// `GET /v1/marketplace/custom`: list custom HTTPS MCP servers owned by the caller.
+pub(super) async fn list_custom_mcp(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+) -> Result<Json<Value>> {
+    let servers = state.store.list_custom_mcp_servers(&user.id)?;
+    Ok(Json(json!({ "servers": servers })))
+}
+
+/// `POST /v1/marketplace/custom`: register or update a per-user HTTPS MCP server.
+pub(super) async fn upsert_custom_mcp(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Json(req): Json<CustomMcpRequest>,
+) -> Result<Json<Value>> {
+    crate::custom_tools::validate_custom_slug(&req.slug)?;
+    if state.marketplace.iter().any(|p| p.slug == req.slug) {
+        return Err(SeraError::Validation(format!(
+            "slug '{}' conflicts with a catalog plugin",
+            req.slug
+        )));
+    }
+    let name = req.name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(SeraError::Validation(
+            "name must be 1-80 characters with no control characters".into(),
+        ));
+    }
+    let description = req.description.trim().to_owned();
+    if description.chars().count() > 500
+        || description
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err(SeraError::Validation(
+            "description must be at most 500 characters".into(),
+        ));
+    }
+    let url = req.url.trim().to_owned();
+    let parsed = reqwest::Url::parse(&url)
+        .map_err(|_| SeraError::Validation("custom MCP URL is invalid".into()))?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(SeraError::Forbidden(
+            "custom MCP server must use https without credentials".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| SeraError::Validation("custom MCP URL has no host".into()))?
+        .to_ascii_lowercase();
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(crate::fetch::is_forbidden_ip)
+    {
+        return Err(SeraError::Forbidden(format!(
+            "custom MCP host {host} is not allowed"
+        )));
+    }
+    state.runtime.scan_owner_output(&user.id, &name)?;
+    state.runtime.scan_owner_output(&user.id, &description)?;
+    state.runtime.scan_owner_output(&user.id, &url)?;
+
+    let auth_header = req.auth_header.trim().to_owned();
+    reqwest::header::HeaderName::from_bytes(auth_header.as_bytes())
+        .map_err(|_| SeraError::Validation("invalid auth_header name".into()))?;
+    let auth_scheme = match req.auth_scheme.trim().to_ascii_lowercase().as_str() {
+        "bearer" => "bearer".to_owned(),
+        "raw" => "raw".to_owned(),
+        _ => {
+            return Err(SeraError::Validation(
+                "auth_scheme must be 'bearer' or 'raw'".into(),
+            ));
+        }
+    };
+
+    let existing = state.store.get_custom_mcp_server(&user.id, &req.slug)?;
+    if existing.is_none()
+        && state.store.count_custom_mcp_servers(&user.id)?
+            >= crate::custom_tools::MAX_CUSTOM_MCP_PER_USER
+    {
+        return Err(SeraError::Validation(format!(
+            "custom MCP server limit ({}) reached",
+            crate::custom_tools::MAX_CUSTOM_MCP_PER_USER
+        )));
+    }
+
+    let key_secret_name = secret_name(&req.slug, "api_key");
+    let has_api_key = if req.clear_api_key {
+        let _ = state.users.delete(&user.id, &key_secret_name)?;
+        false
+    } else if let Some(raw_key) = req.api_key.as_deref() {
+        let trimmed = raw_key.trim();
+        if trimmed.is_empty() {
+            let _ = state.users.delete(&user.id, &key_secret_name)?;
+            false
+        } else {
+            if trimmed.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+                return Err(SeraError::Validation(
+                    "api_key contains invalid control characters".into(),
+                ));
+            }
+            state.users.set(&user.id, &key_secret_name, trimmed)?;
+            true
+        }
+    } else {
+        existing.is_some_and(|row| row.has_api_key)
+            || state.users.get(&user.id, &key_secret_name)?.is_some()
+    };
+
+    let saved = state.store.upsert_custom_mcp_server(
+        &user.id,
+        &crate::store::CustomMcpServerUpsert {
+            slug: req.slug.clone(),
+            name,
+            description,
+            url,
+            auth_header,
+            auth_scheme,
+            has_api_key,
+            enabled: req.enabled,
+        },
+    )?;
+    forget_tool_cache(&state, &user, &saved.slug);
+    audit(&state, &user, "marketplace.custom_saved", &saved.slug)?;
+    Ok(Json(json!({ "server": saved })))
+}
+
+/// `DELETE /v1/marketplace/custom/{slug}`: delete a per-user custom HTTPS MCP server and its key.
+pub(super) async fn delete_custom_mcp(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    Path(slug): Path<String>,
+) -> Result<Json<Value>> {
+    crate::custom_tools::validate_custom_slug(&slug)?;
+    if !state.store.delete_custom_mcp_server(&user.id, &slug)? {
+        return Err(SeraError::NotFound(format!("custom MCP server {slug}")));
+    }
+    let _ = state
+        .users
+        .delete(&user.id, &secret_name(&slug, "api_key"))?;
+    forget_tool_cache(&state, &user, &slug);
+    audit(&state, &user, "marketplace.custom_deleted", &slug)?;
+    Ok(Json(json!({ "deleted": slug })))
+}
+
+/// `GET /v1/marketplace/plugins/{slug}/tools`: the tools the plugin or custom
+/// HTTPS MCP server offers this caller, with hints and per-tool override.
 pub(super) async fn list_tools(
     State(state): State<Arc<ApiState>>,
     Extension(user): Extension<ActingUser>,
     Path(slug): Path<String>,
 ) -> Result<Json<Value>> {
-    find(&state, &slug)?;
-    require_install(&state, &user, &slug)?;
+    let _manifest = resolve_plugin_or_custom(&state, &user, &slug)?;
     let rows = match state.runtime.gateway().plugin_tools() {
         Some(plugins) => plugins.tool_rows(&user.id, &slug).await?,
         None => Vec::new(),
@@ -518,8 +713,7 @@ pub(super) async fn put_tool_mode(
     Path((slug, tool)): Path<(String, String)>,
     Json(request): Json<ToolModeRequest>,
 ) -> Result<Json<Value>> {
-    let manifest = find(&state, &slug)?;
-    require_install(&state, &user, &slug)?;
+    let manifest = resolve_plugin_or_custom(&state, &user, &slug)?;
     if tool.is_empty()
         || tool.len() > 128
         || !tool
@@ -537,7 +731,7 @@ pub(super) async fn put_tool_mode(
             ));
         }
     };
-    let key = crate::plugin_runtime::tool_mode_key(manifest, request.app.as_deref(), &tool)?;
+    let key = crate::plugin_runtime::tool_mode_key(&manifest, request.app.as_deref(), &tool)?;
     state
         .store
         .marketplace_tool_mode_set(&user.id, &slug, &key, mode)?;
@@ -681,6 +875,8 @@ mod tests {
                     fallbacks: Vec::new(),
                     failover: Default::default(),
                     catalog_only: false,
+                    strict_tools: false,
+                    packs: Vec::new(),
                 },
                 prompt: "test prompt".into(),
             }],
@@ -729,5 +925,233 @@ mod tests {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let plugins = body["plugins"].as_array().unwrap();
         assert_eq!(plugins.len(), 18);
+    }
+
+    #[tokio::test]
+    async fn custom_mcp_crud_validates_and_isolates_per_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.api.enabled = true;
+        config.api.token_hash = sha256_hex("test-token-that-is-long-enough-123");
+        config.llm.model = "test".into();
+        config.llm.base_url = "https://example.com/v1".into();
+        config.base_dir = dir.path().to_path_buf();
+        let db_path = dir.path().join("serabot.db");
+        config.database.path = db_path.to_string_lossy().into_owned();
+        let config = Arc::new(config);
+        let store = Store::open(&db_path, 384, 5000).unwrap();
+        let gateway = Gateway::new(
+            store.clone(),
+            Arc::new(Policy::empty()),
+            ToolRegistry::default(),
+            1,
+            false,
+        );
+        let llm = LlmClient::new("https://example.com/v1", "test", 5, 50)
+            .unwrap()
+            .with_model("test");
+        let runtime = Runtime::new(
+            config.clone(),
+            store.clone(),
+            gateway,
+            crate::model_router::ModelRouter::new(
+                &config.llm,
+                BTreeMap::from([("default".into(), llm)]),
+            )
+            .unwrap(),
+            vec![crate::config::LoadedBot {
+                config: BotConfig {
+                    title: None,
+                    description: None,
+                    name: "main".into(),
+                    trigger: "command".into(),
+                    model: None,
+                    system_prompt: "prompts/main.txt".into(),
+                    skills: vec![],
+                    tools: vec![],
+                    require_approval: vec![],
+                    enabled: true,
+                    temperature: None,
+                    thinking: None,
+                    role: BotRole::Orchestrator,
+                    delegates: vec![],
+                    route: None,
+                    fallbacks: Vec::new(),
+                    failover: Default::default(),
+                    catalog_only: false,
+                    strict_tools: false,
+                    packs: Vec::new(),
+                },
+                prompt: "test prompt".into(),
+            }],
+            Arc::new(NullNotifier),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .unwrap();
+        let artifacts =
+            Arc::new(crate::maker::ArtifactStore::new(dir.path().join("artifacts")).unwrap());
+        let secrets =
+            SharedSecrets::new(crate::secrets::SecretStore::from_map(BTreeMap::from([(
+                config.llm.api_key_secret.clone(),
+                "synthetic-llm".into(),
+            )])));
+        let users = Arc::new(UserSecrets::with_master_key(store.clone(), [9u8; 32]).unwrap());
+        let state = ApiState::new(
+            runtime,
+            store.clone(),
+            config,
+            artifacts,
+            secrets,
+            users.clone(),
+            None,
+        )
+        .unwrap();
+        let app = crate::api::router(state);
+        let alice = store
+            .create_user("sub-mcp-a", "ma@example.example", "Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-mcp-b", "mb@example.example", "Bob")
+            .unwrap();
+        let alice_tok = store
+            .mint_session(&alice.id, chrono::Duration::hours(1))
+            .unwrap();
+        let bob_tok = store
+            .mint_session(&bob.id, chrono::Duration::hours(1))
+            .unwrap();
+
+        // Catalog slug collision must fail cleanly.
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/v1/marketplace/custom")
+                    .header("authorization", format!("Bearer {alice_tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "slug": "notion",
+                            "name": "Clash",
+                            "url": "https://api.example.com/mcp"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Plain HTTP and localhost must be rejected.
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/v1/marketplace/custom")
+                    .header("authorization", format!("Bearer {alice_tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "slug": "bad_http",
+                            "name": "Insecure",
+                            "url": "http://api.example.com/mcp"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Happy path save with write-only api_key.
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/v1/marketplace/custom")
+                    .header("authorization", format!("Bearer {alice_tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "slug": "my_crm",
+                            "name": "My CRM",
+                            "description": "CRM endpoints",
+                            "url": "https://crm.example.com/mcp",
+                            "auth_header": "X-API-Key",
+                            "auth_scheme": "raw",
+                            "api_key": "secret-token-123",
+                            "enabled": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["server"]["has_api_key"], true);
+        assert!(body["server"].get("api_key").is_none());
+
+        // Cross-user isolation: Bob sees empty list and cannot delete Alice's server.
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/v1/marketplace/custom")
+                    .header("authorization", format!("Bearer {bob_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body["servers"].as_array().unwrap().is_empty());
+
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri("/v1/marketplace/custom/my_crm")
+                    .header("authorization", format!("Bearer {bob_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // Owner delete removes both row and stored secret.
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri("/v1/marketplace/custom/my_crm")
+                    .header("authorization", format!("Bearer {alice_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            users
+                .get(&alice.id, "marketplace.my_crm.api_key")
+                .unwrap()
+                .is_none()
+        );
     }
 }

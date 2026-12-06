@@ -27,6 +27,11 @@ or sends something to a third party that cannot be recalled. The list lives in
 | `browser_upload` | Sends one of the member's files to a website through the server browser (a file field on the current page). The approval names the file and the site, and binds the artifact hash. |
 | `whatsapp_send_template` | Sends an approved WhatsApp template message to an external contact. The approval names the recipient and template. |
 | `project_check` (0.73) | Runs the check command configured for one of the member's own project folders (allowlisted program, project folder as cwd, hard timeout) and stores the compiler diagnostics. The approval names the project and the command. |
+| `mail_send` (0.74.1) | Sends an email (optionally with attachments) through the member's own SMTP mailbox to named recipients. The approval names the recipients and subject. The account's configured signature is appended automatically. |
+| `mail_reply` (0.74.25) | Sends a threaded reply through the member's own SMTP mailbox. |
+| `mail_flag` / `mail_move` / `mail_delete` (0.74.5) | Change the member's own mailbox: set/remove message flags, move a message to another folder, or permanently delete it. Irreversible for `mail_delete`; the approval names the UID and folder. |
+| `custom_tool_save` / `custom_tool_delete` (0.75.0) | Creates, edits, or deletes reusable per-user `custom.<slug>` tools in Custom Tools Studio. |
+| Write-flagged `custom.<slug>` (`read_only = false`, 0.75.0) | Executes a user-defined Python script or outbound HTTPS webhook marked mutating/non-read-only. Always asks owner approval on every call (no standing `"always"` grant and no YOLO auto-approve). |
 
 Not approval-gated (0.64, owner decision): `whatsapp_link_send` to the member's
 own allowed WhatsApp chats (it refuses any other number), under the per-minute
@@ -44,11 +49,12 @@ daily caps. See `docs/specs/whatsapp-linked-device.md`.
 - Vault: `vault_list` and `vault_request_secret` are not destructive; the second one asks the owner for the value in a secure card instead.
 - Memory: `memory_save`, `memory_list`.
 - Research and media: `firecrawl_scrape`, `firecrawl_map`, `firecrawl_search`, `firecrawl_crawl`, `firecrawl_extract`, `tavily_search`, `fetch_url`, `watch_now`, `audio_transcribe`, `audio_understand`, `elevenlabs_mcp_search_tools`, `elevenlabs_mcp_describe_tool`, `elevenlabs_mcp_call` (0.28: MCP calls, including generation, run without approval; a name the server marks as changing data is still refused), `openrouter_generate_image`.
-- Documents (produce new artifacts): `docx_build`, `docx_import`, `docx_inspect`, `docx_read`, `docx_edit`, `docx_pdf`, `xlsx_build`, `xlsx_import`, `xlsx_inspect`, `xlsx_read`, `xlsx_edit`, `xlsx_analyze`, `timesheet_analyze`, `pptx_import`, `pptx_inspect`, `pptx_edit`, `pptx_pdf`, `pdf_inspect`, `pdf_edit`, `pdf_merge`, `deck_build`, `document_index`, `rag_search`.
+- Documents & Python workspace (produce new artifacts in `ArtifactStore`): `docx_build`, `docx_import`, `docx_inspect`, `docx_read`, `docx_edit`, `docx_pdf`, `xlsx_build`, `xlsx_import`, `xlsx_inspect`, `xlsx_read`, `xlsx_edit`, `xlsx_analyze`, `timesheet_analyze`, `pptx_import`, `pptx_inspect`, `pptx_read`, `pptx_edit`, `pptx_pdf`, `pdf_inspect`, `pdf_read`, `pdf_edit`, `pdf_merge`, `pdf_split`, `pdf_stamp`, `pdf_forms`, `pdf_build`, `pdf_patch`, `deck_build`, `document_index`, `rag_search`, `python_run` (isolated tempdir, `sys.addaudithook` no-subprocess/no-socket sandbox), `python_packages` (validated PEP 508 binary wheels only).
+- Custom tools (read-only): `custom_tool_list`, `custom_tool_get`, and read-only (`read_only = true`) `custom.<slug>` tools.
 - Local folders (read only): `local_list`, `local_search`, `local_stat`, `local_read`, `local_import`. They only work while the desktop is online and only inside folders the user allowed.
 - Image tools (image_inspect, image_resize, image_convert): run without approval; results are new artifacts with metadata removed.
 - Read-only connectors: `google_drive_list`, `google_sheets_read`, `google_calendar_list_events`, `gmail_list_messages`, `outlook_list_messages`, `outlook_calendar_list_events`, `notion_query_database`, `agentmail_inboxes_list`, `onedrive_list`, `github_search_repos`, `github_list_issues`, `github_get_issue`, `github_get_file`, `todoist_list_tasks`, `slack_list_channels`, `slack_read_channel`, `whatsapp_phone_info`, `whatsapp_list_templates`, `exa_search`, `exa_get_contents`.
-- Orchestration: `delegate`, `team_ask`, `team_reply`, `skill_list`, `skill_search`, `skill_load`.
+- Orchestration & packs: `delegate`, `team_ask`, `team_reply`, `skill_list`, `skill_search`, `skill_load`, `pack_list`, `pack_load`.
 - Fleet reads (v0.50, `main` only, audited): `bot_list`, `bot_read`, `model_list`, `handoff_status`. `model_list` shows accounts as id, label and state only.
 - Chat cards: `ask_user` (asks the owner a question in the chat; it sends nothing outside SeraBot and returns at once). See [API](api.md#chat-cards-023).
 
@@ -93,5 +99,3 @@ the console, or a bot may set it itself with `yolo_toggle` when its judgement
 says the task should run without prompts; every self-enable is audited as
 `yolo.self_enabled`. **YOLO never covers a destructive tool** — those always
 wait for the owner's own decision, even with YOLO on.
-| `mail_send` (mail branch) | Sends an email (optionally with attachments) through the member's own SMTP mailbox to named recipients. The approval names the recipients and subject. The account's configured signature is appended automatically. |
-| `mail_flag` / `mail_move` / `mail_delete` (0.74.5) | Change the member's own mailbox: set/remove message flags, move a message to another folder, or permanently delete it. Irreversible for `mail_delete`; the approval names the UID and folder. |

@@ -81,6 +81,12 @@ pub struct UiPrefs {
     pub recent_models: Vec<String>,
     /// Last-used Library layout: `list` or `grid` (0.74.40).
     pub library_view_mode: String,
+    /// Opt-in local `rust-analyzer` LSP assistance on Projects workspace (0.75.0).
+    #[serde(default)]
+    pub lsp_enabled: bool,
+    /// Optional explicit path to `rust-analyzer` binary (0.75.0).
+    #[serde(default)]
+    pub rust_analyzer_path: Option<String>,
 }
 
 impl Default for UiPrefs {
@@ -94,6 +100,8 @@ impl Default for UiPrefs {
             favorite_models: Vec::new(),
             recent_models: Vec::new(),
             library_view_mode: "list".into(),
+            lsp_enabled: false,
+            rust_analyzer_path: None,
         }
     }
 }
@@ -592,6 +600,7 @@ mod tests {
             favorite_models: vec!["anthropic|claude-sonnet".into()],
             recent_models: vec!["openai|gpt".into()],
             library_view_mode: "grid".into(),
+            ..UiPrefs::default()
         };
         save_settings_to(
             &dir,

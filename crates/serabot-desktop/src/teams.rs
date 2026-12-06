@@ -159,6 +159,8 @@ mod tests {
             tools: Vec::new(),
             skills: Vec::new(),
             require_approval: Vec::new(),
+            strict_tools: false,
+            packs: Vec::new(),
         }
     }
 

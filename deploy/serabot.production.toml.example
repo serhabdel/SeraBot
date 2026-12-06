@@ -257,3 +257,18 @@ enabled = false
 api_base = "https://api.agentmail.to/v0"
 api_key_secret = "agentmail_api_key"
 timeout_secs = 60
+
+[pdf]
+reportlab_enabled = true
+reportlab_auto_install = true
+timeout_secs = 60
+libreoffice_preview = true
+
+[python]
+enabled = true
+auto_install = true
+allow_dynamic_packages = true
+wheel_only = true
+block_network = true
+timeout_secs = 60
+

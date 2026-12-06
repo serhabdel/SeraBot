@@ -231,6 +231,13 @@ pub const SHARED_TOOLS: &[&str] = &[
     "watch_now",
     "firecrawl_crawl",
     "timesheet_analyze",
+    // 0.75.0: managed Python workspace + Custom Tools Studio management.
+    "python_run",
+    "python_packages",
+    "custom_tool_list",
+    "custom_tool_get",
+    "custom_tool_save",
+    "custom_tool_delete",
 ];
 
 /// A specialist (or a handoff that has not already been handed on) asks main

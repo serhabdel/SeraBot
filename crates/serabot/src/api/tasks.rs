@@ -840,6 +840,8 @@ mod tests {
                     fallbacks: Vec::new(),
                     failover: Default::default(),
                     catalog_only: false,
+                    strict_tools: false,
+                    packs: Vec::new(),
                 },
                 prompt: "test".into(),
             }],

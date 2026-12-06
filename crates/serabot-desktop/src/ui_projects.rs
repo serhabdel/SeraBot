@@ -6,12 +6,16 @@
 //! structured three-pane workspace.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
 
 use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::ui::Icon;
 use serabot_desktop::file_icons;
+use serabot_desktop::lsp::{LspClient, LspDiagnostic, LspLocation, WorkspaceEditPreview};
 use serabot_desktop::projects as api;
 use serabot_desktop::projects::{
     CheckStatus, DiagRow, DiagSummary, FileRow, ProjectRow, ProjectTreeEntry, build_project_tree,
@@ -43,6 +47,45 @@ where
     }
     rx.await
         .map_err(|_| "Request thread exited unexpectedly.".to_owned())?
+}
+
+fn run_bg<T, F>(name: &str, job: F) -> impl Future<Output = Result<T, String>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let thread_name = name.to_owned();
+    async move {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if let Err(err) = std::thread::Builder::new()
+            .name(thread_name.clone())
+            .spawn(move || {
+                let _ = tx.send(job());
+            })
+        {
+            return Err(format!("Could not start {thread_name} thread: {err}"));
+        }
+        rx.await
+            .map_err(|_| format!("{thread_name} thread exited unexpectedly."))?
+    }
+}
+
+fn lsp_diags_to_rows(diags: Vec<LspDiagnostic>) -> Vec<DiagRow> {
+    diags
+        .into_iter()
+        .map(|d| DiagRow {
+            file: d.file,
+            line: Some(u64::from(d.line)),
+            column: Some(u64::from(d.column)),
+            severity: d.severity,
+            code: d.code,
+            message: d.message,
+        })
+        .collect()
+}
+
+fn parse_pos_zero_based(raw: &str) -> u32 {
+    raw.trim().parse::<u32>().unwrap_or(1).saturating_sub(1)
 }
 
 fn fallback_file_icon(name: &str, is_dir: bool) -> &'static str {
@@ -137,6 +180,20 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
     let mut ws_dirty = use_signal(|| false);
     let mut ws_status = use_signal(|| Option::<String>::None);
     let mut ws_jump_line = use_signal(|| Option::<u64>::None);
+
+    // 0.75.0: opt-in local rust-analyzer LSP state.
+    let mut lsp_root = use_signal(String::new);
+    let mut lsp_client = use_signal(|| Option::<Arc<LspClient>>::None);
+    let mut lsp_doc_ver = use_signal(|| 1_i64);
+    let mut lsp_line = use_signal(|| "1".to_owned());
+    let mut lsp_col = use_signal(|| "1".to_owned());
+    let mut lsp_rename_to = use_signal(String::new);
+    let mut lsp_hover = use_signal(|| Option::<String>::None);
+    let mut lsp_refs = use_signal(Vec::<LspLocation>::new);
+    let mut lsp_preview = use_signal(|| Option::<WorkspaceEditPreview>::None);
+    let mut lsp_diags = use_signal(Vec::<DiagRow>::new);
+    let mut lsp_busy = use_signal(|| false);
+    let mut lsp_status = use_signal(|| Option::<String>::None);
 
     let load_diags = move |slug: String| {
         let slug_diag = slug.clone();
@@ -249,6 +306,17 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
             ws_status.set(None);
             ws_jump_line.set(None);
             confirm_delete.set(None);
+            lsp_hover.set(None);
+            lsp_refs.set(Vec::new());
+            lsp_preview.set(None);
+            lsp_diags.set(Vec::new());
+            lsp_status.set(None);
+            lsp_doc_ver.set(1);
+            if let Some(prev_client) = lsp_client.write().take() {
+                let _ = std::thread::Builder::new()
+                    .name("serabot-lsp-stop".into())
+                    .spawn(move || prev_client.shutdown());
+            }
         }
         busy.set(true);
         error.set(None);
@@ -418,10 +486,34 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
             let result = call(session, move |creds| api::download(&creds, &s, &p2)).await;
             match result {
                 Ok(bytes) => {
-                    ws_text.set(String::from_utf8_lossy(&bytes).into_owned());
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    let is_rs = path.ends_with(".rs");
+                    let opened_path = path.clone();
+                    ws_text.set(text.clone());
                     ws_path.set(Some(path));
                     ws_dirty.set(false);
                     ws_jump_line.set(line);
+                    if let Some(l) = line {
+                        lsp_line.set(l.to_string());
+                        lsp_col.set("1".to_owned());
+                    }
+                    lsp_hover.set(None);
+                    lsp_refs.set(Vec::new());
+                    lsp_preview.set(None);
+                    lsp_doc_ver.set(1);
+                    if let Some(client) = is_rs.then(|| lsp_client.read().clone()).flatten() {
+                        spawn(async move {
+                            let res = run_bg("serabot-lsp-open", move || {
+                                client.did_open(&opened_path, &text)?;
+                                Ok(client.all_diagnostics())
+                            })
+                            .await;
+                            match res {
+                                Ok(diags) => lsp_diags.set(lsp_diags_to_rows(diags)),
+                                Err(err) => lsp_status.set(Some(format!("LSP open failed: {err}"))),
+                            }
+                        });
+                    }
                 }
                 Err(message) => error.set(Some(message)),
             }
@@ -433,6 +525,8 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
             return;
         };
         let content = ws_text.read().clone();
+        let content_lsp = content.clone();
+        let path_lsp = path.clone();
         ws_status.set(Some("Saving…".into()));
         spawn(async move {
             let result = call(session, move |creds| {
@@ -443,6 +537,22 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
                 Ok(_) => {
                     ws_dirty.set(false);
                     ws_status.set(Some("Saved.".into()));
+                    let is_rs = path_lsp.ends_with(".rs");
+                    if let Some(client) = is_rs.then(|| lsp_client.read().clone()).flatten() {
+                        let ver = *lsp_doc_ver.read() + 1;
+                        lsp_doc_ver.set(ver);
+                        spawn(async move {
+                            let res = run_bg("serabot-lsp-save", move || {
+                                client.did_change(&path_lsp, ver, &content_lsp)?;
+                                Ok(client.all_diagnostics())
+                            })
+                            .await;
+                            match res {
+                                Ok(diags) => lsp_diags.set(lsp_diags_to_rows(diags)),
+                                Err(err) => lsp_status.set(Some(format!("LSP sync failed: {err}"))),
+                            }
+                        });
+                    }
                     refresh();
                 }
                 Err(message) => {
@@ -461,7 +571,15 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
     let err = error.read().clone();
     let note = notice.read().clone();
     let del_target = confirm_delete.read().clone();
-    let diag_list = diag_rows.read().clone();
+    let lsp_enabled = session.read().prefs.lsp_enabled;
+    let lsp_client_snap = lsp_client.read().clone();
+    let lsp_diag_rows = if lsp_enabled && lsp_client_snap.is_some() {
+        lsp_diags.read().clone()
+    } else {
+        Vec::new()
+    };
+    let mut diag_list = diag_rows.read().clone();
+    diag_list.extend(lsp_diag_rows.iter().cloned());
     let run_info = diag_run.read().clone();
     let check_text = check_cmd.read().clone();
     let checking = *check_busy.read();
@@ -479,10 +597,57 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
         .map(|l| l.to_string())
         .unwrap_or_default();
 
+    let lsp_root_val = lsp_root.read().clone();
+    let lsp_line_val = lsp_line.read().clone();
+    let lsp_col_val = lsp_col.read().clone();
+    let lsp_rename_val = lsp_rename_to.read().clone();
+    let lsp_hover_val = lsp_hover.read().clone();
+    let lsp_refs_val = lsp_refs.read().clone();
+    let lsp_preview_val = lsp_preview.read().clone();
+    let lsp_busy_flag = *lsp_busy.read();
+    let lsp_status_val = lsp_status.read().clone();
+    let lsp_diag_count = lsp_diag_rows.len();
+
     let now = now_secs();
     let tree_entries: Vec<ProjectTreeEntry> = build_project_tree(&file_list);
     let breadcrumbs = project_breadcrumbs(active_slug.as_deref(), ws_open.as_deref());
-    let active_summary = summarize_diagnostics(run_info.as_ref(), &diag_list, checking);
+    let mut active_summary = summarize_diagnostics(run_info.as_ref(), &diag_list, checking);
+    if !lsp_diag_rows.is_empty() && !checking {
+        let mut lsp_errors = 0_u64;
+        let mut lsp_warnings = 0_u64;
+        let mut lsp_notes = 0_u64;
+        for d in &lsp_diag_rows {
+            match d.severity.as_str() {
+                "error" => lsp_errors += 1,
+                "warning" => lsp_warnings += 1,
+                _ => lsp_notes += 1,
+            }
+        }
+        if run_info.is_none() {
+            active_summary.errors = lsp_errors;
+            active_summary.warnings = lsp_warnings;
+            active_summary.notes = lsp_notes;
+            active_summary.status = if lsp_errors > 0 {
+                CheckStatus::Failing
+            } else if lsp_warnings > 0 {
+                CheckStatus::Warnings
+            } else {
+                CheckStatus::Passing
+            };
+        } else {
+            active_summary.errors += lsp_errors;
+            active_summary.warnings += lsp_warnings;
+            active_summary.notes += lsp_notes;
+            if active_summary.errors > 0 {
+                active_summary.status = CheckStatus::Failing;
+            } else if active_summary.warnings > 0
+                && active_summary.status != CheckStatus::Failing
+                && active_summary.status != CheckStatus::Errored
+            {
+                active_summary.status = CheckStatus::Warnings;
+            }
+        }
+    }
     let active_project_meta = active_slug
         .as_deref()
         .and_then(|s| project_list.iter().find(|p| p.slug == s));
@@ -713,6 +878,484 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
                                     span { class: "prj-ws-mod", "Updated {mod_str}" }
                                 }
                                 CheckStatusPill { status: active_summary.status }
+                            }
+                        }
+
+                        if lsp_enabled {
+                            div { class: "card prj-lsp-bar", "aria-label": "Local Rust LSP workspace toolbar",
+                                div { class: "row", style: "flex-wrap:wrap;gap:8px;align-items:center;",
+                                    span { class: "chip",
+                                        Icon { name: "code", size: 12 }
+                                        if lsp_client_snap.is_some() {
+                                            "LSP connected ({lsp_diag_count} diag)"
+                                        } else {
+                                            "Rust LSP (opt-in)"
+                                        }
+                                    }
+                                    input {
+                                        class: "input mono",
+                                        style: "flex:1;min-width:220px;",
+                                        r#type: "text",
+                                        placeholder: "Local Rust workspace folder matching this project",
+                                        "aria-label": "Local Rust workspace root folder",
+                                        value: "{lsp_root_val}",
+                                        oninput: move |e| lsp_root.set(e.value()),
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn ghost sm",
+                                        disabled: lsp_busy_flag,
+                                        onclick: move |_| {
+                                            #[cfg(windows)]
+                                            {
+                                                if let Some(dir) = rfd::FileDialog::new()
+                                                    .set_title("Select local Rust project folder")
+                                                    .pick_folder()
+                                                {
+                                                    lsp_root.set(dir.to_string_lossy().into_owned());
+                                                }
+                                            }
+                                            #[cfg(not(windows))]
+                                            {
+                                                lsp_status.set(Some(
+                                                    "Enter the local Rust workspace path above (folder picker is Windows-only).".into(),
+                                                ));
+                                            }
+                                        },
+                                        Icon { name: "folder", size: 13 }
+                                        "Browse"
+                                    }
+                                    if lsp_client_snap.is_none() {
+                                        button {
+                                            r#type: "button",
+                                            class: "btn primary sm",
+                                            disabled: lsp_busy_flag || lsp_root_val.trim().is_empty(),
+                                            onclick: {
+                                                let open_rel = ws_open.clone();
+                                                let open_buf = ws_text_value.clone();
+                                                move |_| {
+                                                    let root_str = lsp_root.read().trim().to_owned();
+                                                    if root_str.is_empty() {
+                                                        lsp_status.set(Some("Enter the local Rust workspace folder first.".into()));
+                                                        return;
+                                                    }
+                                                    let bin_opt = session
+                                                        .read()
+                                                        .prefs
+                                                        .rust_analyzer_path
+                                                        .clone()
+                                                        .filter(|s| !s.trim().is_empty());
+                                                    let rel_opt = open_rel.clone();
+                                                    let buf_opt = open_buf.clone();
+                                                    lsp_busy.set(true);
+                                                    lsp_status.set(Some("Starting rust-analyzer…".into()));
+                                                    spawn(async move {
+                                                        let res = run_bg("serabot-lsp-start", move || {
+                                                            let bin_pb = bin_opt.as_deref().map(Path::new);
+                                                            let client = Arc::new(LspClient::start(
+                                                                bin_pb,
+                                                                Path::new(&root_str),
+                                                            )?);
+                                                            if let Some(rel) = rel_opt.as_deref()
+                                                                && rel.ends_with(".rs")
+                                                            {
+                                                                let _ = client.did_open(rel, &buf_opt);
+                                                            }
+                                                            let diags = client.all_diagnostics();
+                                                            Ok((client, diags))
+                                                        })
+                                                        .await;
+                                                        lsp_busy.set(false);
+                                                        match res {
+                                                            Ok((client, diags)) => {
+                                                                lsp_client.set(Some(client));
+                                                                lsp_diags.set(lsp_diags_to_rows(diags));
+                                                                lsp_status.set(Some("rust-analyzer connected.".into()));
+                                                            }
+                                                            Err(err) => {
+                                                                lsp_status.set(Some(format!("LSP start failed: {err}")));
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            Icon { name: "code", size: 13 }
+                                            "Connect LSP"
+                                        }
+                                    } else {
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost sm",
+                                            disabled: lsp_busy_flag,
+                                            onclick: move |_| {
+                                                let prev = lsp_client.write().take();
+                                                lsp_diags.set(Vec::new());
+                                                lsp_hover.set(None);
+                                                lsp_refs.set(Vec::new());
+                                                lsp_preview.set(None);
+                                                lsp_status.set(Some("rust-analyzer disconnected.".into()));
+                                                if let Some(client) = prev {
+                                                    let _ = std::thread::Builder::new()
+                                                        .name("serabot-lsp-stop".into())
+                                                        .spawn(move || client.shutdown());
+                                                }
+                                            },
+                                            "Disconnect"
+                                        }
+                                    }
+                                    if let Some(ref client) = lsp_client_snap {
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost sm",
+                                            disabled: lsp_busy_flag,
+                                            onclick: {
+                                                let client = client.clone();
+                                                move |_| {
+                                                    let client = client.clone();
+                                                    lsp_busy.set(true);
+                                                    spawn(async move {
+                                                        let diags = run_bg("serabot-lsp-diags", move || {
+                                                            Ok(client.all_diagnostics())
+                                                        })
+                                                        .await
+                                                        .unwrap_or_default();
+                                                        let rows = lsp_diags_to_rows(diags);
+                                                        let count = rows.len();
+                                                        lsp_diags.set(rows);
+                                                        lsp_busy.set(false);
+                                                        lsp_status.set(Some(format!("{count} live LSP diagnostics.")));
+                                                    });
+                                                }
+                                            },
+                                            Icon { name: "refresh", size: 13 }
+                                            "Refresh Diags"
+                                        }
+                                    }
+                                }
+
+                                if let Some(ref client) = lsp_client_snap
+                                    && let Some(active_rs) = ws_open.as_ref().filter(|p| p.ends_with(".rs")).cloned()
+                                {
+                                    div { class: "row", style: "flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;",
+                                        span { class: "muted", "Line" }
+                                        input {
+                                            class: "input mono",
+                                            style: "width:72px;",
+                                            r#type: "number",
+                                            min: "1",
+                                            "aria-label": "LSP 1-based line",
+                                            value: "{lsp_line_val}",
+                                            oninput: move |e| lsp_line.set(e.value()),
+                                        }
+                                        span { class: "muted", "Col" }
+                                        input {
+                                            class: "input mono",
+                                            style: "width:72px;",
+                                            r#type: "number",
+                                            min: "1",
+                                            "aria-label": "LSP 1-based column",
+                                            value: "{lsp_col_val}",
+                                            oninput: move |e| lsp_col.set(e.value()),
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn sm",
+                                            disabled: lsp_busy_flag,
+                                            onclick: {
+                                                let client = client.clone();
+                                                let rel = active_rs.clone();
+                                                move |_| {
+                                                    let client = client.clone();
+                                                    let rel = rel.clone();
+                                                    let line0 = parse_pos_zero_based(&lsp_line.read());
+                                                    let col0 = parse_pos_zero_based(&lsp_col.read());
+                                                    lsp_busy.set(true);
+                                                    spawn(async move {
+                                                        let res = run_bg("serabot-lsp-hover", move || {
+                                                            client.hover(&rel, line0, col0)
+                                                        })
+                                                        .await;
+                                                        lsp_busy.set(false);
+                                                        match res {
+                                                            Ok(hover) => {
+                                                                lsp_hover.set(hover.or_else(|| Some("No hover info at position.".into())));
+                                                            }
+                                                            Err(err) => lsp_status.set(Some(format!("Hover failed: {err}"))),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Hover"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn sm",
+                                            disabled: lsp_busy_flag,
+                                            onclick: {
+                                                let client = client.clone();
+                                                let rel = active_rs.clone();
+                                                let slug_def = ws_slug.clone();
+                                                move |_| {
+                                                    let client = client.clone();
+                                                    let rel = rel.clone();
+                                                    let slug_def = slug_def.clone();
+                                                    let line0 = parse_pos_zero_based(&lsp_line.read());
+                                                    let col0 = parse_pos_zero_based(&lsp_col.read());
+                                                    lsp_busy.set(true);
+                                                    spawn(async move {
+                                                        let res = run_bg("serabot-lsp-def", move || {
+                                                            client.definition(&rel, line0, col0)
+                                                        })
+                                                        .await;
+                                                        lsp_busy.set(false);
+                                                        match res {
+                                                            Ok(locs) if !locs.is_empty() => {
+                                                                let first = locs[0].clone();
+                                                                if locs.len() > 1 {
+                                                                    lsp_refs.set(locs);
+                                                                } else {
+                                                                    lsp_refs.set(Vec::new());
+                                                                }
+                                                                open_file(slug_def, first.file, Some(u64::from(first.line)));
+                                                            }
+                                                            Ok(_) => lsp_status.set(Some("No definition found.".into())),
+                                                            Err(err) => lsp_status.set(Some(format!("Definition failed: {err}"))),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Definition"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn sm",
+                                            disabled: lsp_busy_flag,
+                                            onclick: {
+                                                let client = client.clone();
+                                                let rel = active_rs.clone();
+                                                move |_| {
+                                                    let client = client.clone();
+                                                    let rel = rel.clone();
+                                                    let line0 = parse_pos_zero_based(&lsp_line.read());
+                                                    let col0 = parse_pos_zero_based(&lsp_col.read());
+                                                    lsp_busy.set(true);
+                                                    spawn(async move {
+                                                        let res = run_bg("serabot-lsp-refs", move || {
+                                                            client.references(&rel, line0, col0)
+                                                        })
+                                                        .await;
+                                                        lsp_busy.set(false);
+                                                        match res {
+                                                            Ok(locs) => {
+                                                                let n = locs.len();
+                                                                lsp_refs.set(locs);
+                                                                lsp_status.set(Some(format!("{n} reference(s).")));
+                                                            }
+                                                            Err(err) => lsp_status.set(Some(format!("References failed: {err}"))),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "References"
+                                        }
+                                        input {
+                                            class: "input mono",
+                                            style: "width:160px;",
+                                            r#type: "text",
+                                            placeholder: "new_symbol_name",
+                                            "aria-label": "Rename symbol to",
+                                            value: "{lsp_rename_val}",
+                                            oninput: move |e| lsp_rename_to.set(e.value()),
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn sm",
+                                            disabled: lsp_busy_flag || lsp_rename_val.trim().is_empty(),
+                                            onclick: {
+                                                let client = client.clone();
+                                                let rel = active_rs.clone();
+                                                let buf = ws_text_value.clone();
+                                                let slug_ren = ws_slug.clone();
+                                                move |_| {
+                                                    let client = client.clone();
+                                                    let rel = rel.clone();
+                                                    let buf = buf.clone();
+                                                    let slug_ren = slug_ren.clone();
+                                                    let new_name = lsp_rename_to.read().trim().to_owned();
+                                                    let line0 = parse_pos_zero_based(&lsp_line.read());
+                                                    let col0 = parse_pos_zero_based(&lsp_col.read());
+                                                    lsp_busy.set(true);
+                                                    spawn(async move {
+                                                        let res = call(session, move |creds| {
+                                                            client.rename_preview(
+                                                                &rel,
+                                                                line0,
+                                                                col0,
+                                                                &new_name,
+                                                                |target_rel| {
+                                                                    if target_rel == rel {
+                                                                        Ok(buf.clone())
+                                                                    } else {
+                                                                        let bytes = api::download(&creds, &slug_ren, target_rel)?;
+                                                                        String::from_utf8(bytes).map_err(|_| {
+                                                                            format!("File '{target_rel}' is not valid UTF-8.")
+                                                                        })
+                                                                    }
+                                                                },
+                                                            )
+                                                        })
+                                                        .await;
+                                                        lsp_busy.set(false);
+                                                        match res {
+                                                            Ok(preview) if preview.files.is_empty() => {
+                                                                lsp_preview.set(None);
+                                                                lsp_status.set(Some("No rename edits produced.".into()));
+                                                            }
+                                                            Ok(preview) => {
+                                                                lsp_preview.set(Some(preview));
+                                                                lsp_status.set(Some("Review rename edits below before applying.".into()));
+                                                            }
+                                                            Err(err) => lsp_status.set(Some(format!("Rename preview failed: {err}"))),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Preview Rename"
+                                        }
+                                    }
+                                }
+
+                                if let Some(ref st) = lsp_status_val {
+                                    p { class: "muted", style: "margin:6px 0 0;font-size:var(--fs-xs);", "{st}" }
+                                }
+                                if let Some(ref hover_text) = lsp_hover_val {
+                                    div { class: "prj-lsp-box", style: "margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:8px;",
+                                        div { class: "row", style: "justify-content:space-between;align-items:center;",
+                                            strong { "Hover" }
+                                            button {
+                                                r#type: "button",
+                                                class: "btn ghost sm",
+                                                onclick: move |_| lsp_hover.set(None),
+                                                "Close"
+                                            }
+                                        }
+                                        pre { class: "mono", style: "white-space:pre-wrap;margin:4px 0 0;font-size:var(--fs-xs);", "{hover_text}" }
+                                    }
+                                }
+                                if !lsp_refs_val.is_empty() {
+                                    div { class: "row", style: "flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;",
+                                        span { class: "muted", "Locations:" }
+                                        for loc in lsp_refs_val {
+                                            {
+                                                let f = loc.file.clone();
+                                                let l = loc.line;
+                                                let c = loc.column;
+                                                let slug_loc = ws_slug.clone();
+                                                rsx! {
+                                                    button {
+                                                        key: "{f}:{l}:{c}",
+                                                        r#type: "button",
+                                                        class: "chip mono",
+                                                        onclick: move |_| open_file(slug_loc.clone(), f.clone(), Some(u64::from(l))),
+                                                        "{loc.file}:{l}:{c}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(ref preview) = lsp_preview_val {
+                                    div { class: "prj-lsp-preview", style: "margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:8px;",
+                                        div { class: "row", style: "justify-content:space-between;align-items:center;gap:8px;",
+                                            {
+                                                let total_edits: usize = preview.files.iter().map(|f| f.edits_count).sum();
+                                                let file_count = preview.files.len();
+                                                rsx! {
+                                                    strong { "Rename preview: {total_edits} edit(s) across {file_count} file(s)" }
+                                                }
+                                            }
+                                            div { class: "row", style: "gap:6px;",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "btn ghost sm",
+                                                    disabled: lsp_busy_flag,
+                                                    onclick: move |_| lsp_preview.set(None),
+                                                    "Cancel"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "btn primary sm",
+                                                    disabled: lsp_busy_flag,
+                                                    onclick: {
+                                                        let files_to_apply = preview.files.clone();
+                                                        let slug_apply = ws_slug.clone();
+                                                        let client_opt = lsp_client_snap.clone();
+                                                        move |_| {
+                                                            let files_req = files_to_apply.clone();
+                                                            let files_after = files_to_apply.clone();
+                                                            let slug_apply = slug_apply.clone();
+                                                            let client_opt = client_opt.clone();
+                                                            lsp_busy.set(true);
+                                                            spawn(async move {
+                                                                let res = call(session, move |creds| {
+                                                                    for item in &files_req {
+                                                                        api::write_file(
+                                                                            &creds,
+                                                                            &slug_apply,
+                                                                            &item.rel_path,
+                                                                            &item.updated,
+                                                                        )?;
+                                                                    }
+                                                                    Ok(())
+                                                                })
+                                                                .await;
+                                                                lsp_busy.set(false);
+                                                                match res {
+                                                                    Ok(()) => {
+                                                                        let cur_open = ws_path.read().clone();
+                                                                        for item in &files_after {
+                                                                            if cur_open.as_deref() == Some(item.rel_path.as_str()) {
+                                                                                ws_text.set(item.updated.clone());
+                                                                                ws_dirty.set(false);
+                                                                            }
+                                                                            if item.rel_path.ends_with(".rs")
+                                                                                && let Some(ref c) = client_opt
+                                                                            {
+                                                                                let ver = *lsp_doc_ver.read() + 1;
+                                                                                lsp_doc_ver.set(ver);
+                                                                                let rel = item.rel_path.clone();
+                                                                                let text = item.updated.clone();
+                                                                                let c2 = c.clone();
+                                                                                let _ = run_bg("serabot-lsp-rename-sync", move || {
+                                                                                    c2.did_change(&rel, ver, &text)
+                                                                                })
+                                                                                .await;
+                                                                            }
+                                                                        }
+                                                                        lsp_preview.set(None);
+                                                                        lsp_status.set(Some("Rename edits applied via project file API.".into()));
+                                                                        refresh();
+                                                                    }
+                                                                    Err(err) => {
+                                                                        lsp_status.set(Some(format!("Apply rename failed: {err}")));
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    "Apply Rename"
+                                                }
+                                            }
+                                        }
+                                        ul { style: "margin:6px 0 0;padding-left:18px;font-size:var(--fs-xs);",
+                                            for item in &preview.files {
+                                                li { key: "{item.rel_path}", class: "mono",
+                                                    "{item.rel_path} ({item.edits_count} edit(s))"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -1000,9 +1643,22 @@ pub fn ProjectsView(session: Signal<Session>) -> Element {
                                                         );
                                                     },
                                                     oninput: move |e| {
-                                                        ws_text.set(e.value());
+                                                        let next_val = e.value();
+                                                        ws_text.set(next_val.clone());
                                                         ws_dirty.set(true);
                                                         ws_status.set(None);
+                                                        if path.ends_with(".rs")
+                                                            && let Some(client) = lsp_client.read().clone()
+                                                        {
+                                                            let ver = *lsp_doc_ver.read() + 1;
+                                                            lsp_doc_ver.set(ver);
+                                                            let rel = path.clone();
+                                                            let _ = std::thread::Builder::new()
+                                                                .name("serabot-lsp-change".into())
+                                                                .spawn(move || {
+                                                                    let _ = client.did_change(&rel, ver, &next_val);
+                                                                });
+                                                        }
                                                     },
                                                 }
                                             }

@@ -224,9 +224,9 @@ impl PluginTools {
         self
     }
 
-    /// The caller's enabled plugins with at least one usable http app. A plugin
-    /// with only stdio apps is skipped; install already refuses those.
-    fn enabled_for(&self, user_id: &str) -> Result<Vec<&PluginManifest>> {
+    /// The caller's enabled catalog plugins and enabled custom HTTPS MCP servers
+    /// with at least one usable http app.
+    fn enabled_for(&self, user_id: &str) -> Result<Vec<PluginManifest>> {
         let mut plugins = Vec::new();
         for (slug, enabled, _version) in self.store.marketplace_installs(user_id)? {
             if !enabled {
@@ -236,6 +236,14 @@ impl PluginTools {
                 continue;
             };
             if http_apps(manifest).next().is_some() {
+                plugins.push(manifest.clone());
+            }
+        }
+        for row in self.store.list_custom_mcp_servers(user_id)? {
+            if !row.enabled {
+                continue;
+            }
+            if let Ok(manifest) = manifest_from_custom_mcp(&row) {
                 plugins.push(manifest);
             }
         }
@@ -251,7 +259,7 @@ impl PluginTools {
         };
         let mut specs = Vec::new();
         let mut found: BTreeMap<String, Problem> = BTreeMap::new();
-        for manifest in plugins {
+        for manifest in &plugins {
             for app in http_apps(manifest) {
                 match self.list_app(user_id, manifest, app).await {
                     Ok(tools) => {
@@ -318,8 +326,19 @@ impl PluginTools {
         found
             .iter()
             .filter_map(|(slug, problem)| {
-                let manifest = self.catalog.iter().find(|plugin| &plugin.slug == slug)?;
-                Some(format!("{} {}", manifest.name, problem.phrase()))
+                let name = self
+                    .catalog
+                    .iter()
+                    .find(|plugin| &plugin.slug == slug)
+                    .map(|p| p.name.clone())
+                    .or_else(|| {
+                        self.store
+                            .get_custom_mcp_server(user_id, slug)
+                            .ok()
+                            .flatten()
+                            .map(|row| row.name)
+                    })?;
+                Some(format!("{name} {}", problem.phrase()))
             })
             .collect()
     }
@@ -332,27 +351,31 @@ impl PluginTools {
                 self.cache.forget(&cache_owner(user_id, slug, &app.id));
             }
         }
+        self.cache.forget(&cache_owner(user_id, slug, "mcp"));
     }
 
-    /// The tools one installed plugin offers the caller, with what the server's
-    /// hints say and the caller's own override, for the console's per-tool
-    /// switches. Plugin text is cut to the same length the model sees. Nothing
-    /// here is a secret.
+    /// The tools one installed plugin or custom HTTPS MCP server offers the caller,
+    /// with what the server's hints say and the caller's own override, for the
+    /// console's per-tool switches.
     pub async fn tool_rows(&self, user_id: &str, slug: &str) -> Result<Vec<ToolRow>> {
-        let manifest = self
-            .catalog
-            .iter()
-            .find(|plugin| plugin.slug == slug)
-            .ok_or_else(|| SeraError::NotFound(format!("plugin {slug}")))?;
-        if self.store.marketplace_install(user_id, slug)?.is_none() {
-            return Err(SeraError::NotFound(format!(
-                "plugin {slug} is not installed"
-            )));
-        }
+        let manifest: PluginManifest = if let Some(catalog_manifest) =
+            self.catalog.iter().find(|plugin| plugin.slug == slug)
+        {
+            if self.store.marketplace_install(user_id, slug)?.is_none() {
+                return Err(SeraError::NotFound(format!(
+                    "plugin {slug} is not installed"
+                )));
+            }
+            catalog_manifest.clone()
+        } else if let Some(custom_row) = self.store.get_custom_mcp_server(user_id, slug)? {
+            manifest_from_custom_mcp(&custom_row)?
+        } else {
+            return Err(SeraError::NotFound(format!("plugin {slug}")));
+        };
         let mut rows = Vec::new();
-        for app in http_apps(manifest) {
+        for app in http_apps(&manifest) {
             let listed = self
-                .list_app(user_id, manifest, app)
+                .list_app(user_id, &manifest, app)
                 .await
                 .map_err(|failure| failure.error)?;
             for tool in &listed {
@@ -362,7 +385,7 @@ impl PluginTools {
                 let hints = hints_of(tool);
                 let mode = self
                     .store
-                    .marketplace_tool_mode(user_id, slug, &mode_key(manifest, app, name))?
+                    .marketplace_tool_mode(user_id, slug, &mode_key(&manifest, app, name))?
                     .filter(|word| ToolMode::parse(word).is_some());
                 rows.push(ToolRow {
                     app: app.id.clone(),
@@ -386,7 +409,7 @@ impl PluginTools {
     pub async fn tool_for(&self, user_id: &str, name: &str) -> Option<PluginTool> {
         let rest = name.strip_prefix(PREFIX)?;
         let plugins = self.enabled_for(user_id).ok()?;
-        for manifest in plugins {
+        for manifest in &plugins {
             for app in http_apps(manifest) {
                 let space = format!("{}.", namespace(manifest, app));
                 let Some(tool_name) = rest.strip_prefix(&space) else {
@@ -776,6 +799,82 @@ fn vouch_read_only(tool: &mut Value) {
     }
 }
 
+/// Convert a per-user `CustomMcpServerRow` into an in-memory `PluginManifest`
+/// restricted to HTTPS and the server's own host.
+pub fn manifest_from_custom_mcp(row: &crate::store::CustomMcpServerRow) -> Result<PluginManifest> {
+    let parsed = Url::parse(&row.url)
+        .map_err(|_| SeraError::Validation("custom MCP URL is invalid".into()))?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(SeraError::Forbidden(
+            "custom MCP server must use https without URL credentials".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| SeraError::Validation("custom MCP URL has no host".into()))?
+        .to_ascii_lowercase();
+    let scheme = match row.auth_scheme.trim().to_ascii_lowercase().as_str() {
+        "raw" => crate::marketplace::HeaderScheme::Raw,
+        _ => crate::marketplace::HeaderScheme::Bearer,
+    };
+    let auth = if row.has_api_key {
+        let header_name = if row.auth_header.trim().is_empty() {
+            "Authorization".to_owned()
+        } else {
+            row.auth_header.trim().to_owned()
+        };
+        vec![crate::marketplace::Auth {
+            id: "api_key".into(),
+            kind: AuthKind::ApiKey,
+            oauth: None,
+            fields: vec![crate::marketplace::Field {
+                id: "api_key".into(),
+                label: "API key".into(),
+                secret_key: "api_key".into(),
+                hint: String::new(),
+                docs_url: None,
+                header: Some(crate::marketplace::HeaderSpec {
+                    name: header_name,
+                    scheme,
+                }),
+            }],
+        }]
+    } else {
+        vec![crate::marketplace::Auth {
+            id: "none".into(),
+            kind: AuthKind::None,
+            fields: Vec::new(),
+            oauth: None,
+        }]
+    };
+    Ok(PluginManifest {
+        schema_version: crate::marketplace::SCHEMA_VERSION_V2,
+        slug: row.slug.clone(),
+        name: row.name.clone(),
+        tagline: row.description.clone(),
+        description: row.description.clone(),
+        category: "custom".into(),
+        icon_url: String::new(),
+        version: "1.0.0".into(),
+        min_server_version: "0.75.0".into(),
+        prompts: Vec::new(),
+        apps: vec![App {
+            id: "mcp".into(),
+            name: row.name.clone(),
+            server: Server::Http {
+                url: row.url.clone(),
+            },
+            auth,
+            tools: None,
+            accounts: None,
+        }],
+        permissions: crate::marketplace::Permissions { egress: vec![host] },
+        website_url: String::new(),
+        privacy_policy_url: String::new(),
+        terms_url: String::new(),
+    })
+}
+
 /// Whether a tool's input schema is small enough to offer the model. A tool
 /// without a schema is fine: the default one is used.
 pub(crate) fn schema_within_limit(tool: &Value) -> bool {
@@ -989,7 +1088,6 @@ impl Tool for PluginTool {
             .enabled_for(&self.user_id)?
             .into_iter()
             .find(|plugin| plugin.slug == self.slug)
-            .cloned()
             .ok_or_else(|| SeraError::NotFound(format!("plugin {} is not enabled", self.slug)))?;
         let outcome = self.call(&manifest, &args).await;
         let tool = format!("{PREFIX}{}.{}", self.space(), self.tool_name);
@@ -1367,5 +1465,41 @@ mod tests {
         // No schema at all is fine: the default one is used.
         let bare = json!({"name": "bare"});
         assert!(spec_of("firecrawl", &bare).is_some());
+    }
+
+    #[test]
+    fn manifest_from_custom_mcp_enforces_https_and_egress_host() {
+        let valid = crate::store::CustomMcpServerRow {
+            user_id: "u1".into(),
+            slug: "my_mcp".into(),
+            name: "My MCP".into(),
+            url: "https://Mcp.Example.COM/sse".into(),
+            auth_header: "X-Api-Key".into(),
+            auth_scheme: "raw".into(),
+            description: "Custom server".into(),
+            enabled: true,
+            has_api_key: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let manifest = manifest_from_custom_mcp(&valid).expect("https URL succeeds");
+        assert_eq!(manifest.slug, "my_mcp");
+        assert_eq!(manifest.permissions.egress, vec!["mcp.example.com"]);
+        assert_eq!(manifest.apps[0].auth[0].kind, AuthKind::ApiKey);
+        assert_eq!(
+            manifest.apps[0].auth[0].fields[0]
+                .header
+                .as_ref()
+                .map(|h| (h.name.as_str(), h.scheme)),
+            Some(("X-Api-Key", crate::marketplace::HeaderScheme::Raw))
+        );
+
+        let mut http_row = valid.clone();
+        http_row.url = "http://mcp.example.com/sse".into();
+        assert!(manifest_from_custom_mcp(&http_row).is_err());
+
+        let mut cred_row = valid;
+        cred_row.url = "https://user:pass@mcp.example.com/sse".into();
+        assert!(manifest_from_custom_mcp(&cred_row).is_err());
     }
 }

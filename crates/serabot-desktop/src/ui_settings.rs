@@ -704,16 +704,23 @@ fn LifecycleSection(session: Signal<Session>, id: String) -> Element {
 #[component]
 fn AdvancedSection(session: Signal<Session>, id: String) -> Element {
     let mut session = session;
-    let (detail, bot) = {
+    let (detail, bot, strict_tools, packs, hydrated) = {
         let s = session.read();
         (
             s.state.bot_details.get(&id).cloned(),
             s.state.listed_bots.iter().find(|bot| bot.id == id).cloned(),
+            s.bot_settings.draft.strict_tools,
+            s.bot_settings.draft.packs.clone(),
+            s.bot_settings.hydrated,
         )
     };
     let enabled = bot.as_ref().is_some_and(|bot| bot.enabled);
     let live = bot.as_ref().is_some_and(|bot| bot.live);
     let is_main = bot.as_ref().is_some_and(|bot| bot.role == "orchestrator");
+    const KNOWN_PACKS: &[&str] = &[
+        "office", "browser", "mail", "social", "image", "local", "cloud", "projects", "jobs",
+        "python", "custom",
+    ];
     rsx! {
         details { class: "advanced",
             summary { "Advanced" }
@@ -765,6 +772,55 @@ fn AdvancedSection(session: Signal<Session>, id: String) -> Element {
                     div { class: "kv-row",
                         span { class: "kv-key", "Files made" }
                         span { class: "kv-val", "{detail.artifact_count}" }
+                    }
+                }
+                div { class: "field",
+                    label { class: "row",
+                        input {
+                            r#type: "checkbox",
+                            checked: strict_tools,
+                            disabled: !hydrated,
+                            onchange: move |event| {
+                                let mut s = session.write();
+                                s.bot_settings.draft.strict_tools = event.checked();
+                                s.bot_settings.error = None;
+                                s.bot_settings.notice = None;
+                            },
+                        }
+                        span { class: "field-label", "Strict tools only" }
+                    }
+                    span { class: "hint", "When enabled, shared and auto-loaded tools are omitted; only listed tools and the explicitly enabled packs below are offered." }
+                }
+                div { class: "field",
+                    span { class: "field-label", "Always-loaded tool packs" }
+                    span { class: "hint", "Attach suites to load immediately on every turn for this bot." }
+                    div { class: "chips",
+                        for pack in KNOWN_PACKS {
+                            {
+                                let active = packs.iter().any(|p| p == pack);
+                                let pack_id = (*pack).to_owned();
+                                rsx! {
+                                    button {
+                                        key: "{pack}",
+                                        r#type: "button",
+                                        disabled: !hydrated,
+                                        class: if active { "chip-toggle on" } else { "chip-toggle" },
+                                        "aria-pressed": if active { "true" } else { "false" },
+                                        onclick: move |_| {
+                                            let mut s = session.write();
+                                            if let Some(pos) = s.bot_settings.draft.packs.iter().position(|p| p == &pack_id) {
+                                                s.bot_settings.draft.packs.remove(pos);
+                                            } else {
+                                                s.bot_settings.draft.packs.push(pack_id.clone());
+                                            }
+                                            s.bot_settings.error = None;
+                                            s.bot_settings.notice = None;
+                                        },
+                                        "{pack}"
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 div { class: "field",

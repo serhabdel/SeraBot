@@ -22,6 +22,7 @@ pub mod composio_mcp;
 pub mod config;
 pub mod connectors;
 pub mod costs;
+pub mod custom_tools;
 pub mod deck;
 #[cfg(feature = "pptx")]
 pub mod deck_pptx;
@@ -92,6 +93,7 @@ pub mod pptx_ops;
 pub mod profiles;
 pub mod projects;
 pub mod providers;
+pub mod python_runtime;
 pub mod relay_net;
 pub mod reliability;
 pub mod render;

@@ -24,12 +24,19 @@ const MAX_ACTIVE: usize = 200;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Routine {
     pub name: String,
+    pub kind: String,
     pub enabled: bool,
     pub next_run_at: String,
     pub last_run_for: Option<String>,
-    /// Daily time (`HH:MM`) when present in server config.
+    /// Daily/weekly local time (`HH:MM`) when present in server config.
     pub time: Option<String>,
     pub timezone: Option<String>,
+    /// Optional weekday list (`mon`, `tue`, ...) when `kind == "weekly"`.
+    pub days: Vec<String>,
+    /// Optional repeat cadence in minutes when `kind == "interval"`.
+    pub interval_minutes: Option<i64>,
+    /// Target bot id when configured (custom_* routines).
+    pub bot: Option<String>,
     /// Optional display label from `config.label`.
     pub label: Option<String>,
     /// Optional custom instructions/prompt from `config.prompt`.
@@ -111,11 +118,26 @@ fn opt_str(value: &Value, key: &str, max: usize) -> Option<String> {
 
 fn parse_routine(row: &Value) -> Option<Routine> {
     let name = clean(row, "name", MAX_NAME)?;
+    let kind = clean(row, "kind", 32).unwrap_or_else(|| "daily".into());
     let enabled = row.get("enabled")?.as_bool()?;
     let next_run_at = clean(row, "next_run_at", MAX_TIME).unwrap_or_default();
     let config = row.get("config").unwrap_or(&Value::Null);
+    let days = config
+        .get("days")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .take(7)
+                .collect()
+        })
+        .unwrap_or_default();
+    let interval_minutes = config.get("interval_minutes").and_then(Value::as_i64);
     Some(Routine {
         name,
+        kind,
         enabled,
         next_run_at,
         last_run_for: opt_str(row, "last_run_for", MAX_TIME),
@@ -128,6 +150,9 @@ fn parse_routine(row: &Value) -> Option<Routine> {
             .or_else(|| config.get("tz"))
             .and_then(|v| v.as_str())
             .map(|s| s.chars().take(64).collect()),
+        days,
+        interval_minutes,
+        bot: opt_str(config, "bot", MAX_NAME),
         label: opt_str(config, "label", MAX_LABEL),
         prompt: opt_str(config, "prompt", MAX_PROMPT),
     })
@@ -432,6 +457,46 @@ pub fn format_human_schedule(time: Option<&str>, timezone: Option<&str>) -> Stri
     }
 }
 
+/// Format full human schedule including `kind`, `days`, `interval_minutes`, `time`, and `timezone`.
+pub fn format_routine_schedule(routine: &Routine) -> String {
+    let tz = routine
+        .timezone
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let clean_time = routine
+        .time
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let base = match routine.kind.trim().to_ascii_lowercase().as_str() {
+        "interval" => {
+            let mins = routine.interval_minutes.unwrap_or(60).max(15);
+            format!("Every {mins} min")
+        }
+        "weekdays" => match clean_time {
+            Some(t) => format!("Weekdays at {t}"),
+            None => "Weekdays".into(),
+        },
+        "weekly" => {
+            let day_label = if routine.days.is_empty() {
+                "Mon".to_owned()
+            } else {
+                routine.days.join(", ")
+            };
+            match clean_time {
+                Some(t) => format!("Weekly ({day_label}) at {t}"),
+                None => format!("Weekly ({day_label})"),
+            }
+        }
+        _ => return format_human_schedule(clean_time, tz),
+    };
+    match tz {
+        Some(tz) => format!("{base} \u{b7} {tz}"),
+        None => base,
+    }
+}
+
 /// Validate a 24-hour `HH:MM` routine time string.
 pub fn is_valid_routine_time(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -455,7 +520,7 @@ pub fn is_valid_timezone_name(raw: &str) -> bool {
         && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// Human-friendly title for a routine slot (`morning_brief` / `watch_0` -> readable fallback).
+/// Human-friendly title for a routine slot (`morning_brief` / `watch_0` / `custom_*`).
 pub fn routine_display_title(routine: &Routine) -> String {
     if let Some(lbl) = routine
         .label
@@ -475,6 +540,9 @@ pub fn routine_display_title(routine: &Routine) -> String {
     {
         return format!("Watch Schedule #{}", num + 1);
     }
+    if let Some(slug) = routine.name.strip_prefix("custom_") {
+        return format!("Custom: {slug}");
+    }
     routine.name.clone()
 }
 
@@ -487,14 +555,28 @@ pub fn slot_display_label(slot: &str) -> String {
         .and_then(|s| s.parse::<usize>().ok())
     {
         format!("{slot} (Watch slot #{})", num + 1)
+    } else if slot.starts_with("custom_") {
+        format!("{slot} (Custom routine)")
     } else {
         slot.to_owned()
     }
 }
 
-/// Which bot runs a given routine (`morning_brief` and `watch_*` both run under `watcher` on the server).
-pub fn routine_bot_id(_routine: &Routine) -> &'static str {
-    "watcher"
+/// Which bot runs a given routine (`custom_*` targets its configured bot or `main`; others run `watcher`).
+pub fn routine_bot_id(routine: &Routine) -> &str {
+    if let Some(bot) = routine
+        .bot
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return bot;
+    }
+    if routine.name.starts_with("custom_") {
+        "main"
+    } else {
+        "watcher"
+    }
 }
 
 /// Status badge for a scheduled routine.
@@ -502,7 +584,7 @@ pub fn routine_status(routine: &Routine, sources: &[MonitoringSource]) -> Workfl
     if !routine.enabled {
         return WorkflowStatus::Paused;
     }
-    if routine.name != "morning_brief"
+    if routine.name.starts_with("watch_")
         && sources
             .iter()
             .any(|s| s.enabled && s.last_run.as_ref().is_some_and(|r| !r.ok))
@@ -800,7 +882,9 @@ pub fn build_routine_graph(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(timezone_fallback);
-    let schedule_text = if tz.is_empty() {
+    let schedule_text = if routine.name.starts_with("custom_") {
+        format_routine_schedule(routine)
+    } else if tz.is_empty() {
         time.to_owned()
     } else {
         format!("{time} {tz}")
@@ -849,6 +933,41 @@ pub fn build_routine_graph(
                 id: "bot".into(),
                 kind: WorkflowNodeKind::Bot,
                 title: "Brief Digest Synthesizer".into(),
+                subtitle: prompt_sub,
+                badge: "Agent".into(),
+                status: base_status,
+            },
+            WorkflowNode {
+                id: "output".into(),
+                kind: WorkflowNodeKind::Output,
+                title: "Delivery".into(),
+                subtitle: "Chat + Telegram".into(),
+                badge: "Output".into(),
+                status: base_status,
+            },
+        ]
+    } else if routine.name.starts_with("custom_") {
+        let prompt_sub = routine
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| short_id(s, 48))
+            .unwrap_or_else(|| "Custom routine prompt".into());
+        let bot_label = routine_bot_id(routine);
+        vec![
+            WorkflowNode {
+                id: "trigger".into(),
+                kind: WorkflowNodeKind::Trigger,
+                title: format!("Schedule ({})", routine.kind),
+                subtitle: schedule_text.clone(),
+                badge: "Cron".into(),
+                status: base_status,
+            },
+            WorkflowNode {
+                id: "bot".into(),
+                kind: WorkflowNodeKind::Bot,
+                title: format!("Bot: {bot_label}"),
                 subtitle: prompt_sub,
                 badge: "Agent".into(),
                 status: base_status,
@@ -1285,11 +1404,15 @@ mod tests {
 
         let brief = Routine {
             name: "morning_brief".into(),
+            kind: "daily".into(),
             enabled: true,
             next_run_at: "2026-11-10T07:00:00Z".into(),
             last_run_for: None,
             time: Some("07:00".into()),
             timezone: None,
+            days: Vec::new(),
+            interval_minutes: None,
+            bot: None,
             label: None,
             prompt: None,
         };
@@ -1304,11 +1427,15 @@ mod tests {
 
         let watch = Routine {
             name: "watch_0".into(),
+            kind: "daily".into(),
             enabled: true,
             next_run_at: "2026-11-10T10:00:00Z".into(),
             last_run_for: None,
             time: Some("10:00".into()),
             timezone: Some("Europe/Paris".into()),
+            days: Vec::new(),
+            interval_minutes: None,
+            bot: None,
             label: Some("Tender Watch".into()),
             prompt: Some("Flag procurement deadlines".into()),
         };
@@ -1396,11 +1523,15 @@ mod tests {
 
         let brief = Routine {
             name: "morning_brief".into(),
+            kind: "daily".into(),
             enabled: true,
             next_run_at: String::new(),
             last_run_for: None,
             time: Some("07:30".into()),
             timezone: None,
+            days: Vec::new(),
+            interval_minutes: None,
+            bot: None,
             label: None,
             prompt: None,
         };
@@ -1409,11 +1540,15 @@ mod tests {
 
         let watch = Routine {
             name: "watch_0".into(),
+            kind: "daily".into(),
             enabled: true,
             next_run_at: String::new(),
             last_run_for: None,
             time: None,
             timezone: None,
+            days: Vec::new(),
+            interval_minutes: None,
+            bot: None,
             label: None,
             prompt: None,
         };
@@ -1426,31 +1561,43 @@ mod tests {
         let now = epoch_secs("2026-11-10T06:00:00Z").unwrap();
         let brief = Routine {
             name: "morning_brief".into(),
+            kind: "daily".into(),
             enabled: true,
             next_run_at: "2026-11-10T07:00:00Z".into(),
             last_run_for: Some("2026-11-09".into()),
             time: Some("07:00".into()),
             timezone: Some("UTC".into()),
+            days: Vec::new(),
+            interval_minutes: None,
+            bot: None,
             label: None,
             prompt: None,
         };
         let watch = Routine {
             name: "watch_0".into(),
+            kind: "daily".into(),
             enabled: true,
             next_run_at: "2026-11-10T10:00:00Z".into(),
             last_run_for: None,
             time: Some("10:00".into()),
             timezone: Some("UTC".into()),
+            days: Vec::new(),
+            interval_minutes: None,
+            bot: None,
             label: Some("Tenders".into()),
             prompt: None,
         };
         let paused = Routine {
             name: "watch_1".into(),
+            kind: "daily".into(),
             enabled: false,
             next_run_at: "2026-11-10T12:00:00Z".into(),
             last_run_for: None,
             time: None,
             timezone: None,
+            days: Vec::new(),
+            interval_minutes: None,
+            bot: None,
             label: None,
             prompt: None,
         };
@@ -1541,5 +1688,59 @@ mod tests {
         assert_eq!(history[1].status, WorkflowStatus::Failed);
         assert_eq!(history[2].title, "Morning Brief");
         assert_eq!(history[2].status, WorkflowStatus::Complete);
+    }
+
+    #[test]
+    fn parses_and_formats_custom_routine_schedules() {
+        let payload = serde_json::json!({
+            "routines": [
+                {
+                    "name": "custom_audit",
+                    "kind": "weekly",
+                    "enabled": true,
+                    "next_run_at": "2026-11-12T09:00:00Z",
+                    "config": {
+                        "time": "09:00",
+                        "timezone": "UTC",
+                        "days": ["mon", "thu"],
+                        "bot": "analyst",
+                        "label": "Weekly Ledger",
+                        "prompt": "Check ledgers"
+                    }
+                },
+                {
+                    "name": "custom_ping",
+                    "kind": "interval",
+                    "enabled": true,
+                    "next_run_at": "2026-11-12T09:30:00Z",
+                    "config": {
+                        "interval_minutes": 30,
+                        "timezone": "Europe/Paris",
+                        "prompt": "Ping status"
+                    }
+                }
+            ]
+        });
+        let parsed = parse_routines(&payload).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].kind, "weekly");
+        assert_eq!(parsed[0].days, vec!["mon", "thu"]);
+        assert_eq!(routine_bot_id(&parsed[0]), "analyst");
+        assert_eq!(
+            format_routine_schedule(&parsed[0]),
+            "Weekly (mon, thu) at 09:00 \u{b7} UTC"
+        );
+        assert_eq!(routine_display_title(&parsed[0]), "Weekly Ledger");
+        assert!(build_routine_graph(&parsed[0], &[], "UTC").nodes.len() == 3);
+
+        assert_eq!(parsed[1].kind, "interval");
+        assert_eq!(parsed[1].interval_minutes, Some(30));
+        assert_eq!(routine_bot_id(&parsed[1]), "main");
+        assert_eq!(
+            format_routine_schedule(&parsed[1]),
+            "Every 30 min \u{b7} Europe/Paris"
+        );
+        assert_eq!(routine_display_title(&parsed[1]), "Custom: ping");
+        assert_eq!(routine_status(&parsed[1], &[]), WorkflowStatus::Active);
     }
 }

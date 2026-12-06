@@ -69,6 +69,9 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "mail_flag",
     "mail_move",
     "mail_delete",
+    // 0.75.0: persisting or deleting reusable custom tools requires owner approval.
+    "custom_tool_save",
+    "custom_tool_delete",
     // 0.64: `whatsapp_link_send` is not here. It only reaches the member's own
     // allowed chats, under per-minute and daily caps (owner decision).
 ];
@@ -334,6 +337,8 @@ pub struct Gateway {
     plugins: Option<PluginTools>,
     /// The native GitHub connector's tools (`github.<tool>`), per user.
     github: Option<GithubConnector>,
+    /// Per-user Custom Tools Studio tools (`custom.<slug>`), v0.75.0.
+    custom_tools: Option<crate::custom_tools::CustomTools>,
 }
 
 impl Gateway {
@@ -355,6 +360,7 @@ impl Gateway {
             resolved: Arc::default(),
             plugins: None,
             github: None,
+            custom_tools: None,
         }
     }
 
@@ -370,20 +376,56 @@ impl Gateway {
         self
     }
 
-    /// Specs for the user's enabled plugin tools and native GitHub tools. Each
-    /// one is also added to `context.allowed_tools`, so the turn and any
-    /// approval resume can run it. Empty when no runtime is wired.
+    /// Serve user-defined Custom Tools Studio tools (`custom.<slug>`).
+    pub fn with_custom_tools(mut self, custom_tools: crate::custom_tools::CustomTools) -> Self {
+        self.custom_tools = Some(custom_tools);
+        self
+    }
+
+    /// The custom tools runtime, when wired.
+    pub fn custom_tools(&self) -> Option<&crate::custom_tools::CustomTools> {
+        self.custom_tools.as_ref()
+    }
+
+    /// Specs for the user's enabled plugin, native GitHub, and custom tools.
+    /// Each returned spec is added to `context.allowed_tools`.
     pub async fn enable_plugin_tools(&self, context: &mut ToolContext) -> Vec<ToolSpec> {
-        let mut specs = match &self.plugins {
+        self.enable_plugin_tools_scoped(context, false, &std::collections::BTreeSet::new())
+            .await
+    }
+
+    /// Scoped variant of [`Gateway::enable_plugin_tools`] honoring `strict_tools`
+    /// and preloaded `active_packs` (`"custom"`).
+    pub async fn enable_plugin_tools_scoped(
+        &self,
+        context: &mut ToolContext,
+        strict_tools: bool,
+        active_packs: &std::collections::BTreeSet<String>,
+    ) -> Vec<ToolSpec> {
+        let mut raw_plugin_specs = match &self.plugins {
             Some(plugins) => plugins.specs_for(&context.user_id).await,
             None => Vec::new(),
         };
         if let Some(github) = &self.github {
-            specs.extend(github.specs_for(&context.user_id).await);
+            raw_plugin_specs.extend(github.specs_for(&context.user_id).await);
         }
-        context
-            .allowed_tools
-            .extend(specs.iter().map(|spec| spec.name.clone()));
+        let mut specs = Vec::new();
+        for spec in raw_plugin_specs {
+            if !strict_tools || context.allowed_tools.contains(&spec.name) {
+                context.allowed_tools.insert(spec.name.clone());
+                specs.push(spec);
+            }
+        }
+        if let Some(custom) = &self.custom_tools {
+            let custom_pack_active = active_packs.contains("custom");
+            for spec in custom.specs_for(&context.user_id) {
+                if !strict_tools || custom_pack_active || context.allowed_tools.contains(&spec.name)
+                {
+                    context.allowed_tools.insert(spec.name.clone());
+                    specs.push(spec);
+                }
+            }
+        }
         specs
     }
 
@@ -407,11 +449,17 @@ impl Gateway {
         notes
     }
 
-    /// The tool for `name`: a registered tool, or for a `plugin.` name, the
-    /// caller's enabled plugin tool. Nothing else resolves.
+    /// The tool for `name`: a registered tool, a user's `custom.<slug>` tool,
+    /// a `github.*` connector tool, or an enabled `plugin.` tool.
     async fn resolve_tool(&self, name: &str, user_id: &str) -> Option<Arc<dyn Tool>> {
         if let Some(tool) = self.registry.get(name) {
             return Some(tool);
+        }
+        if let Some(custom) = &self.custom_tools
+            && name.starts_with(crate::custom_tools::CUSTOM_TOOL_PREFIX)
+        {
+            let tool = custom.tool_for(user_id, name)?;
+            return Some(Arc::new(tool));
         }
         if let Some(github) = &self.github
             && name.starts_with(GITHUB_PREFIX)

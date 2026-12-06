@@ -603,6 +603,23 @@ pub fn retry_duplicates(rows: &[(bool, &str, usize)]) -> Vec<bool> {
     hidden
 }
 
+/// Timestamps of the visible transcript rows after stripping `retry_duplicates`,
+/// keeping inline cards, route switches, and compaction notices aligned 1:1
+/// with `row_views` even when duplicate sends were collapsed.
+pub fn deduped_message_times<'a>(
+    rows: impl IntoIterator<Item = (bool, &'a str, usize, &'a str)>,
+) -> Vec<String> {
+    let items: Vec<(bool, &'a str, usize, &'a str)> = rows.into_iter().collect();
+    let pairs: Vec<(bool, &str, usize)> = items.iter().map(|&(u, t, f, _)| (u, t, f)).collect();
+    let hidden = retry_duplicates(&pairs);
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, _)| !hidden[*idx])
+        .map(|(_, (_, _, _, created_at))| created_at.to_owned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     fn synthetic(id: &str, text: &str) -> crate::Message {
@@ -1043,5 +1060,22 @@ mod tests {
         ];
         assert!(retry_duplicates(&rows).iter().all(|h| !h));
         assert!(retry_duplicates(&[]).is_empty());
+    }
+
+    #[test]
+    fn deduped_message_times_matches_visible_rows() {
+        let rows = [
+            (true, "hello", 0, "2026-11-15T10:00:00Z"),
+            (true, "hello", 0, "2026-11-15T10:00:05Z"),
+            (false, "reply", 0, "2026-11-15T10:00:10Z"),
+        ];
+        let times = deduped_message_times(rows);
+        assert_eq!(
+            times,
+            vec![
+                "2026-11-15T10:00:05Z".to_owned(),
+                "2026-11-15T10:00:10Z".to_owned(),
+            ]
+        );
     }
 }

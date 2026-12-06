@@ -113,6 +113,7 @@ pub const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     builtin_skill!("office", "docx"),
     builtin_skill!("office", "pdf"),
     builtin_skill!("office", "pptx"),
+    builtin_skill!("office", "python-workspace"),
     builtin_skill!("office", "xlsx"),
 ];
 
@@ -188,6 +189,6 @@ mod tests {
             "duplicate builtin skill"
         );
         assert_eq!(embedded, on_disk, "BUILTIN_SKILLS out of sync with skills/");
-        assert_eq!(BUILTIN_SKILLS.len(), 40);
+        assert_eq!(BUILTIN_SKILLS.len(), 41);
     }
 }

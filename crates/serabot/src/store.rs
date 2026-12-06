@@ -96,6 +96,7 @@ const MIGRATION_54: &str = include_str!("../migrations/0054_pinned_messages.sql"
 const MIGRATION_55: &str = include_str!("../migrations/0055_fts_and_productivity.sql");
 const MIGRATION_56: &str = include_str!("../migrations/0056_memory_scope_and_workspace.sql");
 const MIGRATION_57: &str = include_str!("../migrations/0057_invite_management.sql");
+const MIGRATION_58: &str = include_str!("../migrations/0058_custom_tools_and_mcp.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -435,10 +436,67 @@ impl TelegramBinding {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RoutineRow {
     pub name: String,
+    pub kind: String,
     pub enabled: bool,
     pub next_run_at: String,
     pub last_run_for: Option<String>,
     pub config: Value,
+}
+
+/// One user-owned custom tool definition (`custom_tools`, v0.75.0).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct CustomToolRow {
+    pub user_id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    pub config: Value,
+    pub parameters_schema: Value,
+    pub read_only: bool,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct CustomToolUpsert {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    pub config: Value,
+    pub parameters_schema: Value,
+    pub read_only: bool,
+    pub enabled: bool,
+}
+
+/// One user-owned custom HTTPS MCP server (`custom_mcp_servers`, v0.75.0).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct CustomMcpServerRow {
+    pub user_id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub url: String,
+    pub auth_header: String,
+    pub auth_scheme: String,
+    pub has_api_key: bool,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct CustomMcpServerUpsert {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub url: String,
+    pub auth_header: String,
+    pub auth_scheme: String,
+    pub has_api_key: bool,
+    pub enabled: bool,
 }
 
 /// Default user turns between memory refreshes for a bot.
@@ -1060,6 +1118,10 @@ impl Store {
             )?;
             let _ = MIGRATION_57;
             connection.pragma_update(None, "user_version", 57)?;
+        }
+        if version < 58 {
+            connection.execute_batch(MIGRATION_58)?;
+            connection.pragma_update(None, "user_version", 58)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
@@ -4427,16 +4489,17 @@ impl Store {
     pub fn list_routines(&self, user_id: &str) -> Result<Vec<RoutineRow>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT name, enabled, next_run_at, last_run_for, config_json
+            "SELECT name, kind, enabled, next_run_at, last_run_for, config_json
              FROM routines WHERE user_id = ?1 ORDER BY name ASC",
         )?;
         let rows = statement.query_map(params![user_id], |row| {
             Ok(RoutineRow {
                 name: row.get(0)?,
-                enabled: row.get::<_, i64>(1)? != 0,
-                next_run_at: row.get(2)?,
-                last_run_for: row.get(3)?,
-                config: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or(Value::Null),
+                kind: row.get(1)?,
+                enabled: row.get::<_, i64>(2)? != 0,
+                next_run_at: row.get(3)?,
+                last_run_for: row.get(4)?,
+                config: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or(Value::Null),
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -4480,6 +4543,50 @@ impl Store {
                 map.remove("prompt");
             } else {
                 map.insert("prompt".to_owned(), Value::String(trimmed.to_owned()));
+            }
+        }
+        let updated = Value::Object(map).to_string();
+        let now_string = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        connection.execute(
+            "UPDATE routines SET config_json = ?1, updated_at = ?2 WHERE name = ?3 AND user_id = ?4",
+            params![updated, now_string, name, user_id],
+        )?;
+        Ok(())
+    }
+
+    /// Update optional `label`, `prompt`, and `bot` metadata inside a routine's `config_json`.
+    /// Empty strings clear the corresponding field.
+    pub fn update_routine_custom_fields(
+        &self,
+        user_id: &str,
+        name: &str,
+        label: Option<&str>,
+        prompt: Option<&str>,
+        bot: Option<&str>,
+    ) -> Result<()> {
+        let connection = self.connection()?;
+        let existing: Option<String> = connection
+            .query_row(
+                "SELECT config_json FROM routines WHERE name = ?1 AND user_id = ?2",
+                params![name, user_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(raw) = existing else {
+            return Err(SeraError::NotFound(format!("routine {name}")));
+        };
+        let mut map = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        for (field, val) in [("label", label), ("prompt", prompt), ("bot", bot)] {
+            if let Some(value) = val {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    map.remove(field);
+                } else {
+                    map.insert(field.to_owned(), Value::String(trimmed.to_owned()));
+                }
             }
         }
         let updated = Value::Object(map).to_string();
@@ -7741,6 +7848,228 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// All custom tools owned by `user_id`, ordered alphabetically by slug.
+    pub fn list_custom_tools(&self, user_id: &str) -> Result<Vec<CustomToolRow>> {
+        let connection = self.connection()?;
+        let mut stmt = connection.prepare(
+            "SELECT user_id, slug, name, description, kind, config_json,
+                    parameters_schema_json, read_only, enabled, created_at, updated_at
+             FROM custom_tools
+             WHERE user_id = ?1
+             ORDER BY slug ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], custom_tool_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_custom_tool(&self, user_id: &str, slug: &str) -> Result<Option<CustomToolRow>> {
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT user_id, slug, name, description, kind, config_json,
+                        parameters_schema_json, read_only, enabled, created_at, updated_at
+                 FROM custom_tools
+                 WHERE user_id = ?1 AND slug = ?2",
+                params![user_id, slug],
+                custom_tool_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn count_custom_tools(&self, user_id: &str) -> Result<usize> {
+        let connection = self.connection()?;
+        let count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM custom_tools WHERE user_id = ?1",
+            params![user_id],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    pub fn upsert_custom_tool(
+        &self,
+        user_id: &str,
+        item: &CustomToolUpsert,
+    ) -> Result<CustomToolRow> {
+        let connection = self.connection()?;
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let cfg_json = serde_json::to_string(&item.config)?;
+        let schema_json = serde_json::to_string(&item.parameters_schema)?;
+        connection.execute(
+            "INSERT INTO custom_tools(
+                user_id, slug, name, description, kind, config_json,
+                parameters_schema_json, read_only, enabled, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+             ON CONFLICT(user_id, slug) DO UPDATE SET
+                 name = excluded.name,
+                 description = excluded.description,
+                 kind = excluded.kind,
+                 config_json = excluded.config_json,
+                 parameters_schema_json = excluded.parameters_schema_json,
+                 read_only = excluded.read_only,
+                 enabled = excluded.enabled,
+                 updated_at = excluded.updated_at",
+            params![
+                user_id,
+                item.slug,
+                item.name,
+                item.description,
+                item.kind,
+                cfg_json,
+                schema_json,
+                item.read_only as i64,
+                item.enabled as i64,
+                now,
+            ],
+        )?;
+        drop(connection);
+        self.get_custom_tool(user_id, &item.slug)?
+            .ok_or_else(|| SeraError::Internal("custom tool row disappeared after upsert".into()))
+    }
+
+    pub fn delete_custom_tool(&self, user_id: &str, slug: &str) -> Result<bool> {
+        let connection = self.connection()?;
+        let affected = connection.execute(
+            "DELETE FROM custom_tools WHERE user_id = ?1 AND slug = ?2",
+            params![user_id, slug],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// All custom HTTPS MCP servers owned by `user_id`, ordered alphabetically by slug.
+    pub fn list_custom_mcp_servers(&self, user_id: &str) -> Result<Vec<CustomMcpServerRow>> {
+        let connection = self.connection()?;
+        let mut stmt = connection.prepare(
+            "SELECT user_id, slug, name, description, url, auth_header, auth_scheme,
+                    has_api_key, enabled, created_at, updated_at
+             FROM custom_mcp_servers
+             WHERE user_id = ?1
+             ORDER BY slug ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], custom_mcp_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_custom_mcp_server(
+        &self,
+        user_id: &str,
+        slug: &str,
+    ) -> Result<Option<CustomMcpServerRow>> {
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT user_id, slug, name, description, url, auth_header, auth_scheme,
+                        has_api_key, enabled, created_at, updated_at
+                 FROM custom_mcp_servers
+                 WHERE user_id = ?1 AND slug = ?2",
+                params![user_id, slug],
+                custom_mcp_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn count_custom_mcp_servers(&self, user_id: &str) -> Result<usize> {
+        let connection = self.connection()?;
+        let count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM custom_mcp_servers WHERE user_id = ?1",
+            params![user_id],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    pub fn upsert_custom_mcp_server(
+        &self,
+        user_id: &str,
+        item: &CustomMcpServerUpsert,
+    ) -> Result<CustomMcpServerRow> {
+        let connection = self.connection()?;
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        connection.execute(
+            "INSERT INTO custom_mcp_servers(
+                user_id, slug, name, description, url, auth_header, auth_scheme,
+                has_api_key, enabled, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+             ON CONFLICT(user_id, slug) DO UPDATE SET
+                 name = excluded.name,
+                 description = excluded.description,
+                 url = excluded.url,
+                 auth_header = excluded.auth_header,
+                 auth_scheme = excluded.auth_scheme,
+                 has_api_key = excluded.has_api_key,
+                 enabled = excluded.enabled,
+                 updated_at = excluded.updated_at",
+            params![
+                user_id,
+                item.slug,
+                item.name,
+                item.description,
+                item.url,
+                item.auth_header,
+                item.auth_scheme,
+                item.has_api_key as i64,
+                item.enabled as i64,
+                now,
+            ],
+        )?;
+        drop(connection);
+        self.get_custom_mcp_server(user_id, &item.slug)?
+            .ok_or_else(|| SeraError::Internal("custom MCP server row disappeared".into()))
+    }
+
+    pub fn delete_custom_mcp_server(&self, user_id: &str, slug: &str) -> Result<bool> {
+        let connection = self.connection()?;
+        let affected = connection.execute(
+            "DELETE FROM custom_mcp_servers WHERE user_id = ?1 AND slug = ?2",
+            params![user_id, slug],
+        )?;
+        Ok(affected > 0)
+    }
+}
+
+fn custom_tool_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomToolRow> {
+    let cfg_str: String = row.get(5)?;
+    let schema_str: String = row.get(6)?;
+    Ok(CustomToolRow {
+        user_id: row.get(0)?,
+        slug: row.get(1)?,
+        name: row.get(2)?,
+        description: row.get(3)?,
+        kind: row.get(4)?,
+        config: serde_json::from_str(&cfg_str).unwrap_or(Value::Null),
+        parameters_schema: serde_json::from_str(&schema_str).unwrap_or(Value::Null),
+        read_only: row.get::<_, i64>(7)? != 0,
+        enabled: row.get::<_, i64>(8)? != 0,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
+fn custom_mcp_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomMcpServerRow> {
+    Ok(CustomMcpServerRow {
+        user_id: row.get(0)?,
+        slug: row.get(1)?,
+        name: row.get(2)?,
+        description: row.get(3)?,
+        url: row.get(4)?,
+        auth_header: row.get(5)?,
+        auth_scheme: row.get(6)?,
+        has_api_key: row.get::<_, i64>(7)? != 0,
+        enabled: row.get::<_, i64>(8)? != 0,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
 }
 
 #[cfg(test)]
@@ -8560,7 +8889,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 57);
+        assert_eq!(version, 58);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -8625,7 +8954,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 57);
+        assert_eq!(version, 58);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -8699,7 +9028,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 57);
+        assert_eq!(version, 58);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -8788,7 +9117,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 57);
+        assert_eq!(version, 58);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -8919,7 +9248,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 57);
+        assert_eq!(version, 58);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -9074,7 +9403,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 57);
+        assert_eq!(version, 58);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.
@@ -11478,5 +11807,72 @@ mod tests {
         assert!(!store.delete_indexed_document(&bob.id, "doc-1").unwrap());
         assert!(store.delete_indexed_document(&alice.id, "doc-1").unwrap());
         assert!(store.list_indexed_documents(&alice.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migration_58_custom_tools_and_mcp_are_uid_scoped() {
+        let store = store();
+        let version: i64 = store
+            .connection()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 58);
+
+        let alice = store
+            .create_user("sub-ct-a", "ca@example.example", "Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-ct-b", "cb@example.example", "Bob")
+            .unwrap();
+
+        let saved_tool = store
+            .upsert_custom_tool(
+                &alice.id,
+                &CustomToolUpsert {
+                    slug: "fx_rate".into(),
+                    name: "FX Rate".into(),
+                    description: "Fetch FX".into(),
+                    kind: "http".into(),
+                    config: serde_json::json!({"method": "GET", "url_template": "https://api.example.com/fx"}),
+                    parameters_schema: serde_json::json!({"type": "object"}),
+                    read_only: true,
+                    enabled: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(saved_tool.slug, "fx_rate");
+        assert_eq!(store.count_custom_tools(&alice.id).unwrap(), 1);
+        assert_eq!(store.count_custom_tools(&bob.id).unwrap(), 0);
+        assert!(store.get_custom_tool(&bob.id, "fx_rate").unwrap().is_none());
+        assert!(!store.delete_custom_tool(&bob.id, "fx_rate").unwrap());
+        assert!(store.delete_custom_tool(&alice.id, "fx_rate").unwrap());
+
+        let saved_mcp = store
+            .upsert_custom_mcp_server(
+                &alice.id,
+                &CustomMcpServerUpsert {
+                    slug: "my_mcp".into(),
+                    name: "My MCP".into(),
+                    description: "Custom server".into(),
+                    url: "https://mcp.example.com/sse".into(),
+                    auth_header: "Authorization".into(),
+                    auth_scheme: "bearer".into(),
+                    has_api_key: true,
+                    enabled: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(saved_mcp.slug, "my_mcp");
+        assert_eq!(store.count_custom_mcp_servers(&alice.id).unwrap(), 1);
+        assert_eq!(store.count_custom_mcp_servers(&bob.id).unwrap(), 0);
+        assert!(
+            store
+                .get_custom_mcp_server(&bob.id, "my_mcp")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!store.delete_custom_mcp_server(&bob.id, "my_mcp").unwrap());
+        assert!(store.delete_custom_mcp_server(&alice.id, "my_mcp").unwrap());
     }
 }

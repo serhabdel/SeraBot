@@ -55,6 +55,8 @@ pub struct BotPatch {
     pub tools: Option<Vec<String>>,
     pub skills: Option<Vec<String>>,
     pub require_approval: Option<Vec<String>>,
+    pub strict_tools: Option<bool>,
+    pub packs: Option<Vec<String>>,
     pub display_name: Option<String>,
     pub description: Option<String>,
     pub model: Option<Option<ModelChoice>>,
@@ -75,6 +77,8 @@ impl BotPatch {
             && self.tools.is_none()
             && self.skills.is_none()
             && self.require_approval.is_none()
+            && self.strict_tools.is_none()
+            && self.packs.is_none()
             && self.display_name.is_none()
             && self.description.is_none()
             && self.model.is_none()
@@ -176,12 +180,39 @@ pub fn parse_bot_config(row: &StoredBot) -> Result<BotConfig> {
     Ok(config)
 }
 
+fn is_valid_custom_tool_id(id: &str) -> bool {
+    id.strip_prefix(crate::custom_tools::CUSTOM_TOOL_PREFIX)
+        .is_some_and(|slug| crate::custom_tools::validate_custom_slug(slug).is_ok())
+}
+
+fn is_valid_plugin_tool_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("plugin.") else {
+        return false;
+    };
+    if rest.is_empty() || id.len() > 128 {
+        return false;
+    }
+    let Some((slug, tool_name)) = rest.split_once('.') else {
+        return false;
+    };
+    !slug.is_empty()
+        && !tool_name.is_empty()
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        && tool_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+fn is_valid_tool_id(id: &str) -> bool {
+    safe_bot_label(id) || is_valid_custom_tool_id(id) || is_valid_plugin_tool_id(id)
+}
+
 /// Tool list rules matching the desktop `validate_tool_list` semantics on top
 /// of the server's tool registry: unique safe ids, `delegate` only for the
-/// orchestrator, and every other tool must be a registered tool -- or one the
-/// bot already has (`kept`). A tool whose service is switched off (for example
-/// `tavily_search` while Tavily is disabled) is unregistered, and without the
-/// `kept` exception every later edit of that bot's tools was refused (0.14.0).
+/// orchestrator, and every other tool must be a registered tool, a dynamic
+/// `custom.*` / `plugin.*` id, or one the bot already has (`kept`).
 pub fn validate_tool_list(
     tools: &[String],
     role: BotRole,
@@ -196,7 +227,7 @@ pub fn validate_tool_list(
     let mut seen = HashSet::with_capacity(tools.len());
     let mut out = Vec::with_capacity(tools.len());
     for tool in tools {
-        if !safe_bot_label(tool) {
+        if !is_valid_tool_id(tool) {
             return Err(SeraError::Validation(format!("invalid tool id '{tool}'")));
         }
         if tool == crate::delegate::DELEGATE_TOOL {
@@ -212,6 +243,8 @@ pub fn validate_tool_list(
                 )));
             }
         } else if !is_registered(tool)
+            && !is_valid_custom_tool_id(tool)
+            && !is_valid_plugin_tool_id(tool)
             && !kept.iter().any(|existing| existing == tool)
             && !crate::tools::known_tool_names().contains(&tool.as_str())
         {
@@ -221,6 +254,29 @@ pub fn validate_tool_list(
             return Err(SeraError::Validation(format!("duplicate tool '{tool}'")));
         }
         out.push(tool.clone());
+    }
+    Ok(out)
+}
+
+/// Validate preloaded tool pack names against `crate::tool_packs::TOOL_PACKS`.
+pub fn validate_pack_list(packs: &[String]) -> Result<Vec<String>> {
+    if packs.len() > crate::tool_packs::TOOL_PACKS.len() + 8 {
+        return Err(SeraError::Validation("too many packs specified".into()));
+    }
+    let mut seen = HashSet::with_capacity(packs.len());
+    let mut out = Vec::with_capacity(packs.len());
+    for raw in packs {
+        let pack = raw.trim().to_ascii_lowercase();
+        let known = crate::tool_packs::TOOL_PACKS.iter().any(|p| p.id == pack);
+        if !known {
+            return Err(SeraError::Validation(format!("unknown tool pack '{raw}'")));
+        }
+        if !seen.insert(pack.clone()) {
+            return Err(SeraError::Validation(format!(
+                "duplicate tool pack '{pack}'"
+            )));
+        }
+        out.push(pack);
     }
     Ok(out)
 }
@@ -265,7 +321,7 @@ pub fn validate_require_approval_list(list: &[String], tools: &[String]) -> Resu
     let mut seen = HashSet::with_capacity(list.len());
     let mut out = Vec::with_capacity(list.len());
     for item in list {
-        if !safe_bot_label(item) {
+        if !is_valid_tool_id(item) {
             return Err(SeraError::Validation(format!(
                 "invalid require_approval entry '{item}'"
             )));
@@ -286,8 +342,8 @@ pub fn validate_require_approval_list(list: &[String], tools: &[String]) -> Resu
 }
 
 /// Refuse a bot-initiated change that would give a bot more power: new tools
-/// or skills, a changed prompt or role, a dropped approval entry, or consent
-/// to send a turn to another provider. Narrowing is allowed.
+/// or skills, disabling strict_tools, adding packs, a changed prompt or role,
+/// a dropped approval entry, or consent to send a turn to another provider.
 pub fn guard_no_widening(
     before: &BotConfig,
     before_prompt: &str,
@@ -302,6 +358,12 @@ pub fn guard_no_widening(
     };
     if before.role != after.role {
         return widened("a bot's role");
+    }
+    if before.strict_tools && !after.strict_tools {
+        return widened("strict tool isolation");
+    }
+    if !after.packs.iter().all(|pack| before.packs.contains(pack)) {
+        return widened("a bot's tool packs");
     }
     if !after.tools.iter().all(|tool| before.tools.contains(tool)) {
         return widened("a bot's tools");
@@ -341,6 +403,8 @@ fn snapshot(config: &BotConfig, settings: &BotSettings, enabled: bool) -> Value 
         "tools": config.tools,
         "skills": config.skills,
         "require_approval": config.require_approval,
+        "strict_tools": config.strict_tools,
+        "packs": config.packs,
         "display_name": settings.display_name,
         "description": settings.description,
         "browser_profile": settings.browser_profile,
@@ -373,6 +437,7 @@ pub async fn apply(
         &patch.tools,
         &patch.skills,
         &patch.require_approval,
+        &patch.packs,
         &patch.delegates,
     ]
     .into_iter()
@@ -559,6 +624,11 @@ pub async fn apply(
         Some(skills) => validate_skill_list(env.fleet, user_id, skills)?,
         None => config.skills.clone(),
     };
+    let packs = match &patch.packs {
+        Some(packs) => validate_pack_list(packs)?,
+        None => config.packs.clone(),
+    };
+    let strict_tools = patch.strict_tools.unwrap_or(config.strict_tools);
     let require_approval = match &patch.require_approval {
         Some(list) => validate_require_approval_list(list, &tools)?,
         None => {
@@ -609,6 +679,8 @@ pub async fn apply(
     bot.config.tools = tools.clone();
     bot.config.skills = skills.clone();
     bot.config.require_approval = require_approval.clone();
+    bot.config.strict_tools = strict_tools;
+    bot.config.packs = packs.clone();
     bot.config.model = config.model.clone();
     bot.config.delegates = config.delegates.clone();
     bot.prompt = prompt.clone();
@@ -618,6 +690,8 @@ pub async fn apply(
     config.tools = tools;
     config.skills = skills;
     config.require_approval = require_approval;
+    config.strict_tools = strict_tools;
+    config.packs = packs;
     if origin.model_initiated() {
         guard_no_widening(&before_config, &row.prompt, &config, &prompt)?;
     }
@@ -682,6 +756,8 @@ mod tests {
             fallbacks: vec![],
             failover: FailoverPolicy::default(),
             catalog_only: false,
+            strict_tools: false,
+            packs: vec![],
         }
     }
 
@@ -723,5 +799,49 @@ mod tests {
         narrower.skills.clear();
         narrower.failover.max_switches = 1;
         guard_no_widening(&before, "p", &narrower, "p").unwrap();
+    }
+
+    #[test]
+    fn custom_plugin_tools_packs_and_strict_tools_rules() {
+        let tools = validate_tool_list(
+            &[
+                "rag_search".into(),
+                "custom.fx_quote".into(),
+                "plugin.notion.search".into(),
+            ],
+            BotRole::Specialist,
+            &[],
+            &|name| name == "rag_search",
+        )
+        .unwrap();
+        assert_eq!(tools.len(), 3);
+        assert!(
+            validate_tool_list(&["custom.Bad".into()], BotRole::Specialist, &[], &|_| false)
+                .is_err()
+        );
+        assert!(
+            validate_tool_list(&["plugin.".into()], BotRole::Specialist, &[], &|_| false).is_err()
+        );
+
+        let packs = validate_pack_list(&["python".into(), "office".into()]).unwrap();
+        assert_eq!(packs, vec!["python", "office"]);
+        assert!(validate_pack_list(&["unknown_pack".into()]).is_err());
+
+        let mut before = base();
+        before.strict_tools = true;
+        before.packs = vec!["python".into(), "custom".into()];
+
+        let mut widen_strict = before.clone();
+        widen_strict.strict_tools = false;
+        assert!(guard_no_widening(&before, "p", &widen_strict, "p").is_err());
+
+        let mut widen_packs = before.clone();
+        widen_packs.packs.push("office".into());
+        assert!(guard_no_widening(&before, "p", &widen_packs, "p").is_err());
+
+        // Tightening (removing a pack) is permitted.
+        let mut narrow_packs = before.clone();
+        narrow_packs.packs = vec!["python".into()];
+        guard_no_widening(&before, "p", &narrow_packs, "p").unwrap();
     }
 }

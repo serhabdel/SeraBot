@@ -1,9 +1,6 @@
-# Spec (proposed): LSP workspace on the desktop — rust-analyzer
+# Spec: LSP workspace on the desktop — rust-analyzer (0.75.0)
 
-Status: **proposed, not approved**. This widens the "one local-process
-exception" (ACP, `docs/specs/claude-code-acp.md`) and therefore needs the
-owner's explicit sign-off before any code. 0.74 ships the plain code workspace
-(tree + editor + Problems click-through) without LSP.
+Status: **implemented (opt-in, desktop-only) in `0.75.0`** (`crates/serabot-desktop/src/lsp.rs`, `ui_custom_tools.rs`, `ui_projects.rs`, `creds.rs`). Opt-in per user (`UiPrefs.lsp_enabled`, off by default); widens the desktop-only exception only for local `rust-analyzer` stdio communication while keeping all edits gated through `/v1/projects/{slug}/files/{*path}`.
 
 ## Goal
 
@@ -49,10 +46,7 @@ the Windows desktop only.
 
 ## Phases
 
-- 0.75: diagnostics-on-save via rust-analyzer feeding the existing Problems
-  panel (server-stored diagnostics replaced by live ones), plus hover and
-  go-to-definition in the workspace editor.
-- 0.76: references + rename with diff preview and gated apply.
+- 0.75.0 (shipped, opt-in): desktop-only `LspClient` (`rust-analyzer` stdio client with cleared env and `ALLOWED_METHODS` allowlist), `didOpen`/`didChange` sync, live diagnostics merged into Problems, hover, go-to-definition, references, and rename preview applied strictly through `PUT /v1/projects/{slug}/files/{*path}`. Toggle under **Settings → Tools** (`UiPrefs.lsp_enabled`, off by default).
 
 ## Out of scope
 
@@ -62,6 +56,4 @@ workspaces, remote LSP, LSP over the network relay: no.
 
 ## Verification plan
 
-Synthetic LSP server fixture (a tiny stdio JSON-RPC fake) for client tests;
-one live rust-analyzer run on the owner's Windows machine against a scratch
-project before it is called working.
+Synthetic LSP server fixture (fake stdio JSON-RPC server in `crates/serabot-desktop/src/lsp.rs` tests) verifies framing, path containment, hover/definition/references, rename preview, and capability allowlist; live `rust-analyzer` execution on the owner's Windows machine remains unverified until the owner enables it and tests against a scratch project.
