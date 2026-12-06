@@ -191,6 +191,7 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                             ),
                         turn: turn_anchors.get(index).cloned().flatten(),
                         pinned: state.state.pins.iter().any(|pin| pin.id == message.id),
+                        created_at: message.created_at.clone(),
                     }));
                 }
                 let rows = Rc::new(rows);
@@ -244,13 +245,7 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
     let (pending_cards, resolved_cards): (Vec<CardView>, Vec<CardView>) = cards
         .into_iter()
         .partition(|card| card.state == CardState::Pending);
-    let message_times: Vec<String> = session
-        .read()
-        .state
-        .messages
-        .iter()
-        .map(|message| message.created_at.clone())
-        .collect();
+    let message_times: Vec<String> = messages.iter().map(|row| row.created_at.clone()).collect();
     let mut placed: Vec<Vec<CardView>> = vec![Vec::new(); message_times.len() + 1];
     for card in resolved_cards {
         let index = chat_cards::insert_index(&message_times, &card.created_at);
@@ -801,13 +796,13 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
         async move {
             let _ = dioxus::document::eval(&feed_view::feed_window_js());
             let mut sink = dioxus::document::eval(feed_view::FEED_SINK_JS);
-            while let Ok(id) = sink.recv::<String>().await {
-                let Some(index) =
-                    feed_view::anchor_index(ids.borrow().iter().map(String::as_str), id.as_str())
+            while let Ok(report) = sink.recv::<String>().await {
+                let Some((index, id, bypass_step)) =
+                    feed_view::parse_feed_report(ids.borrow().iter().map(String::as_str), &report)
                 else {
                     continue;
                 };
-                if !feed_view::moved_enough(*feed_reported.peek(), index) {
+                if !bypass_step && !feed_view::moved_enough(*feed_reported.peek(), index) {
                     continue;
                 }
                 feed_reported.set(Some(index));
@@ -1152,17 +1147,14 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
     // turns off, and the page scrolls the row into view once it is drawn.
     // Takes the signals as arguments so the closure captures nothing and
     // stays Fn — it is called from three separate event handlers.
-    let jump_to_message_id = |id: String,
-                              mut feed_anchor: Signal<Option<String>>,
-                              mut at_bottom: Signal<bool>| {
-        feed_anchor.set(Some(id.clone()));
-        at_bottom.set(false);
-        if let Ok(id_json) = serde_json::to_string(&id) {
-            let _ = dioxus::document::eval(&format!(
-                "requestAnimationFrame(() => requestAnimationFrame(() => {{ const el = document.querySelector('.msg[data-row-id=' + {id_json} + ']') || document.querySelector('[data-msg-id=' + {id_json} + ']'); if (!el) return; el.scrollIntoView({{ behavior: 'smooth', block: 'center' }}); el.classList.remove('msg-jump-flash'); void el.offsetWidth; el.classList.add('msg-jump-flash'); setTimeout(() => el.classList.remove('msg-jump-flash'), 1150); }}));"
-            ));
-        }
-    };
+    let jump_to_message_id =
+        |id: String, mut feed_anchor: Signal<Option<String>>, mut at_bottom: Signal<bool>| {
+            feed_anchor.set(Some(id.clone()));
+            at_bottom.set(false);
+            if let Some(js) = chat_scroll::jump_to_message_js(&id) {
+                let _ = dioxus::document::eval(&js);
+            }
+        };
     let jump_to_search_match = move |index: usize,
                                      ids: Vec<String>,
                                      mut search_idx: Signal<usize>,
@@ -1287,6 +1279,8 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                     // Ctrl+End: jump to the latest message.
                     event.prevent_default();
                     let _ = dioxus::document::eval(chat_scroll::SCROLL_TO_BOTTOM_JS);
+                    feed_anchor.set(None);
+                    feed_reported.set(None);
                     at_bottom.set(true);
                     unseen.set(0);
                 } else if command
@@ -1743,6 +1737,7 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                     }
                     if feed.bottom_spacer_px() > 0 {
                         div {
+                            id: "feed-spacer-bottom",
                             class: "feed-spacer",
                             "aria-hidden": "true",
                             style: "height: {feed.bottom_spacer_px()}px",
@@ -2035,6 +2030,8 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                             "aria-label": "Jump to latest",
                             onclick: move |_| {
                                 let _ = dioxus::document::eval(chat_scroll::SCROLL_TO_BOTTOM_JS);
+                                feed_anchor.set(None);
+                                feed_reported.set(None);
                                 at_bottom.set(true);
                                 unseen.set(0);
                             },
@@ -2071,6 +2068,8 @@ pub(crate) fn ChatView(session: Signal<Session>, overlay: Signal<Overlay>) -> El
                             title: "Jump to latest",
                             onclick: move |_| {
                                 let _ = dioxus::document::eval(chat_scroll::SCROLL_TO_BOTTOM_JS);
+                                feed_anchor.set(None);
+                                feed_reported.set(None);
                                 at_bottom.set(true);
                                 unseen.set(0);
                             },
@@ -2896,8 +2895,13 @@ fn MessageRow(
     mut memory_pinned_ids: Signal<HashSet<String>>,
     mut composer_draft: Signal<String>,
 ) -> Element {
+    let row_class = if streaming {
+        format!("{class} streaming")
+    } else {
+        class
+    };
     rsx! {
-        div { class: "{class}", "data-row-id": "{row.id}",
+        div { class: "{row_class}", "data-row-id": "{row.id}",
             span {
                 class: if row.user { "msg-avatar avatar user" } else { "msg-avatar avatar bot" },
                 "data-activity": if row.user { "idle" } else { avatar_activity },

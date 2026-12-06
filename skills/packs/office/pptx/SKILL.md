@@ -137,15 +137,9 @@ site" instead of a URL.
 }
 ```
 
-## What the tools cannot do
+## Advanced slides, images & charts via Python workspace
 
-- `deck_build` adds no images, links, speaker notes, tables, or charts.
-- `pptx_edit` cannot add a slide, a text box, an image, a table, or a chart,
-  and it cannot edit an existing table's cells. `set_text` addresses text
-  shapes only.
-- No layout, geometry, colour, or master changes.
-
-Say what is missing instead of promising it.
+Need custom slide masters, embedded logos/images, multi-series charts, tables, speaker notes, or rich vector visuals inside a `.pptx` that `deck_build`/`pptx_edit` do not support? Use `python_run` (`python` pack): `python-pptx`, `matplotlib`, `Pillow`, and `qrcode` are pre-installed. Generate charts or slide decks straight to `OUT_DIR` as `.pptx` (and optionally convert/render previews). Only report elements actually built by the tool you ran.
 
 ## Do not
 

@@ -36,6 +36,10 @@ pub struct BotDraft {
     pub thinking: String,
     /// The tool ids the capability switches add up to.
     pub tools: Vec<String>,
+    /// Strictly restrict the bot to listed tools and explicitly enabled packs.
+    pub strict_tools: bool,
+    /// Explicitly enabled always-loaded tool pack ids.
+    pub packs: Vec<String>,
 }
 
 /// `provider|model` for the model picker's option values.
@@ -115,6 +119,12 @@ impl BotDraft {
         }
         if !same_tools(&self.tools, &original.tools) {
             update.tools = Some(self.tools.clone());
+        }
+        if self.strict_tools != original.strict_tools {
+            update.strict_tools = Some(self.strict_tools);
+        }
+        if !same_tools(&self.packs, &original.packs) {
+            update.packs = Some(self.packs.clone());
         }
         update
     }
@@ -210,7 +220,9 @@ impl Session {
                     .and_then(|bot| bot.description.clone())
                     .unwrap_or_default(),
                 tools: self.bot_tools(&id),
-                ..BotDraft::default()
+                strict_tools: false,
+                packs: Vec::new(),
+                ..Default::default()
             };
             self.bot_settings.original = draft.clone();
             self.bot_settings.draft = draft;
@@ -402,6 +414,8 @@ impl Session {
                 .unwrap_or_default(),
             thinking: detail.thinking.clone().unwrap_or_default(),
             tools: detail.tools.clone(),
+            strict_tools: detail.strict_tools,
+            packs: detail.packs.clone(),
         };
         self.bot_settings.original = draft.clone();
         self.bot_settings.draft = draft;
@@ -571,6 +585,8 @@ mod tests {
             browser_profile: String::new(),
             thinking: String::new(),
             tools: vec!["vault_list".into(), "mystery_tool".into()],
+            strict_tools: false,
+            packs: Vec::new(),
         }
     }
 
@@ -676,5 +692,23 @@ mod tests {
         session.open_bot_settings("beta".into());
         assert_eq!(session.bot_settings.bot.as_deref(), Some("beta"));
         assert!(session.bot_settings.confirm_delete.is_none());
+    }
+
+    #[test]
+    fn strict_tools_and_packs_diff_cleanly() {
+        let original = base();
+        let mut draft = original.clone();
+        assert!(!draft.dirty(&original));
+
+        draft.strict_tools = true;
+        draft.packs = vec!["office".into(), "mail".into()];
+        let update = draft.changes(&original);
+        assert_eq!(update.strict_tools, Some(true));
+        assert_eq!(update.packs, Some(vec!["office".into(), "mail".into()]));
+
+        // Reordering packs does not count as dirty.
+        let mut reordered = draft.clone();
+        reordered.packs = vec!["mail".into(), "office".into()];
+        assert!(!reordered.dirty(&draft));
     }
 }

@@ -97,19 +97,41 @@ pub fn moved_enough(last: Option<usize>, reported: usize) -> bool {
 }
 
 /// Reports the first visible row to Rust, as its message id. The page finds
+/// Parse a feed-window anchor report from the page (`"__idx:<n>"` when the
+/// viewport scrolled into the top spacer above row 0 of the current window, or
+/// a concrete message id). Returns `(index, id, bypass_move_step)`.
+pub fn parse_feed_report<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+    report: &str,
+) -> Option<(usize, String, bool)> {
+    let ids: Vec<&'a str> = ids.into_iter().collect();
+    if ids.is_empty() {
+        return None;
+    }
+    if let Some(raw) = report.strip_prefix("__idx:")
+        && let Ok(parsed) = raw.trim().parse::<usize>()
+    {
+        let idx = parsed.min(ids.len() - 1);
+        return Some((idx, ids[idx].to_owned(), idx == 0));
+    }
+    let idx = ids.iter().position(|id| *id == report)?;
+    Some((idx, report.to_owned(), false))
+}
+
+/// Reports the first visible row to Rust, as its message id. The page finds
 /// the first `.msg` (each carries `data-row-id`) whose bottom is on screen;
-/// the top spacer is never measured — it only stands in for height, so
-/// deriving the row from `scrollTop / EST_ROW_PX` drifted whenever real rows
-/// were taller or shorter than the estimate. Rust resolves the id to an index
-/// with [`anchor_index`]; Rust keeps the move threshold (`REPORT_STEP_ROWS`,
-/// via [`moved_enough`]) so a scroll reports only after a real move.
+/// the top spacer is not used when any message row is in view, so normal
+/// scrolling never drifts on variable row heights. When a fast scrollbar drag or
+/// `Home` key jumps entirely inside the top spacer above all rendered rows, it
+/// reports `__idx:<n>` proportionally so the virtual window slides up cleanly
+/// instead of stalling on a blank spacer.
 pub fn feed_window_js() -> String {
     r#"
 (function () {
   if (window.__serabotFeedWindow) return;
   window.__serabotFeedWindow = true;
   let lastConv = '';
-  let lastId = '';
+  let lastReport = '';
   let raf = 0;
   const compute = () => {
     raf = 0;
@@ -118,20 +140,32 @@ pub fn feed_window_js() -> String {
     const conv = b.dataset ? (b.dataset.conv || '') : '';
     if (conv !== lastConv) {
       lastConv = conv;
-      lastId = '';
+      lastReport = '';
     }
-    const top = b.getBoundingClientRect().top;
+    const rect = b.getBoundingClientRect();
+    const top = rect.top;
+    const bottom = rect.bottom;
     const rows = b.querySelectorAll(':scope > .msg');
-    let id = '';
-    for (let k = 0; k < rows.length; k++) {
-      if (rows[k].getBoundingClientRect().bottom > top) {
-        id = (rows[k].dataset && rows[k].dataset.rowId) || '';
-        break;
+    const spacer = document.getElementById('feed-spacer-top');
+    const spacerStart = spacer && spacer.dataset ? parseInt(spacer.dataset.start || '0', 10) : 0;
+    const rowsBelowViewport = !rows.length || rows[0].getBoundingClientRect().top > bottom;
+    let report = '';
+    if (spacer && spacerStart > 0 && (b.scrollTop < spacer.offsetHeight && (rowsBelowViewport || b.scrollTop <= 48))) {
+      const targetIdx = b.scrollTop <= 48
+        ? 0
+        : Math.max(0, Math.min(spacerStart - 1, Math.floor((b.scrollTop / Math.max(1, spacer.offsetHeight)) * spacerStart)));
+      report = '__idx:' + targetIdx;
+    } else {
+      for (let k = 0; k < rows.length; k++) {
+        if (rows[k].getBoundingClientRect().bottom > top) {
+          report = (rows[k].dataset && rows[k].dataset.rowId) || '';
+          break;
+        }
       }
     }
-    if (!id || id === lastId) return;
-    lastId = id;
-    if (window.__serabotFeedSink) window.__serabotFeedSink(id);
+    if (!report || report === lastReport) return;
+    lastReport = report;
+    if (window.__serabotFeedSink) window.__serabotFeedSink(report);
   };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(compute); };
   const hook = () => {
@@ -141,18 +175,23 @@ pub fn feed_window_js() -> String {
     if (!b.__serabotFeedHooked) {
       b.__serabotFeedHooked = true;
       lastConv = conv;
-      lastId = '';
+      lastReport = '';
       b.addEventListener('scroll', schedule, { passive: true });
       new MutationObserver(() => {
         const c = b.dataset ? (b.dataset.conv || '') : '';
         if (c !== lastConv) {
           lastConv = c;
-          lastId = '';
+          lastReport = '';
         }
-      }).observe(b, { attributes: true, attributeFilter: ['data-conv'] });
+        const sp = document.getElementById('feed-spacer-top');
+        const st = sp && sp.dataset ? parseInt(sp.dataset.start || '0', 10) : 0;
+        if (sp && st > 0 && b.scrollTop < sp.offsetHeight) {
+          schedule();
+        }
+      }).observe(b, { childList: true, attributes: true, attributeFilter: ['data-conv', 'data-start'] });
     } else if (conv !== lastConv) {
       lastConv = conv;
-      lastId = '';
+      lastReport = '';
     }
   };
   new MutationObserver(hook).observe(document.body, { childList: true, subtree: true });
@@ -276,19 +315,38 @@ mod tests {
     }
 
     #[test]
-    fn bridge_reports_row_ids_from_visible_rows_not_the_spacer() {
+    fn parse_feed_report_handles_top_spacer_indices_and_row_ids() {
+        let ids = ["m0", "m1", "m2", "m3"];
+        assert_eq!(
+            parse_feed_report(ids, "__idx:0"),
+            Some((0, "m0".to_owned(), true))
+        );
+        assert_eq!(
+            parse_feed_report(ids, "__idx:2"),
+            Some((2, "m2".to_owned(), false))
+        );
+        assert_eq!(
+            parse_feed_report(ids, "__idx:99"),
+            Some((3, "m3".to_owned(), false))
+        );
+        assert_eq!(
+            parse_feed_report(ids, "m1"),
+            Some((1, "m1".to_owned(), false))
+        );
+        assert_eq!(parse_feed_report(ids, "missing"), None);
+        assert_eq!(parse_feed_report(Vec::<&str>::new(), "__idx:0"), None);
+    }
+
+    #[test]
+    fn bridge_reports_row_ids_from_visible_rows_and_handles_top_spacer_jump() {
         let js = feed_window_js();
         assert!(js.contains("dataset.rowId"));
         assert!(js.contains("getBoundingClientRect().bottom > top"));
-        assert!(js.contains("__serabotFeedSink(id)"));
+        assert!(js.contains("__serabotFeedSink(report)"));
+        assert!(js.contains("__idx:"));
         assert!(
-            !js.contains("feed-spacer-top"),
-            "the spacer is never measured for the anchor"
+            !js.contains("scrollTop / 96") && !js.contains("EST_ROW_PX"),
+            "normal scrolling never derives anchors from fixed EST_ROW_PX division"
         );
-        assert!(
-            !js.contains("scrollTop /"),
-            "the anchor is never derived from scrollTop / EST_ROW_PX"
-        );
-        assert!(!js.contains("Math.floor(b.scrollTop"));
     }
 }

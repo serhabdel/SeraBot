@@ -750,13 +750,17 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
     serabot::cards::register_card_tools(&mut registry, store.clone(), policy.clone())?;
     let plugin_catalog = serabot::marketplace::load_catalog_with_builtin(&config.path("plugins")).0;
     serabot::marketplace_suggest::register(&mut registry, store.clone(), plugin_catalog.clone())?;
-    serabot::tools::register_pdf_tools(
+    let python_workspace = Arc::new(serabot::python_runtime::ManagedPythonWorkspace::new(
+        &config,
+    ));
+    serabot::tools::register_pdf_tools_with_python(
         &mut registry,
         artifacts.clone(),
         store.clone(),
         policy.clone(),
         (*config).clone(),
         config.path(&config.documents.watch_dir),
+        Some(python_workspace.clone()),
     )?;
     #[cfg(feature = "pptx")]
     serabot::tools::register_pptx_tools(
@@ -966,11 +970,12 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
     // desktop registers an allowlisted folder.
     let local_relay = serabot::local_relay::LocalRelay::new();
     serabot::local_relay::register_local_tools(&mut registry, local_relay.clone(), policy.clone())?;
-    serabot::image_ops::register_image_tools(
+    serabot::image_ops::register_image_tools_with_python(
         &mut registry,
         artifacts.clone(),
         store.clone(),
         config.path(&config.documents.watch_dir),
+        Some(python_workspace.clone()),
     )?;
     serabot::local_transfer::register_transfer_tools(
         &mut registry,
@@ -1070,8 +1075,31 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         social_fetcher,
         artifacts.clone(),
         store.clone(),
-        library_mirror,
+        library_mirror.clone(),
     ))?;
+    serabot::tools::register_python_tools(
+        &mut registry,
+        python_workspace.clone(),
+        artifacts.clone(),
+        store.clone(),
+        policy.clone(),
+        library_mirror.clone(),
+        config.path(&config.documents.watch_dir),
+    )?;
+    serabot::custom_tools::register_custom_tool_management(
+        &mut registry,
+        store.clone(),
+        policy.clone(),
+    )?;
+    let custom_tools = serabot::custom_tools::CustomTools::new(
+        store.clone(),
+        users.clone(),
+        python_workspace.clone(),
+        artifacts.clone(),
+        policy.clone(),
+        library_mirror,
+        config.path(&config.documents.watch_dir),
+    );
     if config.api.enabled {
         notifiers.push(Arc::new(ApiNotifier::new(store.clone())));
     }
@@ -1139,7 +1167,8 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         store.clone(),
         users.clone(),
         &config.connectors.github.app_client_id,
-    )?);
+    )?)
+    .with_custom_tools(custom_tools.clone());
 
     // 0.66: the desktop network relay's loopback tunnel listener. Provider
     // clients use it only for members who turned the relay on.
@@ -1165,6 +1194,7 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
     }
 
     ops_watch.attach(runtime.clone(), personal_connectors.clone());
+    python_workspace.spawn_warmup();
     let worker = tokio::spawn(runtime.clone().run_worker());
     // Background media jobs (0.24): polls provider renders until they finish.
     let media_jobs = tokio::spawn(serabot::media_jobs::run_media_jobs(
@@ -1191,7 +1221,9 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         .with_ops(ops_watch.clone())
         .with_elevenlabs(elevenlabs.clone())
         .with_browser(browser_manager.clone())
-        .with_claude_gateway(claude_gateway.clone());
+        .with_claude_gateway(claude_gateway.clone())
+        .with_python_workspace(python_workspace.clone())
+        .with_custom_tools(custom_tools);
         #[cfg(feature = "whatsapp-link")]
         let state = state.with_whatsapp_link(whatsapp_link.clone());
         if let Some(manager) = &browser_manager {
@@ -1291,12 +1323,12 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         }));
     }
 
+    let tz: chrono_tz::Tz = config
+        .schedule
+        .timezone
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid schedule.timezone"))?;
     if config.watcher.morning_brief_enabled {
-        let tz: chrono_tz::Tz = config
-            .schedule
-            .timezone
-            .parse()
-            .map_err(|_| anyhow::anyhow!("invalid schedule.timezone"))?;
         ensure_daily_routine(
             &store,
             &admin_user_id,
@@ -1307,6 +1339,8 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         for (index, time) in config.schedule.watch_times.iter().enumerate() {
             ensure_daily_routine(&store, &admin_user_id, &format!("watch_{index}"), time, tz)?;
         }
+    }
+    {
         let store = store.clone();
         let shutdown_schedule = shutdown.clone();
         let tick = Duration::from_secs(config.schedule.tick_secs.max(5));
@@ -1332,6 +1366,17 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
                         };
                         for routine in due {
                             let kind = serabot::config::task_kind_for_routine(&routine.name);
+                            let target_bot = if kind == "custom_routine" {
+                                routine
+                                    .config
+                                    .get("bot")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(serabot::orchestration::ORCHESTRATOR_BOT)
+                            } else {
+                                "watcher"
+                            };
                             let conversation_id = match store
                                 .default_scheduled_conversation_id(&routine.user_id)
                             {
@@ -1349,6 +1394,7 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
                             let payload = match serde_json::to_value(ScheduledPayload {
                                 conversation_id,
                                 user_id: routine.user_id.clone(),
+                                routine_name: Some(routine.name.clone()),
                             }) {
                                 Ok(payload) => payload,
                                 Err(error) => {
@@ -1364,7 +1410,7 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
                             if let Err(error) = store.enqueue_task(
                                 &routine.user_id,
                                 kind,
-                                "watcher",
+                                target_bot,
                                 &payload,
                                 5,
                                 chrono::Utc::now(),

@@ -102,9 +102,12 @@ pub struct Config {
     /// Local loopback gateway wrapping the Claude Agent SDK.
     #[serde(default)]
     pub claude_gateway: ClaudeGatewayConfig,
-    /// `[pdf]`: opt-in ReportLab PDF builder & LibreOffice headless preview.
+    /// `[pdf]`: ReportLab PDF builder & LibreOffice headless preview.
     #[serde(default)]
     pub pdf: PdfConfig,
+    /// `[python]`: managed Python library workspace for PDF, Office, charts, and custom tools.
+    #[serde(default)]
+    pub python: PythonConfig,
     #[serde(skip)]
     pub base_dir: PathBuf,
     /// Admin-console bot config overrides (tools/skills/require_approval),
@@ -154,6 +157,7 @@ impl Default for Config {
             memory: MemoryConfig::default(),
             claude_gateway: ClaudeGatewayConfig::default(),
             pdf: PdfConfig::default(),
+            python: PythonConfig::default(),
             base_dir: PathBuf::from("."),
             bot_config_overrides: BTreeMap::new(),
         }
@@ -1941,12 +1945,15 @@ impl Default for ScheduleConfig {
 
 /// How many `watch_{n}` slots a member may own (0.30.0, Wave B1).
 pub const MAX_MEMBER_WATCH_SLOTS: usize = 12;
+/// How many custom `custom_<slug>` recurring routines a member may create (0.75.0).
+pub const MAX_MEMBER_CUSTOM_ROUTINES: usize = 24;
 
-/// Member-editable scheduled routine names (morning brief + watch slots).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Member-editable scheduled routine names (morning brief, watch slots, and custom routines).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemberRoutineKind {
     Brief,
     Watch(usize),
+    Custom(String),
 }
 
 /// Classify a routine name the member may configure. Rejects admin-only or
@@ -1954,6 +1961,20 @@ pub enum MemberRoutineKind {
 pub fn classify_member_routine(name: &str) -> Result<MemberRoutineKind> {
     if name == "morning_brief" {
         return Ok(MemberRoutineKind::Brief);
+    }
+    if let Some(slug) = name.strip_prefix("custom_") {
+        let valid = (2..=48).contains(&slug.len())
+            && slug.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && slug
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
+        if !valid {
+            return Err(SeraError::Validation(
+                "custom routine name must be custom_<slug> with 2-48 lowercase [a-z0-9_-] chars"
+                    .into(),
+            ));
+        }
+        return Ok(MemberRoutineKind::Custom(slug.to_owned()));
     }
     let Some(index) = name.strip_prefix("watch_") else {
         return Err(SeraError::Validation("unknown routine name".into()));
@@ -1971,6 +1992,8 @@ pub fn classify_member_routine(name: &str) -> Result<MemberRoutineKind> {
 pub fn task_kind_for_routine(name: &str) -> &'static str {
     if name == "morning_brief" {
         "brief"
+    } else if name.starts_with("custom_") {
+        "custom_routine"
     } else {
         "watch"
     }
@@ -2298,6 +2321,14 @@ pub struct BotConfig {
     /// install route. Always false on a stored row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub catalog_only: bool,
+    /// Strict tool allowlisting (v0.75.0): when true, do not auto-inject
+    /// SHARED_TOOLS, runtime helpers, ask_teammate, custom tools, or plugin
+    /// tools unless listed on `tools` or loaded via `packs`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_tools: bool,
+    /// Tool packs preloaded at turn start (v0.75.0), e.g. `["python"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
 }
 
 impl BotConfig {
@@ -2516,6 +2547,8 @@ pub struct ConfiguredBot {
     pub tools: Vec<String>,
     pub skills: Vec<String>,
     pub require_approval: Vec<String>,
+    pub strict_tools: bool,
+    pub packs: Vec<String>,
 }
 
 /// Overlay the admin-console bot config (tools/skills/require_approval) over
@@ -2801,6 +2834,8 @@ pub fn build_specialist_bot(
         fallbacks: Vec::new(),
         failover: Default::default(),
         catalog_only: false,
+        strict_tools: false,
+        packs: Vec::new(),
     };
     Ok(ScaffoldedSpecialist {
         id: id.to_owned(),
@@ -3707,6 +3742,8 @@ plan_oauth = false",
             fallbacks: Vec::new(),
             failover: Default::default(),
             catalog_only: false,
+            strict_tools: false,
+            packs: Vec::new(),
         };
         let long_title = "t".repeat(MAX_BOT_TITLE_CHARS + 1);
         let long_description = "d".repeat(MAX_BOT_TEMPLATE_DESCRIPTION_CHARS + 1);
@@ -3995,6 +4032,8 @@ plan_oauth = false",
                 fallbacks: Vec::new(),
                 failover: Default::default(),
                 catalog_only: false,
+                strict_tools: false,
+                packs: Vec::new(),
             },
             prompt: String::new(),
         };
@@ -4758,12 +4797,12 @@ fn default_claude_gateway_timeout_secs() -> u64 {
     180
 }
 
-/// `[pdf]`: opt-in ReportLab PDF builder & optional LibreOffice headless preview.
+/// `[pdf]`: ReportLab PDF builder & optional LibreOffice headless preview.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdfConfig {
-    /// Enable the managed Python ReportLab PDF builder (`pdf_build` rich mode).
-    /// When `false` (default), `pdf_build` uses the built-in pure-Rust renderer.
-    #[serde(default)]
+    /// Enable the managed Python ReportLab PDF builder (`pdf_build` rich mode, `pdf_patch`, `include_boxes`).
+    /// Enabled by default in 0.75.0; set `false` to restrict `pdf_build` to pure Rust.
+    #[serde(default = "default_true")]
     pub reportlab_enabled: bool,
     /// Automatically create and populate a SeraBot-managed Python venv for ReportLab.
     #[serde(default = "default_true")]
@@ -4786,7 +4825,7 @@ pub struct PdfConfig {
 impl Default for PdfConfig {
     fn default() -> Self {
         Self {
-            reportlab_enabled: false,
+            reportlab_enabled: true,
             reportlab_auto_install: true,
             python_bin: String::new(),
             timeout_secs: default_pdf_timeout_secs(),
@@ -4804,6 +4843,92 @@ impl PdfConfig {
 
 fn default_pdf_timeout_secs() -> u64 {
     60
+}
+
+/// `[python]`: managed Python workspace for Office, PDF, chart, data, and custom tools.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PythonConfig {
+    /// Enable `python_run`, `python_packages`, Python custom tools, and `pypdfium2` page rendering.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Automatically provision `<data_dir>/python_workspace/venv` on startup/first call.
+    #[serde(default = "default_true")]
+    pub auto_install: bool,
+    /// Allow bots/members to install additional PyPI wheels via `python_packages` / `packages`.
+    #[serde(default = "default_true")]
+    pub allow_dynamic_packages: bool,
+    /// Enforce `--only-binary=:all:` during dynamic `pip install` so `setup.py` never executes.
+    #[serde(default = "default_true")]
+    pub wheel_only: bool,
+    /// Install a `sys.addaudithook` blocking outbound sockets, subprocesses, and outside writes.
+    #[serde(default = "default_true")]
+    pub block_network: bool,
+    /// Optional explicit system Python 3.10+ interpreter path.
+    #[serde(default)]
+    pub python_bin: String,
+    /// Hard script timeout (seconds), clamped to 10..=300.
+    #[serde(default = "default_python_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Total output directory byte cap per call, clamped to 1 MiB..=100 MiB.
+    #[serde(default = "default_python_max_output_bytes")]
+    pub max_output_bytes: usize,
+    /// Maximum output files collected per call, clamped to 1..=50.
+    #[serde(default = "default_python_max_output_files")]
+    pub max_output_files: usize,
+    /// Maximum stdout/stderr characters kept per call, clamped to 2,000..=128,000.
+    #[serde(default = "default_python_max_stdout_chars")]
+    pub max_stdout_chars: usize,
+}
+
+impl Default for PythonConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_install: true,
+            allow_dynamic_packages: true,
+            wheel_only: true,
+            block_network: true,
+            python_bin: String::new(),
+            timeout_secs: default_python_timeout_secs(),
+            max_output_bytes: default_python_max_output_bytes(),
+            max_output_files: default_python_max_output_files(),
+            max_stdout_chars: default_python_max_stdout_chars(),
+        }
+    }
+}
+
+impl PythonConfig {
+    pub fn clamped_timeout_secs(&self) -> u64 {
+        self.timeout_secs.clamp(10, 300)
+    }
+
+    pub fn clamped_max_output_bytes(&self) -> usize {
+        self.max_output_bytes.clamp(1024 * 1024, 100 * 1024 * 1024)
+    }
+
+    pub fn clamped_max_output_files(&self) -> usize {
+        self.max_output_files.clamp(1, 50)
+    }
+
+    pub fn clamped_max_stdout_chars(&self) -> usize {
+        self.max_stdout_chars.clamp(2_000, 128_000)
+    }
+}
+
+fn default_python_timeout_secs() -> u64 {
+    60
+}
+
+fn default_python_max_output_bytes() -> usize {
+    50 * 1024 * 1024
+}
+
+fn default_python_max_output_files() -> usize {
+    20
+}
+
+fn default_python_max_stdout_chars() -> usize {
+    32_000
 }
 
 pub(crate) fn validate_loopback_gateway_url(value: &str) -> Result<String> {

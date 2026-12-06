@@ -27,6 +27,7 @@ pub fn section_icon(section: SettingsSection) -> &'static str {
         SettingsSection::Vault => "lock",
         SettingsSection::Telegram => "send",
         SettingsSection::WebSearch => "globe",
+        SettingsSection::Tools => "code",
         SettingsSection::Safety => "shield",
         SettingsSection::Usage => "usage",
         SettingsSection::Logs => "logs",

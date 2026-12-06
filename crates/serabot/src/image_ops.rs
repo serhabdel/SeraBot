@@ -715,13 +715,30 @@ pub fn register_image_tools(
     store: Store,
     inbox: PathBuf,
 ) -> Result<()> {
+    register_image_tools_with_python(registry, artifacts, store, inbox, None)
+}
+
+/// Register image tools with optional ManagedPythonWorkspace for vector PDF page rendering.
+pub fn register_image_tools_with_python(
+    registry: &mut ToolRegistry,
+    artifacts: Arc<ArtifactStore>,
+    store: Store,
+    inbox: PathBuf,
+    python_workspace: Option<Arc<crate::python_runtime::ManagedPythonWorkspace>>,
+) -> Result<()> {
     let sources = || Sources {
         artifacts: artifacts.clone(),
         store: store.clone(),
         inbox: inbox.clone(),
     };
     registry.register(ImageInspectTool { sources: sources() })?;
-    crate::image_edit::register_image_edit_tools(registry, &artifacts, &store, &inbox)?;
+    crate::image_edit::register_image_edit_tools_with_python(
+        registry,
+        &artifacts,
+        &store,
+        &inbox,
+        python_workspace,
+    )?;
     for name in ["image_resize", "image_convert"] {
         registry.register(ImageTransformTool {
             sources: sources(),

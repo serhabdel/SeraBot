@@ -39,6 +39,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _atBottom = true;
   int _unseen = 0;
   int _lastCount = 0;
+  String? _lastHeadId;
   final Set<String> _busyApprovals = <String>{};
   final Set<String> _busyCards = <String>{};
   bool _showOtherApprovals = false;
@@ -85,14 +86,25 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _onChat() {
-    final count = chat.messages.length;
+    final msgs = chat.messages;
+    final count = msgs.length;
+    final headId = msgs.isEmpty ? null : msgs.first.id;
+    final delta = computeUnseenDelta(
+      previousHeadId: _lastHeadId,
+      previousCount: _lastCount,
+      headId: headId,
+      isUserFlags: [for (final m in msgs) m.role == MessageRole.user],
+    );
     final unseen = nextUnseen(
       unseen: _unseen,
       previousCount: _lastCount,
       count: count,
       atBottom: _atBottom,
+      prepended: delta.prepended,
+      incomingReplies: delta.incomingReplies,
     );
     _lastCount = count;
+    _lastHeadId = headId;
     if (unseen != _unseen && mounted) {
       setState(() => _unseen = unseen);
     }

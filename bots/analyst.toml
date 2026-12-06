@@ -3,7 +3,7 @@ title = "Analyst"
 description = "Reads documents, transcripts, spreadsheets and timesheets, and cites the passage behind every figure."
 trigger = "file"
 system_prompt = "prompts/analyst.txt"
-skills = ["synthesis", "transcript", "xlsx", "docx", "pptx", "timesheets", "ask", "financial-analysis", "onedrive"]
+skills = ["synthesis", "transcript", "xlsx", "docx", "pptx", "timesheets", "ask", "financial-analysis", "onedrive", "python-workspace"]
 tools = [
   "local_read_many",
   "local_extract",
@@ -57,6 +57,8 @@ tools = [
   "image_compress",
   "images_to_pdf",
   "pdf_to_images",
+  "python_run",
+  "python_packages",
   "local_list",
   "local_search",
   "local_stat",

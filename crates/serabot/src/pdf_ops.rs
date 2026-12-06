@@ -2109,6 +2109,7 @@ impl Tool for PdfMergeTool {
 pub struct PdfReadTool {
     sources: SourceResolver,
     config: Option<crate::config::Config>,
+    python_workspace: Option<Arc<crate::python_runtime::ManagedPythonWorkspace>>,
 }
 
 impl PdfReadTool {
@@ -2120,11 +2121,20 @@ impl PdfReadTool {
         Ok(Self {
             sources: SourceResolver::new(artifacts, store, inbox)?,
             config: None,
+            python_workspace: None,
         })
     }
 
     pub fn with_config(mut self, config: crate::config::Config) -> Self {
         self.config = Some(config);
+        self
+    }
+
+    pub fn with_python_workspace(
+        mut self,
+        workspace: Arc<crate::python_runtime::ManagedPythonWorkspace>,
+    ) -> Self {
+        self.python_workspace = Some(workspace);
         self
     }
 }
@@ -2259,39 +2269,46 @@ impl Tool for PdfReadTool {
         }
 
         let mut data = serde_json::to_value(&result)?;
-        if let Some(raw_pdf) = bytes_for_boxes
-            && let Some(cfg) = self
-                .config
+        if let Some(raw_pdf) = bytes_for_boxes {
+            let cfg = self.config.clone().unwrap_or_default();
+            let ws_enabled = self
+                .python_workspace
                 .as_ref()
-                .filter(|c| c.pdf.reportlab_enabled)
-                .cloned()
-        {
-            let boxes = tokio::task::spawn_blocking(move || {
-                crate::pdf_reportlab::inspect_pdf_boxes(&cfg, &raw_pdf, 20)
-            })
-            .await
-            .map_err(|error| SeraError::Internal(format!("PDF boxes task failed: {error}")))??;
-            if let Some(pages) = boxes.get("pages").and_then(Value::as_array) {
-                content.push_str("\n[Layout boxes (PDF bottom-left pt)]\n");
-                for p in pages {
-                    let pnum = p.get("page").and_then(Value::as_u64).unwrap_or(0);
-                    let w = p.get("width").and_then(Value::as_f64).unwrap_or(0.0);
-                    let h = p.get("height").and_then(Value::as_f64).unwrap_or(0.0);
-                    content.push_str(&format!("Page {pnum} ({w}x{h} pt):\n"));
-                    if let Some(lines) = p.get("lines").and_then(Value::as_array) {
-                        for ln in lines.iter().take(60) {
-                            let t = ln.get("text").and_then(Value::as_str).unwrap_or("");
-                            let x0 = ln.get("x0").and_then(Value::as_f64).unwrap_or(0.0);
-                            let y0 = ln.get("y0").and_then(Value::as_f64).unwrap_or(0.0);
-                            let x1 = ln.get("x1").and_then(Value::as_f64).unwrap_or(0.0);
-                            let y1 = ln.get("y1").and_then(Value::as_f64).unwrap_or(0.0);
-                            content.push_str(&format!("  [{x0}, {y0}, {x1}, {y1}] {t}\n"));
+                .is_some_and(|w| w.config().enabled);
+            if cfg.pdf.reportlab_enabled || ws_enabled {
+                let boxes = crate::pdf_reportlab::inspect_pdf_boxes_async(
+                    &cfg,
+                    self.python_workspace.as_deref(),
+                    &raw_pdf,
+                    20,
+                )
+                .await?;
+                if let Some(pages) = boxes.get("pages").and_then(Value::as_array) {
+                    content.push_str("\n[Layout boxes (PDF bottom-left pt)]\n");
+                    for p in pages {
+                        let pnum = p.get("page").and_then(Value::as_u64).unwrap_or(0);
+                        let w = p.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                        let h = p.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                        content.push_str(&format!("Page {pnum} ({w}x{h} pt):\n"));
+                        if let Some(lines) = p.get("lines").and_then(Value::as_array) {
+                            for ln in lines.iter().take(60) {
+                                let t = ln.get("text").and_then(Value::as_str).unwrap_or("");
+                                let x0 = ln.get("x0").and_then(Value::as_f64).unwrap_or(0.0);
+                                let y0 = ln.get("y0").and_then(Value::as_f64).unwrap_or(0.0);
+                                let x1 = ln.get("x1").and_then(Value::as_f64).unwrap_or(0.0);
+                                let y1 = ln.get("y1").and_then(Value::as_f64).unwrap_or(0.0);
+                                content.push_str(&format!("  [{x0}, {y0}, {x1}, {y1}] {t}\n"));
+                            }
                         }
                     }
                 }
-            }
-            if let Some(obj) = data.as_object_mut() {
-                obj.insert("boxes".into(), boxes);
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("boxes".into(), boxes);
+                }
+            } else {
+                content.push_str(
+                    "\n[Layout boxes unavailable: ReportLab/Python workspace is disabled in config]\n",
+                );
             }
         }
 

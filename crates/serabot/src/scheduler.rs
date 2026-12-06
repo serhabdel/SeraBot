@@ -144,6 +144,202 @@ pub fn ensure_daily_routine(
     Ok(())
 }
 
+/// Create or update any member routine with explicit schedule `kind` (`daily`,
+/// `weekdays`, `weekly`, `interval`), preserving existing metadata fields
+/// (`label`, `prompt`, `bot`) and avoiding duplicate triggers when scheduling
+/// configuration did not change.
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_routine_schedule(
+    store: &Store,
+    user_id: &str,
+    name: &str,
+    kind: &str,
+    time_hhmm: Option<&str>,
+    tz: Tz,
+    days: Option<&[String]>,
+    interval_minutes: Option<i64>,
+) -> Result<()> {
+    if name.trim().is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control) {
+        return Err(SeraError::Validation("invalid routine name".into()));
+    }
+    let kind_norm = kind.trim().to_ascii_lowercase();
+    let now = Utc::now();
+    let now_string = utc_string(now);
+
+    let (next_dt, schedule_fields) = match kind_norm.as_str() {
+        "daily" => {
+            let time = parse_time(time_hhmm.unwrap_or("08:00"))?;
+            let next = next_occurrence(now, time, tz).ok_or_else(|| {
+                SeraError::Internal("cannot compute next daily occurrence".into())
+            })?;
+            (
+                next,
+                json!({
+                    "time": time.format("%H:%M").to_string(),
+                    "timezone": tz.name(),
+                }),
+            )
+        }
+        "weekdays" => {
+            let time = parse_time(time_hhmm.unwrap_or("08:00"))?;
+            const WEEKDAYS: [Weekday; 5] = [
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+            ];
+            let next = next_occurrence_for_days(now, time, tz, &WEEKDAYS).ok_or_else(|| {
+                SeraError::Internal("cannot compute next weekdays occurrence".into())
+            })?;
+            (
+                next,
+                json!({
+                    "time": time.format("%H:%M").to_string(),
+                    "timezone": tz.name(),
+                }),
+            )
+        }
+        "weekly" => {
+            let time = parse_time(time_hhmm.unwrap_or("08:00"))?;
+            let raw_days: Vec<String> = days
+                .map(|list| list.to_vec())
+                .filter(|list| !list.is_empty())
+                .unwrap_or_else(|| vec!["mon".into()]);
+            let day_val = Value::Array(raw_days.iter().map(|d| Value::String(d.clone())).collect());
+            let parsed_days = parse_weekdays(Some(&day_val));
+            let canonical_days: Vec<String> = parsed_days
+                .iter()
+                .map(|d| {
+                    match d {
+                        Weekday::Mon => "mon",
+                        Weekday::Tue => "tue",
+                        Weekday::Wed => "wed",
+                        Weekday::Thu => "thu",
+                        Weekday::Fri => "fri",
+                        Weekday::Sat => "sat",
+                        Weekday::Sun => "sun",
+                    }
+                    .to_owned()
+                })
+                .collect();
+            let next = next_occurrence_for_days(now, time, tz, &parsed_days).ok_or_else(|| {
+                SeraError::Internal("cannot compute next weekly occurrence".into())
+            })?;
+            (
+                next,
+                json!({
+                    "time": time.format("%H:%M").to_string(),
+                    "timezone": tz.name(),
+                    "days": canonical_days,
+                }),
+            )
+        }
+        "interval" => {
+            let minutes = interval_minutes.unwrap_or(60).clamp(15, 10_080);
+            let next = now + Duration::minutes(minutes);
+            (
+                next,
+                json!({
+                    "interval_minutes": minutes,
+                    "timezone": tz.name(),
+                }),
+            )
+        }
+        other => {
+            return Err(SeraError::Validation(format!(
+                "unsupported routine kind '{other}'; expected daily, weekdays, weekly, or interval"
+            )));
+        }
+    };
+
+    let connection = store.connection()?;
+    let existing: Option<(String, String, String)> = connection
+        .query_row(
+            "SELECT kind, next_run_at, config_json FROM routines WHERE name = ?1 AND user_id = ?2",
+            params![name, user_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+
+    match existing {
+        None => {
+            connection.execute(
+                "INSERT INTO routines(
+                    id, name, kind, enabled, next_run_at, last_run_for,
+                    config_json, created_at, updated_at, user_id
+                 ) VALUES (?1, ?2, ?3, 1, ?4, NULL, ?5, ?6, ?6, ?7)",
+                params![
+                    new_id(),
+                    name,
+                    kind_norm,
+                    utc_string(next_dt),
+                    schedule_fields.to_string(),
+                    now_string,
+                    user_id,
+                ],
+            )?;
+        }
+        Some((old_kind, old_next, old_config)) => {
+            let old: Option<Value> = serde_json::from_str(&old_config).ok();
+            let mut merged = old
+                .as_ref()
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let same_schedule = old_kind == kind_norm
+                && old.as_ref().is_some_and(|v| match kind_norm.as_str() {
+                    "interval" => {
+                        v.get("interval_minutes") == schedule_fields.get("interval_minutes")
+                            && v.get("timezone") == schedule_fields.get("timezone")
+                    }
+                    "weekly" => {
+                        v.get("time") == schedule_fields.get("time")
+                            && v.get("timezone") == schedule_fields.get("timezone")
+                            && v.get("days") == schedule_fields.get("days")
+                    }
+                    _ => {
+                        v.get("time") == schedule_fields.get("time")
+                            && v.get("timezone") == schedule_fields.get("timezone")
+                    }
+                });
+            let next_run_at = if same_schedule {
+                old_next
+            } else {
+                utc_string(next_dt)
+            };
+            if kind_norm != "weekly" {
+                merged.remove("days");
+            }
+            if kind_norm != "interval" {
+                merged.remove("interval_minutes");
+            } else {
+                merged.remove("time");
+            }
+            if let Some(obj) = schedule_fields.as_object() {
+                for (k, v) in obj {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+            let merged_config = Value::Object(merged).to_string();
+            connection.execute(
+                "UPDATE routines
+                 SET kind = ?1, config_json = ?2, next_run_at = ?3, updated_at = ?4
+                 WHERE name = ?5 AND user_id = ?6",
+                params![
+                    kind_norm,
+                    merged_config,
+                    next_run_at,
+                    now_string,
+                    name,
+                    user_id
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Claim all enabled routines whose latest local occurrence has not been run
 /// for its date yet. Claiming is atomic per routine and cross-user by design:
 /// the scheduler service is shared, and every claimed occurrence carries its
@@ -1002,5 +1198,119 @@ mod tests {
         let due_again = due_routines(&store, later_16m, rome()).unwrap();
         assert_eq!(due_again.len(), 1);
         assert_eq!(due_again[0].name, "iv");
+    }
+
+    #[test]
+    fn ensure_routine_schedule_handles_all_kinds_and_preserves_metadata() {
+        let store = store();
+        let admin = admin(&store);
+
+        ensure_routine_schedule(
+            &store,
+            &admin,
+            "custom_daily",
+            "daily",
+            Some("09:30"),
+            rome(),
+            None,
+            None,
+        )
+        .unwrap();
+        ensure_routine_schedule(
+            &store,
+            &admin,
+            "custom_weekdays",
+            "weekdays",
+            Some("08:15"),
+            rome(),
+            None,
+            None,
+        )
+        .unwrap();
+        let days = vec!["mon".to_owned(), "fri".to_owned()];
+        ensure_routine_schedule(
+            &store,
+            &admin,
+            "custom_weekly",
+            "weekly",
+            Some("14:00"),
+            rome(),
+            Some(&days),
+            None,
+        )
+        .unwrap();
+        ensure_routine_schedule(
+            &store,
+            &admin,
+            "custom_interval",
+            "interval",
+            None,
+            rome(),
+            None,
+            Some(30),
+        )
+        .unwrap();
+
+        // Preserve metadata (label, prompt, bot) and unchanged next_run_at when re-saving identical schedule.
+        store
+            .update_routine_custom_fields(
+                &admin,
+                "custom_weekly",
+                Some("Weekly Audit"),
+                Some("Summarize workspace status"),
+                Some("analyst"),
+            )
+            .unwrap();
+        let before = store
+            .list_routines(&admin)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "custom_weekly")
+            .unwrap();
+        ensure_routine_schedule(
+            &store,
+            &admin,
+            "custom_weekly",
+            "weekly",
+            Some("14:00"),
+            rome(),
+            Some(&days),
+            None,
+        )
+        .unwrap();
+        let after = store
+            .list_routines(&admin)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "custom_weekly")
+            .unwrap();
+        assert_eq!(after.next_run_at, before.next_run_at);
+        assert_eq!(after.config["label"], "Weekly Audit");
+        assert_eq!(after.config["prompt"], "Summarize workspace status");
+        assert_eq!(after.config["bot"], "analyst");
+        assert_eq!(after.config["days"], json!(["mon", "fri"]));
+        assert_eq!(after.config["time"], "14:00");
+
+        let iv = store
+            .list_routines(&admin)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "custom_interval")
+            .unwrap();
+        assert_eq!(iv.config["interval_minutes"], 30);
+
+        assert!(
+            ensure_routine_schedule(
+                &store,
+                &admin,
+                "custom_bad",
+                "hourly",
+                None,
+                rome(),
+                None,
+                None,
+            )
+            .is_err()
+        );
     }
 }

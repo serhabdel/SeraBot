@@ -1049,6 +1049,8 @@ mod tests {
                 fallbacks: Vec::new(),
                 failover: Default::default(),
                 catalog_only: false,
+                strict_tools: false,
+                packs: Vec::new(),
             },
             prompt: "prompt".into(),
         }];
@@ -1091,6 +1093,8 @@ mod tests {
                 fallbacks: Vec::new(),
                 failover: Default::default(),
                 catalog_only: false,
+                strict_tools: false,
+                packs: Vec::new(),
             },
             prompt: "prompt".into(),
         }];
@@ -1187,6 +1191,8 @@ mod tests {
                             fallbacks: Vec::new(),
                             failover: Default::default(),
                             catalog_only: false,
+                            strict_tools: false,
+                            packs: Vec::new(),
                         },
                         prompt: String::new(),
                     },
@@ -1509,7 +1515,7 @@ mod tests {
         );
         let config = test_config(base.path());
         let catalog = SkillCatalog::load_with_builtin(&config).unwrap();
-        assert_eq!(catalog.skill_ids().len(), 40);
+        assert_eq!(catalog.skill_ids().len(), 41);
         assert_eq!(catalog.skills["ask"].summary.name, "Custom Ask");
         assert_eq!(
             catalog.skills["xlsx"].summary.pack.as_deref(),

@@ -195,16 +195,9 @@ Call `xlsx_edit` with `source_artifact` and `edits`. Every operation names a
 At most 500 edits per call; the result is a new artifact whose
 `source_artifact` is the input.
 
-## What the tools cannot do yet
+## Advanced workbooks & data analysis via Python workspace
 
-Be honest with the owner:
-
-- No images, shapes, or text boxes.
-- No pivot tables, filters, slicers, conditional formatting, data validation,
-  comments, or defined names.
-- No multi-series chart in one call, and no chart styling beyond the default.
-- No formula evaluation. If the owner asks for a computed total, read the
-  cached value and label it as cached, or compute it with `xlsx_analyze`.
+Need pivot tables, conditional formatting, auto-filters, frozen headers with rich styles, multi-series openpyxl/matplotlib charts, or multi-sheet pandas transforms that `xlsx_build`/`xlsx_edit` do not support? Use `python_run` (`python` pack): `openpyxl`, `xlsxwriter`, `pandas`, `numpy`, `matplotlib`, and `tabulate` are pre-installed. Remember: Excel formulas written by Python are still evaluated by Excel on open unless you also compute values via `pandas`/`numpy`. Stage input workbooks/CSVs via `inputs` (`IN_DIR`) and write finished `.xlsx`/chart files to `OUT_DIR`.
 
 ## Delivering the file
 

@@ -1244,6 +1244,12 @@ pub fn known_tool_names() -> Vec<&'static str> {
         "pdf_forms",
         "pdf_build",
         "pdf_patch",
+        "python_run",
+        "python_packages",
+        "custom_tool_list",
+        "custom_tool_get",
+        "custom_tool_save",
+        "custom_tool_delete",
         "image_inspect",
         "image_resize",
         "image_convert",
@@ -1409,15 +1415,31 @@ pub fn register_pdf_tools(
     config: crate::config::Config,
     inbox: PathBuf,
 ) -> Result<()> {
+    register_pdf_tools_with_python(registry, artifacts, store, policy, config, inbox, None)
+}
+
+/// Register the bounded PDF page tools with optional shared ManagedPythonWorkspace.
+pub fn register_pdf_tools_with_python(
+    registry: &mut crate::gateway::ToolRegistry,
+    artifacts: Arc<crate::maker::ArtifactStore>,
+    store: Store,
+    policy: Arc<crate::policy::Policy>,
+    config: crate::config::Config,
+    inbox: PathBuf,
+    python_workspace: Option<Arc<crate::python_runtime::ManagedPythonWorkspace>>,
+) -> Result<()> {
     registry.register(crate::pdf_ops::PdfInspectTool::new(
         artifacts.clone(),
         store.clone(),
         inbox.clone(),
     )?)?;
-    registry.register(
+    let mut read_tool =
         crate::pdf_ops::PdfReadTool::new(artifacts.clone(), store.clone(), inbox.clone())?
-            .with_config(config.clone()),
-    )?;
+            .with_config(config.clone());
+    if let Some(ws) = &python_workspace {
+        read_tool = read_tool.with_python_workspace(ws.clone());
+    }
+    registry.register(read_tool)?;
     registry.register(crate::pdf_ops::PdfEditTool::new(
         artifacts.clone(),
         store.clone(),
@@ -1445,15 +1467,46 @@ pub fn register_pdf_tools(
         policy.clone(),
         inbox.clone(),
     )?)?;
-    registry.register(crate::pdf_reportlab::PdfBuildTool::new(
+    let mut build_tool = crate::pdf_reportlab::PdfBuildTool::new(
         artifacts.clone(),
         store.clone(),
         policy.clone(),
         config.clone(),
+    );
+    if let Some(ws) = &python_workspace {
+        build_tool = build_tool.with_python_workspace(ws.clone());
+    }
+    registry.register(build_tool)?;
+    let mut patch_tool =
+        crate::pdf_reportlab::PdfPatchTool::new(artifacts, store, policy, config, inbox)?;
+    if let Some(ws) = python_workspace {
+        patch_tool = patch_tool.with_python_workspace(ws);
+    }
+    registry.register(patch_tool)?;
+    Ok(())
+}
+
+/// Register the managed Python workspace tools (`python_run`, `python_packages`).
+pub fn register_python_tools(
+    registry: &mut crate::gateway::ToolRegistry,
+    workspace: Arc<crate::python_runtime::ManagedPythonWorkspace>,
+    artifacts: Arc<crate::maker::ArtifactStore>,
+    store: Store,
+    policy: Arc<crate::policy::Policy>,
+    mirror: crate::library::LibraryMirror,
+    inbox: PathBuf,
+) -> Result<()> {
+    registry.register(crate::python_runtime::PythonRunTool::new(
+        workspace.clone(),
+        artifacts,
+        store.clone(),
+        policy.clone(),
+        mirror,
+        inbox,
     ))?;
-    registry.register(crate::pdf_reportlab::PdfPatchTool::new(
-        artifacts, store, policy, config, inbox,
-    )?)?;
+    registry.register(crate::python_runtime::PythonPackagesTool::new(
+        workspace, store, policy,
+    ))?;
     Ok(())
 }
 

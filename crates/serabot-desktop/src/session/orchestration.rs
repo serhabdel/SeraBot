@@ -544,6 +544,8 @@ mod tests {
             tools: Vec::new(),
             skills: Vec::new(),
             require_approval: Vec::new(),
+            strict_tools: false,
+            packs: Vec::new(),
         };
         session.state.listed_bots = vec![bot("analyst", true), bot("maker", false)];
         let routed = session.route_for("@analyst check the totals");

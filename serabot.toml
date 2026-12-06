@@ -408,3 +408,22 @@ dir = "data/whatsapp"
 # 0.66: seconds without WhatsApp activity before the device shows "offline"
 # again (it stays connected, so new messages still arrive). 0 = always online.
 # presence_idle_secs = 120
+
+[pdf]
+# Rich ReportLab PDF builder & pdf_patch are enabled by default in 0.75.0.
+reportlab_enabled = true
+reportlab_auto_install = true
+timeout_secs = 60
+libreoffice_preview = true
+
+[python]
+# Managed Python workspace (reportlab, python-docx, openpyxl, xlsxwriter,
+# python-pptx, pandas, matplotlib, pypdfium2, pillow, qrcode, ...) + dynamic
+# wheel-only pip packages under sys.addaudithook containment.
+enabled = true
+auto_install = true
+allow_dynamic_packages = true
+wheel_only = true
+block_network = true
+timeout_secs = 60
+

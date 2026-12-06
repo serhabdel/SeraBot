@@ -430,4 +430,78 @@ impl Runtime {
         }
         Ok(TurnOutcome::Completed)
     }
+
+    pub(super) async fn run_custom_routine(&self, task: &Task) -> Result<TurnOutcome> {
+        let payload: ScheduledPayload = serde_json::from_value(task.payload.clone())
+            .map_err(|error| SeraError::Validation(format!("invalid routine payload: {error}")))?;
+        let user = task.user_id.clone();
+        let routine_name = payload
+            .routine_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                SeraError::Validation("custom routine payload missing routine_name".into())
+            })?;
+        crate::config::classify_member_routine(routine_name)?;
+        let run_id = self
+            .store
+            .record_routine_run_start(&user, routine_name)
+            .ok();
+        let cfg = self.routine_config(&user, routine_name);
+        let Some(prompt) = cfg
+            .as_ref()
+            .and_then(|c| c.get("prompt"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            let msg = format!("routine {routine_name} has no prompt configured");
+            if let Some(ref rid) = run_id {
+                let _ =
+                    self.store
+                        .record_routine_run_finish(&user, rid, "failed", None, Some(&msg));
+            }
+            return Err(SeraError::Validation(msg));
+        };
+        let bot = cfg
+            .as_ref()
+            .and_then(|c| c.get("bot"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && self.bot(&user, s).is_some())
+            .unwrap_or(ORCHESTRATOR_BOT);
+        match self
+            .run_routine_prompt(&user, &payload.conversation_id, routine_name, bot, prompt)
+            .await
+        {
+            Ok(t) => {
+                if let Some(ref rid) = run_id {
+                    let _ = self.store.record_routine_run_finish(
+                        &user,
+                        rid,
+                        "completed",
+                        Some(&format!(
+                            "Enqueued routine prompt task {} for {}",
+                            t.id, bot
+                        )),
+                        None,
+                    );
+                }
+                Ok(TurnOutcome::Completed)
+            }
+            Err(error) => {
+                if let Some(ref rid) = run_id {
+                    let _ = self.store.record_routine_run_finish(
+                        &user,
+                        rid,
+                        "failed",
+                        None,
+                        Some(&error.to_string()),
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
 }

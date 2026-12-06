@@ -148,6 +148,8 @@ struct MsgView {
     turn: Option<String>,
     /// Pinned in this conversation (0.74.39): the row offers Unpin.
     pinned: bool,
+    /// Raw server timestamp used to align cards/switches/compactions with deduplicated rows.
+    created_at: String,
 }
 
 /// A roster row: bot id, display name, avatar, enabled, live, role.

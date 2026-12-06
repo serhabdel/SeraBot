@@ -126,6 +126,9 @@ pub struct ScheduledPayload {
     /// the task row's owner.
     #[serde(default)]
     pub user_id: String,
+    /// Explicit routine name for custom recurring routines (v0.75.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

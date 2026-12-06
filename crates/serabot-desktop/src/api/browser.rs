@@ -444,6 +444,12 @@ pub struct BotSettingsUpdate {
     /// The bot's tool ids (the capability switches).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
+    /// When true, only listed tools and explicitly enabled packs are offered to this bot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strict_tools: Option<bool>,
+    /// Always-loaded tool pack ids for this bot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packs: Option<Vec<String>>,
 }
 
 impl BotSettingsUpdate {
@@ -498,6 +504,20 @@ pub fn validate_bot_settings(update: &BotSettingsUpdate) -> Result<(), ApiError>
     }
     if let Some(tools) = &update.tools {
         validate_tool_edit(tools)?;
+    }
+    if let Some(packs) = &update.packs {
+        if packs.len() > 32 {
+            return Err(ApiError::Validation("Select at most 32 tool packs."));
+        }
+        let mut seen = HashSet::with_capacity(packs.len());
+        for pack in packs {
+            if !valid_pack_id(pack) {
+                return Err(ApiError::Validation("A tool pack id is not valid."));
+            }
+            if !seen.insert(pack.as_str()) {
+                return Err(ApiError::Validation("Each tool pack can be listed once."));
+            }
+        }
     }
     Ok(())
 }
@@ -1081,6 +1101,7 @@ mod tests {
             thinking: Some(Some("high".into())),
             enabled: None,
             tools: Some(vec!["vault_list".into()]),
+            ..BotSettingsUpdate::default()
         };
         assert!(validate_bot_settings(&ok).is_ok());
         // The orchestrator keeps `delegate` and other server-owned tools when

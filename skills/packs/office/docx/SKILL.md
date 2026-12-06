@@ -71,18 +71,11 @@ Rules:
 Limits: 2000 spec blocks, 5000 produced blocks, 20 000 characters per block,
 tables up to 32 columns and 500 rows, title 200 characters, subtitle 300.
 
-## What the builder cannot do
+## Advanced Word layouts via Python workspace
 
-Be honest with the owner about these limits:
+Need custom styles, headers/footers, page numbers, hyperlinks, inline images/charts, or table-cell edits that `docx_build`/`docx_edit` do not support? Use `python_run` (`python` pack): `python-docx`, `mammoth`, `Pillow`, and `matplotlib` are pre-installed. Stage any existing `.docx` via `inputs` (`IN_DIR`) and write the updated `.docx` to `OUT_DIR`.
 
-- No images or logos. The spec is text only.
-- No hyperlinks, headers, footers, page numbers, page breaks, sections, table
-  of contents, footnotes, comments, or tracked changes.
-- No page size or margin control, and no page count is reported.
-- No custom fonts or colours beyond the document defaults.
-
-If the owner needs a logo or a page count, name that gap and finish the rest
-of the document. Do not claim the file has either.
+Only report capabilities produced by the tool you actually ran (`docx_build` vs `python_run`).
 
 ## Importing an owner file
 

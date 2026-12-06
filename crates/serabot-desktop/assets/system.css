@@ -3359,6 +3359,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   transform: scale(0.975);
 }
 
+.root:not([data-motion="reduce"]) .msg.bot.streaming .md > :last-child::after,
 .root:not([data-motion="reduce"]) .msg.assistant.streaming .md > :last-child::after {
   content: "";
   display: inline-block;

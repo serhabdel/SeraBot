@@ -432,6 +432,8 @@ pub enum SettingsSection {
     Telegram,
     /// Web search/crawl switches (Tavily, Firecrawl) with API key status (0.28.0).
     WebSearch,
+    /// Managed Python workspace, Custom Tools Studio & Rust LSP (0.75.0).
+    Tools,
     Safety,
     Usage,
     Logs,
@@ -442,7 +444,7 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Account,
         Self::Appearance,
         Self::Notifications,
@@ -455,6 +457,7 @@ impl SettingsSection {
         Self::Vault,
         Self::Telegram,
         Self::WebSearch,
+        Self::Tools,
         Self::Safety,
         Self::Usage,
         Self::Logs,
@@ -478,6 +481,7 @@ impl SettingsSection {
             Self::Vault => "Vault",
             Self::Telegram => "Telegram",
             Self::WebSearch => "Web search",
+            Self::Tools => "Tools & Python",
             Self::Safety => "Approvals & Grants",
             Self::Usage => "Usage",
             Self::Logs => "Logs",
@@ -503,6 +507,7 @@ impl SettingsSection {
             Self::Vault => "Saved logins for the browser bot.",
             Self::Telegram => "Link a Telegram chat.",
             Self::WebSearch => "Web search and crawling switches.",
+            Self::Tools => "Python libraries, Custom Tools Studio & Rust LSP.",
             Self::Safety => "Pending approvals and standing grants.",
             Self::Usage => "Spending, tokens and limits.",
             Self::Logs => "Recent activity and errors.",
@@ -528,6 +533,7 @@ impl SettingsSection {
             Self::Vault => "passwords credentials secrets browser logins",
             Self::Telegram => "bot link chat",
             Self::WebSearch => "tavily firecrawl search crawl",
+            Self::Tools => "python reportlab pip packages custom tool webhook lsp rust-analyzer",
             Self::Safety => "approvals standing grants revoke permission security",
             Self::Usage => "cost budget tokens price spend",
             Self::Logs => "audit debug events errors",
@@ -551,7 +557,8 @@ impl SettingsSection {
             | Self::Providers
             | Self::Vault
             | Self::Telegram
-            | Self::WebSearch => SettingsGroup::ConnectionsAndData,
+            | Self::WebSearch
+            | Self::Tools => SettingsGroup::ConnectionsAndData,
             Self::Safety
             | Self::Usage
             | Self::Logs
@@ -8177,12 +8184,13 @@ mod tests {
                 .filter(|section| section.visible_with_memory(admin, mem0))
                 .count()
         };
-        assert_eq!(count(true, false), 19);
-        assert_eq!(count(false, false), 16);
-        assert_eq!(count(false, true), 16);
+        assert_eq!(count(true, false), 20);
+        assert_eq!(count(false, false), 17);
+        assert_eq!(count(false, true), 17);
         assert!(!SettingsSection::Admin.visible(false));
         assert!(!SettingsSection::Members.visible(false));
         assert!(!SettingsSection::Audit.visible(false));
+        assert!(SettingsSection::Tools.visible(false));
         assert!(SettingsSection::Safety.visible(false));
         assert!(SettingsSection::Memory.visible(false));
         assert!(SettingsSection::Memory.visible_with_memory(false, false));
@@ -8271,6 +8279,10 @@ mod tests {
         );
         assert_eq!(
             SettingsSection::WebSearch.group(),
+            SettingsGroup::ConnectionsAndData
+        );
+        assert_eq!(
+            SettingsSection::Tools.group(),
             SettingsGroup::ConnectionsAndData
         );
 
@@ -9145,6 +9157,8 @@ mod backlog_tests {
             tools: Vec::new(),
             skills: Vec::new(),
             require_approval: Vec::new(),
+            strict_tools: false,
+            packs: Vec::new(),
         });
         session.state.bot_chats.insert(
             "analyst".into(),
@@ -9354,6 +9368,8 @@ mod backlog_tests {
                 skills: Vec::new(),
                 tools: Vec::new(),
                 require_approval: Vec::new(),
+                strict_tools: false,
+                packs: Vec::new(),
                 memory_count: 0,
                 artifact_count: 0,
                 browser_profile: None,

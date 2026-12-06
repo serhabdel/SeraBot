@@ -63,6 +63,7 @@ mod cards;
 mod composio;
 mod connectors;
 mod conversations;
+mod custom_tools;
 mod documents;
 mod files;
 mod handoffs;
@@ -273,6 +274,10 @@ pub struct ApiState {
     claude_gateway: Arc<crate::claude_gateway_proc::ClaudeGatewaySupervisor>,
     /// Negative cooldown cache for calendar providers returning 401/403.
     calendar_cooldowns: CalendarCooldownMap,
+    /// Shared managed Python workspace (0.75.0).
+    python_workspace: Arc<crate::python_runtime::ManagedPythonWorkspace>,
+    /// Per-user Custom Tools Studio runtime (0.75.0).
+    custom_tools: crate::custom_tools::CustomTools,
 }
 
 type CalendarCooldownMap = Arc<
@@ -362,6 +367,19 @@ impl ApiState {
         for problem in &plugin_problems {
             tracing::warn!(%problem, "plugin skipped");
         }
+        let python_workspace =
+            Arc::new(crate::python_runtime::ManagedPythonWorkspace::new(&config));
+        let library_mirror =
+            crate::library::LibraryMirror::new((*config).clone(), onedrive.clone());
+        let custom_tools = crate::custom_tools::CustomTools::new(
+            store.clone(),
+            users.clone(),
+            python_workspace.clone(),
+            artifacts.clone(),
+            Arc::new(runtime.policy().clone()),
+            library_mirror,
+            config.path(&config.documents.watch_dir),
+        );
         Ok(Self {
             runtime,
             store,
@@ -400,8 +418,25 @@ impl ApiState {
             quota_read_at: Arc::default(),
             claude_gateway: Arc::new(crate::claude_gateway_proc::ClaudeGatewaySupervisor::new()),
             calendar_cooldowns: Arc::default(),
+            python_workspace,
+            custom_tools,
             config,
         })
+    }
+
+    /// Share the managed Python workspace with the runtime so warmup & package state stay shared.
+    pub fn with_python_workspace(
+        mut self,
+        workspace: Arc<crate::python_runtime::ManagedPythonWorkspace>,
+    ) -> Self {
+        self.python_workspace = workspace;
+        self
+    }
+
+    /// Share the Custom Tools Studio executor with the runtime so test calls match live turns.
+    pub fn with_custom_tools(mut self, custom_tools: crate::custom_tools::CustomTools) -> Self {
+        self.custom_tools = custom_tools;
+        self
     }
 
     /// Share the account refresher the model clients use, so a token renewed
@@ -572,6 +607,11 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/bots/health", get(bot_health_report))
         .route("/v1/bots", get(list_bots).post(create_bot))
         .route("/v1/marketplace/plugins", get(list_plugins))
+        .route(
+            "/v1/marketplace/custom",
+            get(list_custom_mcp).post(upsert_custom_mcp),
+        )
+        .route("/v1/marketplace/custom/{slug}", delete(delete_custom_mcp))
         .route(
             "/v1/marketplace/plugins/{slug}",
             get(get_plugin).delete(uninstall_plugin),
@@ -1020,6 +1060,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(library::routes())
         .merge(browser_live::routes())
         .merge(local::routes())
+        .merge(custom_tools::routes())
         .layer(middleware::from_fn_with_state(shared.clone(), rate_limit))
         .layer(middleware::from_fn_with_state(shared.clone(), authorize));
     crate::web::router()

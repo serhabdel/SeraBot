@@ -208,6 +208,8 @@ pub(super) async fn list_bots(
                 "tools": tools,
                 "skills": skills,
                 "require_approval": require_approval,
+                "strict_tools": bot.strict_tools,
+                "packs": bot.packs,
             })
         })
         .collect::<Vec<_>>();
@@ -466,6 +468,8 @@ pub(super) async fn bot_detail(
         "skills": skills,
         "tools": tools,
         "require_approval": require_approval,
+        "strict_tools": entry.strict_tools,
+        "packs": entry.packs,
         "memory_count": memory_count,
         "artifact_count": artifact_count,
     });
@@ -488,6 +492,10 @@ pub(super) struct UpdateBotRequest {
     pub(super) skills: Option<Vec<String>>,
     #[serde(default)]
     pub(super) require_approval: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) strict_tools: Option<bool>,
+    #[serde(default)]
+    pub(super) packs: Option<Vec<String>>,
     /// 1-48 characters.
     #[serde(default)]
     pub(super) display_name: Option<String>,
@@ -539,6 +547,8 @@ pub(super) async fn update_bot(
         tools: request.tools,
         skills: request.skills,
         require_approval: request.require_approval,
+        strict_tools: request.strict_tools,
+        packs: request.packs,
         display_name: request.display_name,
         description: request.description,
         model: request.model,
@@ -557,6 +567,8 @@ pub(super) async fn update_bot(
             "tools": mutation.config.tools,
             "skills": mutation.config.skills,
             "require_approval": mutation.config.require_approval,
+            "strict_tools": mutation.config.strict_tools,
+            "packs": mutation.config.packs,
             "display_name": mutation.settings.display_name,
             "description": mutation.settings.description,
             "model": mutation.config.model,

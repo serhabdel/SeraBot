@@ -103,6 +103,15 @@ pub const PIN_ON_GROW_JS: &str = "window.__serabotPinMessages?.(false);";
 /// and fights the follow logic, which was the "unstable" jump button.
 pub const SCROLL_TO_BOTTOM_JS: &str = "window.__serabotJumpToLatest?.();";
 
+/// Jump to a specific message id inside the transcript, immediately turning off
+/// JS follow mode so streaming growth cannot snap back to the bottom while
+/// the virtualized window centers on the target row.
+pub fn jump_to_message_js(id: &str) -> Option<String> {
+    serde_json::to_string(id)
+        .ok()
+        .map(|id_json| format!("window.__serabotJumpToMessage?.({id_json});"))
+}
+
 /// Starts the sink that receives follow-state changes from the page. Follow
 /// state is owned by the bridge below and reported only when it changes, so
 /// Rust never derives it from scroll positions (which arrive late and, while a
@@ -313,9 +322,39 @@ pub const CHAT_SCROLL_BRIDGE_JS: &str = r#"
 
   window.__serabotJumpToLatest = () => {
     pending = null;
+    anchor = null;
     follow = true;
     snap();
     report();
+  };
+
+  window.__serabotJumpToMessage = (id) => {
+    pending = null;
+    follow = false;
+    report();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const b = box();
+      const rows = document.querySelectorAll('.msg[data-row-id], [data-msg-id]');
+      let el = null;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r.dataset && (r.dataset.rowId === id || r.dataset.msgId === id)) {
+          el = r;
+          break;
+        }
+      }
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('msg-jump-flash');
+      void el.offsetWidth;
+      el.classList.add('msg-jump-flash');
+      setTimeout(() => el.classList.remove('msg-jump-flash'), 1150);
+      if (b) {
+        lastTop = b.scrollTop;
+        lastHeight = b.scrollHeight;
+        saved[convOf(b)] = { top: b.scrollTop, stick: false };
+      }
+    }));
   };
 
   const away = () => setFollow(false);
@@ -633,5 +672,24 @@ mod tests {
         // Once opt-1 clears and a later opt-2 appears, opt-2 forces once.
         assert!(!is_new_own_send(None, Some("opt-1")));
         assert!(is_new_own_send(Some("opt-2"), None));
+    }
+
+    #[test]
+    fn jump_to_message_disengages_follow_before_scrolling() {
+        assert_eq!(
+            jump_to_message_js("msg-42"),
+            Some("window.__serabotJumpToMessage?.(\"msg-42\");".to_owned())
+        );
+        let start = CHAT_SCROLL_BRIDGE_JS
+            .find("window.__serabotJumpToMessage")
+            .expect("jump-to-message handler exists");
+        let end = CHAT_SCROLL_BRIDGE_JS[start..]
+            .find("};")
+            .expect("jump-to-message handler closes");
+        let block = &CHAT_SCROLL_BRIDGE_JS[start..start + end];
+        assert!(block.contains("pending = null;"));
+        assert!(block.contains("follow = false;"));
+        assert!(block.contains("report();"));
+        assert!(CHAT_SCROLL_BRIDGE_JS.contains("anchor = null;\n    follow = true;"));
     }
 }

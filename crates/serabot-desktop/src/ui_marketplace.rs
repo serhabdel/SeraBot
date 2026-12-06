@@ -479,6 +479,434 @@ pub fn MarketplaceTab(session: Signal<Session>, query: Signal<String>) -> Elemen
                     }
                 }
             }
+            CustomMcpSection { session }
+        }
+    }
+}
+
+async fn run_mcp_job<T, F>(session: Signal<Session>, job: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(std::sync::Arc<serabot_desktop::worker::Credentials>) -> Result<T, String>
+        + Send
+        + 'static,
+{
+    let creds = session.read().credentials.clone();
+    let Some(creds) = creds else {
+        return Err("Not signed in.".into());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Err(err) = std::thread::Builder::new()
+        .name("serabot-custom-mcp".into())
+        .spawn(move || {
+            let _ = tx.send(job(creds));
+        })
+    {
+        return Err(format!("Could not start request thread: {err}"));
+    }
+    rx.await
+        .map_err(|_| "Request thread exited unexpectedly.".to_owned())?
+}
+
+fn mcp_client(
+    creds: &serabot_desktop::worker::Credentials,
+) -> Result<serabot_desktop::ApiClient, String> {
+    serabot_desktop::ApiClient::new(creds.endpoint.clone(), creds.token.clone())
+        .map_err(|e| e.to_string())
+}
+
+#[component]
+fn CustomMcpSection(session: Signal<Session>) -> Element {
+    let mut session = session;
+    let mut servers = use_signal(Vec::<serabot_desktop::CustomMcpServerRecord>::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| Option::<String>::None);
+    let mut notice = use_signal(|| Option::<String>::None);
+    let mut editing_slug = use_signal(|| Option::<String>::None);
+
+    let mut form_slug = use_signal(String::new);
+    let mut form_name = use_signal(String::new);
+    let mut form_desc = use_signal(String::new);
+    let mut form_url = use_signal(|| "https://".to_owned());
+    let mut form_header = use_signal(|| "Authorization".to_owned());
+    let mut form_scheme = use_signal(|| "bearer".to_owned());
+    let form_key = use_signal(String::new);
+    let mut form_clear_key = use_signal(|| false);
+    let mut form_enabled = use_signal(|| true);
+    let mut probe_result = use_signal(|| Option::<String>::None);
+
+    let mut load_servers = move || {
+        busy.set(true);
+        spawn(async move {
+            let res = run_mcp_job(session, |c| {
+                mcp_client(&c)?
+                    .list_custom_mcp_servers()
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            busy.set(false);
+            match res {
+                Ok(list) => {
+                    servers.set(list);
+                    error.set(None);
+                }
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+
+    use_hook(load_servers);
+
+    let mut reset_form = move || {
+        editing_slug.set(None);
+        form_slug.set(String::new());
+        form_name.set(String::new());
+        form_desc.set(String::new());
+        form_url.set("https://".into());
+        form_header.set("Authorization".into());
+        form_scheme.set("bearer".into());
+        {
+            let mut guard = form_key.write_unchecked();
+            *guard = String::new();
+        }
+        form_clear_key.set(false);
+        form_enabled.set(true);
+        probe_result.set(None);
+        error.set(None);
+        notice.set(None);
+    };
+
+    let list = servers.read().clone();
+    let is_busy = *busy.read();
+    let is_editing = editing_slug.read().clone();
+
+    rsx! {
+        div { class: "card",
+            div { class: "settings-card-head",
+                div { class: "settings-card-head-copy",
+                    h3 { class: "card-title", "Custom HTTPS MCP Servers" }
+                    p { class: "settings-card-desc",
+                        "Connect your own remote HTTPS MCP endpoints with SSRF egress checks and write-only API keys. Tools appear under plugin.<slug>.<tool>."
+                    }
+                }
+                div { class: "row-actions",
+                    button {
+                        class: "btn ghost sm",
+                        r#type: "button",
+                        disabled: is_busy,
+                        onclick: move |_| load_servers(),
+                        Icon { name: "refresh", size: 13 }
+                        "Refresh"
+                    }
+                    button {
+                        class: "btn sm",
+                        r#type: "button",
+                        onclick: move |_| reset_form(),
+                        Icon { name: "plus", size: 13 }
+                        "Add Server"
+                    }
+                }
+            }
+            if let Some(msg) = error.read().as_ref() {
+                div { class: "banner err", role: "alert", "{msg}" }
+            }
+            if let Some(msg) = notice.read().as_ref() {
+                div { class: "banner ok", role: "status", "{msg}" }
+            }
+            if let Some(probe) = probe_result.read().as_ref() {
+                div { class: "banner info", role: "status", "{probe}" }
+            }
+            if list.is_empty() {
+                p { class: "hint", "No custom HTTPS MCP servers registered yet." }
+            } else {
+                div { class: "roster", role: "list",
+                    for srv in list {
+                        {
+                            let srv_edit = srv.clone();
+                            let slug_test = srv.slug.clone();
+                            let slug_del = srv.slug.clone();
+                            rsx! {
+                                div { key: "{srv.slug}", class: "roster-row", role: "listitem",
+                                    div { class: "thread-copy",
+                                        span { class: "thread-title",
+                                            "{srv.name} "
+                                            span { class: "chip muted mono", "{srv.slug}" }
+                                        }
+                                        span { class: "thread-meta mono",
+                                            "{srv.url} · "
+                                            if srv.has_api_key { "key set" } else { "no key" }
+                                            " · "
+                                            if srv.enabled { "enabled" } else { "disabled" }
+                                        }
+                                    }
+                                    button {
+                                        class: "btn ghost sm",
+                                        r#type: "button",
+                                        disabled: is_busy,
+                                        onclick: move |_| {
+                                            let slug = slug_test.clone();
+                                            busy.set(true);
+                                            error.set(None);
+                                            probe_result.set(None);
+                                            spawn(async move {
+                                                let slug_req = slug.clone();
+                                                let res = run_mcp_job(session, move |c| {
+                                                    mcp_client(&c)?
+                                                        .list_marketplace_plugin_tools(&slug_req)
+                                                        .map_err(|e| e.to_string())
+                                                })
+                                                .await;
+                                                busy.set(false);
+                                                match res {
+                                                    Ok(tools) => {
+                                                        let names: Vec<String> = tools
+                                                            .iter()
+                                                            .take(8)
+                                                            .map(|t| t.name.clone())
+                                                            .collect();
+                                                        probe_result.set(Some(format!(
+                                                            "{slug}: discovered {} tool(s){}",
+                                                            tools.len(),
+                                                            if names.is_empty() {
+                                                                String::new()
+                                                            } else {
+                                                                format!(": {}", names.join(", "))
+                                                            }
+                                                        )));
+                                                    }
+                                                    Err(e) => error.set(Some(e)),
+                                                }
+                                            });
+                                        },
+                                        "Test"
+                                    }
+                                    button {
+                                        class: "btn ghost sm",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            editing_slug.set(Some(srv_edit.slug.clone()));
+                                            form_slug.set(srv_edit.slug.clone());
+                                            form_name.set(srv_edit.name.clone());
+                                            form_desc.set(srv_edit.description.clone());
+                                            form_url.set(srv_edit.url.clone());
+                                            form_header.set(srv_edit.auth_header.clone());
+                                            form_scheme.set(srv_edit.auth_scheme.clone());
+                                            {
+                                                let mut guard = form_key.write_unchecked();
+                                                *guard = String::new();
+                                            }
+                                            form_clear_key.set(false);
+                                            form_enabled.set(srv_edit.enabled);
+                                            probe_result.set(None);
+                                            error.set(None);
+                                            notice.set(None);
+                                        },
+                                        "Edit"
+                                    }
+                                    button {
+                                        class: "btn ghost sm",
+                                        r#type: "button",
+                                        disabled: is_busy,
+                                        title: "Delete custom MCP server",
+                                        onclick: move |_| {
+                                            let slug = slug_del.clone();
+                                            busy.set(true);
+                                            error.set(None);
+                                            notice.set(None);
+                                            spawn(async move {
+                                                let slug_req = slug.clone();
+                                                let res = run_mcp_job(session, move |c| {
+                                                    mcp_client(&c)?
+                                                        .delete_custom_mcp_server(&slug_req)
+                                                        .map_err(|e| e.to_string())
+                                                })
+                                                .await;
+                                                match res {
+                                                    Ok(()) => {
+                                                        if editing_slug.read().as_deref() == Some(slug.as_str()) {
+                                                            editing_slug.set(None);
+                                                        }
+                                                        if let Ok(next) = run_mcp_job(session, |c| {
+                                                            mcp_client(&c)?
+                                                                .list_custom_mcp_servers()
+                                                                .map_err(|e| e.to_string())
+                                                        })
+                                                        .await
+                                                        {
+                                                            servers.set(next);
+                                                        }
+                                                        busy.set(false);
+                                                        notice.set(Some(format!("Deleted custom MCP server '{slug}'.")));
+                                                        session.write().refresh_marketplace();
+                                                    }
+                                                    Err(e) => {
+                                                        busy.set(false);
+                                                        error.set(Some(e));
+                                                    }
+                                                }
+                                            });
+                                        },
+                                        Icon { name: "trash", size: 13 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "stack",
+                div { class: "wf-editor-grid",
+                    label { class: "wf-field",
+                        span { class: "wf-field-label", "Slug" }
+                        input {
+                            class: "input mono",
+                            r#type: "text",
+                            disabled: is_editing.is_some(),
+                            placeholder: "my_crm",
+                            value: "{form_slug}",
+                            oninput: move |e| form_slug.set(e.value()),
+                        }
+                    }
+                    label { class: "wf-field",
+                        span { class: "wf-field-label", "Display name" }
+                        input {
+                            class: "input",
+                            r#type: "text",
+                            placeholder: "My CRM MCP",
+                            value: "{form_name}",
+                            oninput: move |e| form_name.set(e.value()),
+                        }
+                    }
+                    label { class: "wf-field",
+                        span { class: "wf-field-label", "Auth header" }
+                        input {
+                            class: "input mono",
+                            r#type: "text",
+                            placeholder: "Authorization",
+                            value: "{form_header}",
+                            oninput: move |e| form_header.set(e.value()),
+                        }
+                    }
+                    label { class: "wf-field",
+                        span { class: "wf-field-label", "Auth scheme" }
+                        select {
+                            class: "select",
+                            value: "{form_scheme}",
+                            onchange: move |e| form_scheme.set(e.value()),
+                            option { value: "bearer", selected: *form_scheme.read() == "bearer", "Bearer token" }
+                            option { value: "raw", selected: *form_scheme.read() == "raw", "Raw header value" }
+                        }
+                    }
+                }
+                label { class: "wf-field",
+                    span { class: "wf-field-label", "HTTPS Endpoint URL" }
+                    input {
+                        class: "input mono",
+                        r#type: "url",
+                        placeholder: "https://mcp.example.invalid/mcp",
+                        value: "{form_url}",
+                        oninput: move |e| form_url.set(e.value()),
+                    }
+                }
+                label { class: "wf-field",
+                    span { class: "wf-field-label", "Description (optional)" }
+                    input {
+                        class: "input",
+                        r#type: "text",
+                        placeholder: "Internal CRM tools over HTTPS MCP",
+                        value: "{form_desc}",
+                        oninput: move |e| form_desc.set(e.value()),
+                    }
+                }
+                SecretField {
+                    value: form_key,
+                    label: "API Key (write-only; leave blank to keep unchanged)".to_owned(),
+                    placeholder: "Paste token / key".to_owned(),
+                }
+                div { class: "row",
+                    label { class: "wf-toggle",
+                        input {
+                            r#type: "checkbox",
+                            checked: *form_enabled.read(),
+                            onchange: move |e| form_enabled.set(e.checked()),
+                        }
+                        span { "Enabled" }
+                    }
+                    if is_editing.is_some() {
+                        label { class: "wf-toggle",
+                            input {
+                                r#type: "checkbox",
+                                checked: *form_clear_key.read(),
+                                onchange: move |e| form_clear_key.set(e.checked()),
+                            }
+                            span { "Clear stored API key" }
+                        }
+                    }
+                }
+                div { class: "row-actions",
+                    button {
+                        class: "btn primary sm",
+                        r#type: "button",
+                        disabled: is_busy,
+                        onclick: move |_| {
+                            let raw_key = {
+                                let mut guard = form_key.write_unchecked();
+                                Zeroizing::new(std::mem::take(&mut *guard))
+                            };
+                            let key_opt = {
+                                let trimmed = raw_key.trim();
+                                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                            };
+                            let body = serabot_desktop::CustomMcpServerSaveBody {
+                                slug: form_slug.read().trim().to_owned(),
+                                name: form_name.read().trim().to_owned(),
+                                description: form_desc.read().trim().to_owned(),
+                                url: form_url.read().trim().to_owned(),
+                                auth_header: form_header.read().trim().to_owned(),
+                                auth_scheme: form_scheme.read().trim().to_owned(),
+                                api_key: key_opt,
+                                clear_api_key: *form_clear_key.read(),
+                                enabled: *form_enabled.read(),
+                            };
+                            busy.set(true);
+                            error.set(None);
+                            notice.set(None);
+                            spawn(async move {
+                                let res = run_mcp_job(session, move |c| {
+                                    mcp_client(&c)?
+                                        .save_custom_mcp_server(&body)
+                                        .map_err(|e| e.to_string())
+                                })
+                                .await;
+                                match res {
+                                    Ok(saved) => {
+                                        editing_slug.set(Some(saved.slug.clone()));
+                                        form_clear_key.set(false);
+                                        if let Ok(next) = run_mcp_job(session, |c| {
+                                            mcp_client(&c)?
+                                                .list_custom_mcp_servers()
+                                                .map_err(|e| e.to_string())
+                                        })
+                                        .await
+                                        {
+                                            servers.set(next);
+                                        }
+                                        busy.set(false);
+                                        notice.set(Some(format!("Saved custom MCP server '{}'.", saved.slug)));
+                                        session.write().refresh_marketplace();
+                                    }
+                                    Err(e) => {
+                                        busy.set(false);
+                                        error.set(Some(e));
+                                    }
+                                }
+                            });
+                        },
+                        Icon { name: "check", size: 13 }
+                        if is_editing.is_some() { "Update Server" } else { "Save Server" }
+                    }
+                }
+            }
         }
     }
 }

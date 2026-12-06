@@ -49,6 +49,7 @@ pub fn enqueue_source_reliability_recoveries(
         let payload = ScheduledPayload {
             conversation_id,
             user_id: user_id.clone(),
+            routine_name: None,
         };
         store.enqueue_task(
             &user_id,

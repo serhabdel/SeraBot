@@ -424,21 +424,30 @@ impl Runtime {
         if self.config.runtime.tool_packs_enabled {
             let pre_ctx = self.tool_context(task, &turn, bot, &state)?;
             let mut packs = self.load_conversation_packs(&user, &payload.conversation_id);
-            let att_refs: Vec<&str> = preload_names.iter().map(String::as_str).collect();
-            let detected = crate::tool_packs::auto_preload_packs(
-                &bot.config.tools,
-                payload.ask_mode,
-                &att_refs,
-                &payload.text,
-                &pre_ctx.allowed_tools,
-                |name| self.gateway.registry().is_registered(name),
-            );
-            let had_new = detected.iter().any(|p| !packs.contains(p));
-            packs.extend(detected);
-            if had_new {
-                self.save_conversation_packs(&user, &payload.conversation_id, &packs);
+            for pack_id in &bot.config.packs {
+                packs.insert(pack_id.clone());
+            }
+            if !bot.config.strict_tools {
+                let att_refs: Vec<&str> = preload_names.iter().map(String::as_str).collect();
+                let detected = crate::tool_packs::auto_preload_packs(
+                    &bot.config.tools,
+                    payload.ask_mode,
+                    &att_refs,
+                    &payload.text,
+                    &pre_ctx.allowed_tools,
+                    |name| self.gateway.registry().is_registered(name),
+                );
+                let had_new = detected.iter().any(|p| !packs.contains(p));
+                packs.extend(detected);
+                if had_new {
+                    self.save_conversation_packs(&user, &payload.conversation_id, &packs);
+                }
             }
             state.loaded_packs = packs;
+        } else if !bot.config.packs.is_empty() {
+            for pack_id in &bot.config.packs {
+                state.loaded_packs.insert(pack_id.clone());
+            }
         }
         state
             .messages
@@ -1016,12 +1025,14 @@ impl Runtime {
                 .update_turn(&user, &turn.id, "active", &serde_json::to_value(&state)?)?;
         }
         let mut context = self.tool_context(task, turn, &bot, &state)?;
-        // The user's enabled plugin tools, offered to each of their bots.
-        let plugin_specs = self.gateway.enable_plugin_tools(&mut context).await;
+        // The user's enabled plugin & custom tools, scoped by strict_tools and loaded packs.
+        let plugin_specs = self
+            .gateway
+            .enable_plugin_tools_scoped(&mut context, bot.config.strict_tools, &state.loaded_packs)
+            .await;
         let mut tool_names = bot.config.tools.clone();
         // Allowed tools the stored list omitted (shared search/fetch/memory/ask,
-        // plan, library, and ask_teammate) are part of this turn. The gateway
-        // still refuses anything outside `allowed_tools`.
+        // plan, library, pack tools, and ask_teammate) are part of this turn.
         for name in &context.allowed_tools {
             if !tool_names.iter().any(|existing| existing == name) {
                 tool_names.push(name.clone());
@@ -1030,7 +1041,11 @@ impl Runtime {
         let unregistered: Vec<&str> = tool_names
             .iter()
             .map(String::as_str)
-            .filter(|name| !self.gateway.registry().is_registered(name))
+            .filter(|name| {
+                !name.starts_with(crate::custom_tools::CUSTOM_TOOL_PREFIX)
+                    && !name.starts_with("plugin.")
+                    && !self.gateway.registry().is_registered(name)
+            })
             .collect();
         // A known tool whose connector is simply not connected is expected
         // (the default bots list every optional connector) and is skipped
@@ -1078,7 +1093,7 @@ impl Runtime {
             specs
         };
         let mut tool_specs = build_visible_specs(&state.loaded_packs);
-        let unloaded = if packs_enabled {
+        let unloaded = if packs_enabled && !bot.config.strict_tools {
             crate::tool_packs::available_unloaded_packs(
                 &context.allowed_tools,
                 &state.loaded_packs,
@@ -2448,6 +2463,8 @@ mod tests {
                 fallbacks: Vec::new(),
                 failover: Default::default(),
                 catalog_only: false,
+                strict_tools: false,
+                packs: Vec::new(),
             },
             prompt: "test prompt".into(),
         };
@@ -2685,5 +2702,121 @@ mod tests {
             .unwrap();
         assert_eq!(tool_row.tool.as_deref(), Some("fast_read"));
         assert_eq!(tool_row.actor, owner);
+    }
+
+    #[tokio::test]
+    async fn strict_tools_restricts_context_grants_packs_and_skips_auto_preload() {
+        let server = MockServer::start().await;
+        let notifier = Arc::new(TestNotifier::default());
+        let mut config = Config::default();
+        config.llm.data_egress_approved = true;
+        config.llm.base_url = server.uri();
+        config.llm.model = "test".into();
+        config.memory.auto_extract = false;
+        let config = Arc::new(config);
+        let store = Store::open(
+            std::env::temp_dir().join(format!(
+                "serabot-turnloop-strict-{}.db",
+                uuid::Uuid::new_v4()
+            )),
+            384,
+            5000,
+        )
+        .unwrap();
+        let mut registry = ToolRegistry::default();
+        for name in [
+            "fast_read",
+            "pdf_read",
+            "mail_list",
+            "web_search",
+            "plan_update",
+            "pack_list",
+        ] {
+            registry.register(FastTool { name }).unwrap();
+        }
+        let gateway = Gateway::new(
+            store.clone(),
+            Arc::new(crate::policy::Policy::empty()),
+            registry,
+            1,
+            false,
+        );
+        let llm = LlmClient::new(server.uri(), "test", 10, 100)
+            .unwrap()
+            .with_model("test");
+        let router = ModelRouter::new(
+            &config.llm,
+            std::collections::BTreeMap::from([("default".into(), llm)]),
+        )
+        .unwrap();
+        let bot = LoadedBot {
+            config: BotConfig {
+                title: None,
+                description: None,
+                name: "main".into(),
+                trigger: "command".into(),
+                model: None,
+                system_prompt: "prompts/main.txt".into(),
+                skills: vec![],
+                tools: vec!["fast_read".into()],
+                require_approval: vec![],
+                enabled: true,
+                temperature: None,
+                thinking: None,
+                role: BotRole::Orchestrator,
+                delegates: vec![],
+                route: None,
+                fallbacks: Vec::new(),
+                failover: Default::default(),
+                catalog_only: false,
+                strict_tools: true,
+                packs: vec!["office".into()],
+            },
+            prompt: "strict prompt".into(),
+        };
+        let runtime = Runtime::new(
+            config,
+            store.clone(),
+            gateway,
+            router,
+            vec![bot],
+            notifier,
+            CancellationToken::new(),
+        )
+        .unwrap();
+
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{
+                    "message": {"role": "assistant", "content": "strict done"},
+                    "finish_reason": "stop"
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let owner = store.admin_user_id().unwrap();
+        // Text mentions email/mail, which would auto-preload "mail" when strict_tools is false.
+        runtime
+            .submit_text(&owner, "owner", "check my email inbox", None)
+            .unwrap();
+        let task = store.claim_task("test", 30).unwrap().unwrap();
+        runtime.process_task(task.clone()).await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let offered: Vec<&str> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        assert!(offered.contains(&"fast_read"), "{offered:?}");
+        assert!(offered.contains(&"pdf_read"), "{offered:?}");
+        assert!(!offered.contains(&"web_search"), "{offered:?}");
+        assert!(!offered.contains(&"plan_update"), "{offered:?}");
+        assert!(!offered.contains(&"pack_list"), "{offered:?}");
+        assert!(!offered.contains(&"mail_list"), "{offered:?}");
     }
 }
