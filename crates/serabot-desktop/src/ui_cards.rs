@@ -585,6 +585,19 @@ fn trigger_decision(
     }
 }
 
+/// Split an approval summary into its plain-English headline and optional
+/// collapsed `Payload: ...` technical JSON details (v0.75.1).
+pub(crate) fn split_approval_summary(summary: &str) -> (&str, Option<&str>) {
+    if let Some((head, tail)) = summary.split_once("\nPayload:") {
+        let head = head.trim();
+        let tail = tail.trim();
+        let payload = (!tail.is_empty()).then_some(tail);
+        (if head.is_empty() { summary } else { head }, payload)
+    } else {
+        (summary.trim(), None)
+    }
+}
+
 /// Unified approval card used in both inline chat approvals and the Approvals
 /// page. Supports a `compact` mode for secondary/global approvals.
 #[component]
@@ -749,6 +762,8 @@ pub(crate) fn ApprovalCard(
         };
     }
 
+    let (headline_text, payload_text) = split_approval_summary(&summary);
+
     rsx! {
         section { class: "{card_class}", key: "approval-{id}", "aria-label": "Pending approval from {bot_name}",
             div { class: "approval-card-head",
@@ -764,7 +779,13 @@ pub(crate) fn ApprovalCard(
                     "{countdown}"
                 }
             }
-            p { class: "approval-card-summary", "{summary}" }
+            p { class: "approval-card-summary", "{headline_text}" }
+            if let Some(payload) = payload_text {
+                details { class: "approval-payload-details",
+                    summary { "Technical payload" }
+                    pre { class: "mono approval-payload-pre", "{payload}" }
+                }
+            }
             if dest.is_some() || hash.is_some() {
                 div { class: "approval-card-meta",
                     if let Some(dest) = dest {
@@ -1111,5 +1132,23 @@ mod tests {
             Some(hash)
         );
         assert_eq!(approval_artifact_hash("No hash here"), None);
+    }
+
+    #[test]
+    fn split_approval_summary_separates_headline_and_payload() {
+        assert_eq!(
+            split_approval_summary(
+                "Send email to alice@example.com\nPayload: {\"to\":\"alice@example.com\"}"
+            ),
+            (
+                "Send email to alice@example.com",
+                Some("{\"to\":\"alice@example.com\"}")
+            )
+        );
+        assert_eq!(split_approval_summary("  Run check  "), ("Run check", None));
+        assert_eq!(
+            split_approval_summary("Approve action\nPayload:   "),
+            ("Approve action", None)
+        );
     }
 }

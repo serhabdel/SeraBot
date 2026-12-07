@@ -1091,6 +1091,13 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         store.clone(),
         policy.clone(),
     )?;
+    serabot::routine_tools::register_routine_tools(
+        &mut registry,
+        store.clone(),
+        fleet.clone(),
+        policy.clone(),
+        config.clone(),
+    )?;
     let custom_tools = serabot::custom_tools::CustomTools::new(
         store.clone(),
         users.clone(),
@@ -1105,7 +1112,7 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
     }
     register_skill_tools(
         &mut registry,
-        SkillRuntime::new(catalog, fleet.clone(), store.clone()),
+        SkillRuntime::new(catalog, fleet.clone(), store.clone()).with_policy(policy.clone()),
     )?;
     serabot::tool_packs::register_pack_tools(&mut registry)?;
     registry.register(

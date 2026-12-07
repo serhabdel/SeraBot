@@ -97,6 +97,8 @@ const MIGRATION_55: &str = include_str!("../migrations/0055_fts_and_productivity
 const MIGRATION_56: &str = include_str!("../migrations/0056_memory_scope_and_workspace.sql");
 const MIGRATION_57: &str = include_str!("../migrations/0057_invite_management.sql");
 const MIGRATION_58: &str = include_str!("../migrations/0058_custom_tools_and_mcp.sql");
+const MIGRATION_59: &str =
+    include_str!("../migrations/0059_boundaries_learning_and_routine_guard.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -441,6 +443,42 @@ pub struct RoutineRow {
     pub next_run_at: String,
     pub last_run_for: Option<String>,
     pub config: Value,
+    pub consecutive_failures: i64,
+    pub paused_reason: Option<String>,
+}
+
+/// Filter parameters for [`Store::query_audit`] and CSV export (v0.75.1).
+#[derive(Clone, Debug, Default)]
+pub struct AuditFilter<'a> {
+    /// Mandatory UID scope for non-admin callers. When `Some`, rows are filtered
+    /// by `actor = user_id` regardless of any extra `actor` query filter.
+    pub scoped_user_id: Option<&'a str>,
+    pub actor: Option<&'a str>,
+    /// Exact event name or prefix ending with `*` (e.g. `approval.*`, `boundary.*`).
+    pub event: Option<&'a str>,
+    pub tool: Option<&'a str>,
+    /// Case-insensitive substring across `event`, `tool`, `actor`, or `details_json`.
+    pub q: Option<&'a str>,
+    /// RFC 3339 lower bound on `at`.
+    pub since: Option<&'a str>,
+    pub limit: usize,
+}
+
+/// One review-gated skill proposal staged by `skill_propose` (v0.75.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct SkillProposalRow {
+    pub id: String,
+    pub user_id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub rationale: String,
+    pub source_conversation_id: Option<String>,
+    pub source_bot: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub decided_at: Option<String>,
 }
 
 /// One user-owned custom tool definition (`custom_tools`, v0.75.0).
@@ -1122,6 +1160,30 @@ impl Store {
         if version < 58 {
             connection.execute_batch(MIGRATION_58)?;
             connection.pragma_update(None, "user_version", 58)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 59 {
+            connection.execute_batch(MIGRATION_59)?;
+            for (col, ddl) in [
+                (
+                    "consecutive_failures",
+                    "ALTER TABLE routines ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;",
+                ),
+                (
+                    "paused_reason",
+                    "ALTER TABLE routines ADD COLUMN paused_reason TEXT;",
+                ),
+            ] {
+                let present: bool = connection
+                    .prepare(&format!(
+                        "SELECT 1 FROM pragma_table_info('routines') WHERE name = '{col}'"
+                    ))?
+                    .exists([])?;
+                if !present {
+                    connection.execute_batch(ddl)?;
+                }
+            }
+            connection.pragma_update(None, "user_version", 59)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
@@ -4346,17 +4408,108 @@ impl Store {
         Ok(connection.last_insert_rowid())
     }
 
-    /// Audit rows are global and append-only; `actor` carries the acting
-    /// user's id ("system" for maintenance). Unscoped by design — the audit
-    /// ledger is the admin's cross-user visibility surface (spec: "the admin
-    /// sees everything in audit, but is not in the approval path").
-    pub fn list_audit(&self, limit: usize) -> Result<Vec<AuditEntry>> {
-        let connection = self.connection()?;
-        let mut statement = connection.prepare(
+    /// Query audit entries with optional parameterized filters (v0.75.1).
+    /// When `filter.scoped_user_id` is `Some`, rows are strictly restricted to
+    /// `actor = user_id` (any external `actor` filter is ignored so non-admin
+    /// callers can never inspect another user's rows).
+    pub fn query_audit(&self, filter: &AuditFilter<'_>) -> Result<Vec<AuditEntry>> {
+        use rusqlite::types::Value as SqlValue;
+
+        let mut clauses: Vec<String> = Vec::new();
+        let mut args: Vec<SqlValue> = Vec::new();
+        let push_arg =
+            |clauses: &mut Vec<String>, args: &mut Vec<SqlValue>, clause: &str, val: SqlValue| {
+                let idx = args.len() + 1;
+                clauses.push(clause.replace("?N", &format!("?{idx}")));
+                args.push(val);
+            };
+
+        if let Some(uid) = filter.scoped_user_id {
+            push_arg(
+                &mut clauses,
+                &mut args,
+                "actor = ?N",
+                SqlValue::Text(uid.to_owned()),
+            );
+        } else if let Some(actor) = filter.actor.map(str::trim).filter(|s| !s.is_empty()) {
+            push_arg(
+                &mut clauses,
+                &mut args,
+                "actor = ?N",
+                SqlValue::Text(actor.to_owned()),
+            );
+        }
+
+        if let Some(event) = filter.event.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(prefix) = event.strip_suffix('*') {
+                let escaped = prefix
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                push_arg(
+                    &mut clauses,
+                    &mut args,
+                    "LOWER(event) LIKE LOWER(?N) ESCAPE '\\'",
+                    SqlValue::Text(format!("{escaped}%")),
+                );
+            } else {
+                push_arg(
+                    &mut clauses,
+                    &mut args,
+                    "event = ?N",
+                    SqlValue::Text(event.to_owned()),
+                );
+            }
+        }
+
+        if let Some(tool) = filter.tool.map(str::trim).filter(|s| !s.is_empty()) {
+            push_arg(
+                &mut clauses,
+                &mut args,
+                "tool = ?N",
+                SqlValue::Text(tool.to_owned()),
+            );
+        }
+
+        if let Some(since) = filter.since.map(str::trim).filter(|s| !s.is_empty()) {
+            push_arg(
+                &mut clauses,
+                &mut args,
+                "at >= ?N",
+                SqlValue::Text(since.to_owned()),
+            );
+        }
+
+        if let Some(q) = filter.q.map(str::trim).filter(|s| !s.is_empty()) {
+            let escaped = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            push_arg(
+                &mut clauses,
+                &mut args,
+                "(LOWER(event) LIKE LOWER(?N) ESCAPE '\\' OR LOWER(COALESCE(tool, '')) LIKE LOWER(?N) ESCAPE '\\' OR LOWER(actor) LIKE LOWER(?N) ESCAPE '\\' OR LOWER(COALESCE(details_json, '')) LIKE LOWER(?N) ESCAPE '\\')",
+                SqlValue::Text(pattern),
+            );
+        }
+
+        let limit = filter.limit.clamp(1, 2_000) as i64;
+        let limit_idx = args.len() + 1;
+        args.push(SqlValue::Integer(limit));
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        let sql = format!(
             "SELECT id, at, actor, event, tool, task_id, approval_id, action_id, policy_version, details_json
-             FROM audit_log ORDER BY id DESC LIMIT ?1",
-        )?;
-        let rows = statement.query_map(params![limit as i64], |row| {
+             FROM audit_log{where_sql} ORDER BY id DESC LIMIT ?{limit_idx}"
+        );
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(args.iter()), |row| {
             Ok(AuditEntry {
                 id: row.get(0)?,
                 at: parse_datetime(&row.get::<_, String>(1)?),
@@ -4375,32 +4528,26 @@ impl Store {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// Audit rows are global and append-only; `actor` carries the acting
+    /// user's id ("system" for maintenance). Unscoped by design — the audit
+    /// ledger is the admin's cross-user visibility surface (spec: "the admin
+    /// sees everything in audit, but is not in the approval path").
+    pub fn list_audit(&self, limit: usize) -> Result<Vec<AuditEntry>> {
+        self.query_audit(&AuditFilter {
+            limit,
+            ..AuditFilter::default()
+        })
+    }
+
     /// The acting user's own audit rows, newest first. Members see only rows
     /// recorded under their id; the admin's cross-user view is
     /// [`Store::list_audit`] (audit-only visibility, never data rows).
     pub fn list_audit_for_user(&self, user_id: &str, limit: usize) -> Result<Vec<AuditEntry>> {
-        let connection = self.connection()?;
-        let mut statement = connection.prepare(
-            "SELECT id, at, actor, event, tool, task_id, approval_id, action_id, policy_version, details_json
-             FROM audit_log WHERE actor = ?1 ORDER BY id DESC LIMIT ?2",
-        )?;
-        let rows = statement.query_map(params![user_id, limit as i64], |row| {
-            Ok(AuditEntry {
-                id: row.get(0)?,
-                at: parse_datetime(&row.get::<_, String>(1)?),
-                actor: row.get(2)?,
-                event: row.get(3)?,
-                tool: row.get(4)?,
-                task_id: row.get(5)?,
-                approval_id: row.get(6)?,
-                action_id: row.get(7)?,
-                policy_version: row.get(8)?,
-                details: row
-                    .get::<_, Option<String>>(9)?
-                    .and_then(|value| serde_json::from_str(&value).ok()),
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        self.query_audit(&AuditFilter {
+            scoped_user_id: Some(user_id),
+            limit,
+            ..AuditFilter::default()
+        })
     }
 
     /// Conversation that receives scheduled brief and watch notifications for
@@ -4489,7 +4636,8 @@ impl Store {
     pub fn list_routines(&self, user_id: &str) -> Result<Vec<RoutineRow>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT name, kind, enabled, next_run_at, last_run_for, config_json
+            "SELECT name, kind, enabled, next_run_at, last_run_for, config_json,
+                    consecutive_failures, paused_reason
              FROM routines WHERE user_id = ?1 ORDER BY name ASC",
         )?;
         let rows = statement.query_map(params![user_id], |row| {
@@ -4500,6 +4648,8 @@ impl Store {
                 next_run_at: row.get(3)?,
                 last_run_for: row.get(4)?,
                 config: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or(Value::Null),
+                consecutive_failures: row.get(6)?,
+                paused_reason: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -6746,14 +6896,247 @@ impl Store {
         error: Option<&str>,
     ) -> Result<()> {
         let now = now_string();
-        let connection = self.connection()?;
-        connection.execute(
-            "UPDATE routine_runs
-             SET status = ?1, summary = ?2, error = ?3, finished_at = ?4
-             WHERE id = ?5 AND user_id = ?6",
-            params![status, summary, error, now, run_id, user_id],
-        )?;
+        let mut auto_paused: Option<(String, i64, String)> = None;
+        {
+            let connection = self.connection()?;
+            let routine_name: Option<String> = connection
+                .query_row(
+                    "SELECT routine_name FROM routine_runs WHERE id = ?1 AND user_id = ?2",
+                    params![run_id, user_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            connection.execute(
+                "UPDATE routine_runs
+                 SET status = ?1, summary = ?2, error = ?3, finished_at = ?4
+                 WHERE id = ?5 AND user_id = ?6",
+                params![status, summary, error, now, run_id, user_id],
+            )?;
+
+            if let Some(routine_name) = routine_name {
+                if status == "completed" {
+                    connection.execute(
+                        "UPDATE routines
+                         SET consecutive_failures = 0, paused_reason = NULL, updated_at = ?1
+                         WHERE user_id = ?2 AND name = ?3",
+                        params![now, user_id, routine_name],
+                    )?;
+                } else if status == "failed" {
+                    let row: Option<(i64, i64)> = connection
+                        .query_row(
+                            "SELECT consecutive_failures, enabled FROM routines WHERE user_id = ?1 AND name = ?2",
+                            params![user_id, routine_name],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    if let Some((prev_failures, enabled)) = row {
+                        let next_failures = prev_failures.saturating_add(1);
+                        let threshold = crate::scheduler::ROUTINE_MAX_CONSECUTIVE_FAILURES;
+                        if next_failures >= threshold && enabled != 0 {
+                            let err_preview =
+                                crate::util::truncate_chars(error.unwrap_or("unknown error"), 200);
+                            let reason = format!(
+                                "Auto-paused after {next_failures} consecutive failures: {err_preview}"
+                            );
+                            connection.execute(
+                                "UPDATE routines
+                                 SET consecutive_failures = ?1, enabled = 0, paused_reason = ?2, updated_at = ?3
+                                 WHERE user_id = ?4 AND name = ?5",
+                                params![next_failures, reason, now, user_id, routine_name],
+                            )?;
+                            auto_paused = Some((routine_name, next_failures, reason));
+                        } else {
+                            connection.execute(
+                                "UPDATE routines
+                                 SET consecutive_failures = ?1, updated_at = ?2
+                                 WHERE user_id = ?3 AND name = ?4",
+                                params![next_failures, now, user_id, routine_name],
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((routine_name, failures, reason)) = auto_paused {
+            let details = serde_json::json!({
+                "routine": routine_name,
+                "failures": failures,
+                "reason": reason,
+            });
+            let _ = self.record_audit(
+                user_id,
+                "routine.auto_paused",
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&details),
+            );
+            let _ = self.append_event(user_id, "routine.auto_paused", &details);
+        }
         Ok(())
+    }
+
+    // ── Skill proposals (Teach-a-Task learning queue, v0.75.1) ──────────────
+
+    pub const MAX_PENDING_SKILL_PROPOSALS: i64 = 50;
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_skill_proposal(
+        &self,
+        user_id: &str,
+        slug: &str,
+        name: &str,
+        description: &str,
+        body: &str,
+        rationale: &str,
+        source_conversation_id: Option<&str>,
+        source_bot: Option<&str>,
+    ) -> Result<SkillProposalRow> {
+        let now = now_string();
+        let id = new_id();
+        {
+            let connection = self.connection()?;
+            let pending_count: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM skill_proposals WHERE user_id = ?1 AND status = 'pending'",
+                params![user_id],
+                |row| row.get(0),
+            )?;
+            if pending_count >= Self::MAX_PENDING_SKILL_PROPOSALS {
+                return Err(SeraError::Validation(format!(
+                    "at most {} pending skill proposals allowed; approve or dismiss older ones first",
+                    Self::MAX_PENDING_SKILL_PROPOSALS
+                )));
+            }
+            connection.execute(
+                "INSERT INTO skill_proposals(
+                    id, user_id, slug, name, description, body, rationale,
+                    source_conversation_id, source_bot, status, created_at, decided_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, NULL)",
+                params![
+                    id,
+                    user_id,
+                    slug,
+                    name,
+                    description,
+                    body,
+                    rationale,
+                    source_conversation_id,
+                    source_bot,
+                    now,
+                ],
+            )?;
+        }
+        self.get_skill_proposal(user_id, &id)?
+            .ok_or_else(|| SeraError::Internal("inserted skill proposal missing".into()))
+    }
+
+    pub fn list_skill_proposals(
+        &self,
+        user_id: &str,
+        status: Option<&str>,
+    ) -> Result<Vec<SkillProposalRow>> {
+        let connection = self.connection()?;
+        let status_filter = status
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all");
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<SkillProposalRow> {
+            Ok(SkillProposalRow {
+                id: row.get(0)?,
+                user_id: row.get(1)?,
+                slug: row.get(2)?,
+                name: row.get(3)?,
+                description: row.get(4)?,
+                body: row.get(5)?,
+                rationale: row.get(6)?,
+                source_conversation_id: row.get(7)?,
+                source_bot: row.get(8)?,
+                status: row.get(9)?,
+                created_at: row.get(10)?,
+                decided_at: row.get(11)?,
+            })
+        };
+        if let Some(status) = status_filter {
+            let mut stmt = connection.prepare(
+                "SELECT id, user_id, slug, name, description, body, rationale,
+                        source_conversation_id, source_bot, status, created_at, decided_at
+                 FROM skill_proposals
+                 WHERE user_id = ?1 AND status = ?2
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT 100",
+            )?;
+            let rows = stmt.query_map(params![user_id, status], map_row)?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        } else {
+            let mut stmt = connection.prepare(
+                "SELECT id, user_id, slug, name, description, body, rationale,
+                        source_conversation_id, source_bot, status, created_at, decided_at
+                 FROM skill_proposals
+                 WHERE user_id = ?1
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT 100",
+            )?;
+            let rows = stmt.query_map(params![user_id], map_row)?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        }
+    }
+
+    pub fn get_skill_proposal(&self, user_id: &str, id: &str) -> Result<Option<SkillProposalRow>> {
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT id, user_id, slug, name, description, body, rationale,
+                        source_conversation_id, source_bot, status, created_at, decided_at
+                 FROM skill_proposals
+                 WHERE id = ?1 AND user_id = ?2",
+                params![id, user_id],
+                |row| {
+                    Ok(SkillProposalRow {
+                        id: row.get(0)?,
+                        user_id: row.get(1)?,
+                        slug: row.get(2)?,
+                        name: row.get(3)?,
+                        description: row.get(4)?,
+                        body: row.get(5)?,
+                        rationale: row.get(6)?,
+                        source_conversation_id: row.get(7)?,
+                        source_bot: row.get(8)?,
+                        status: row.get(9)?,
+                        created_at: row.get(10)?,
+                        decided_at: row.get(11)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(SeraError::from)
+    }
+
+    pub fn decide_skill_proposal(
+        &self,
+        user_id: &str,
+        id: &str,
+        status: &str,
+    ) -> Result<Option<SkillProposalRow>> {
+        if status != "approved" && status != "rejected" {
+            return Err(SeraError::Validation(
+                "proposal decision must be approved or rejected".into(),
+            ));
+        }
+        let now = now_string();
+        let changed = {
+            let connection = self.connection()?;
+            connection.execute(
+                "UPDATE skill_proposals
+                 SET status = ?1, decided_at = ?2
+                 WHERE id = ?3 AND user_id = ?4 AND status = 'pending'",
+                params![status, now, id, user_id],
+            )?
+        };
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.get_skill_proposal(user_id, id)
     }
 
     pub fn list_routine_runs(
@@ -8889,7 +9272,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 58);
+        assert_eq!(version, 59);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -8954,7 +9337,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 58);
+        assert_eq!(version, 59);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -9028,7 +9411,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 58);
+        assert_eq!(version, 59);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -9117,7 +9500,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 58);
+        assert_eq!(version, 59);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -9248,7 +9631,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 58);
+        assert_eq!(version, 59);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -9403,7 +9786,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 58);
+        assert_eq!(version, 59);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.
@@ -11817,7 +12200,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 58);
+        assert!(version >= 58);
 
         let alice = store
             .create_user("sub-ct-a", "ca@example.example", "Alice")
@@ -11874,5 +12257,175 @@ mod tests {
         );
         assert!(!store.delete_custom_mcp_server(&bob.id, "my_mcp").unwrap());
         assert!(store.delete_custom_mcp_server(&alice.id, "my_mcp").unwrap());
+    }
+
+    #[test]
+    fn migration_59_routine_circuit_breaker_audit_filters_and_skill_proposals() {
+        let store = store();
+        let version: i64 = store
+            .connection()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 59);
+
+        let alice = store
+            .create_user("sub-59-a", "a59@example.example", "Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-59-b", "b59@example.example", "Bob")
+            .unwrap();
+
+        // 1) Routine 3-strike circuit breaker + reset on completion and re-enable.
+        crate::scheduler::ensure_daily_routine(
+            &store,
+            &alice.id,
+            "morning_brief",
+            "08:00",
+            chrono_tz::UTC,
+        )
+        .unwrap();
+        for n in 1..=2 {
+            let run = store
+                .record_routine_run_start(&alice.id, "morning_brief")
+                .unwrap();
+            store
+                .record_routine_run_finish(
+                    &alice.id,
+                    &run,
+                    "failed",
+                    None,
+                    Some(&format!("err {n}")),
+                )
+                .unwrap();
+        }
+        let row = store
+            .list_routines(&alice.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "morning_brief")
+            .unwrap();
+        assert!(row.enabled);
+        assert_eq!(row.consecutive_failures, 2);
+        assert!(row.paused_reason.is_none());
+
+        // One success resets failures to 0.
+        let ok_run = store
+            .record_routine_run_start(&alice.id, "morning_brief")
+            .unwrap();
+        store
+            .record_routine_run_finish(&alice.id, &ok_run, "completed", Some("ok"), None)
+            .unwrap();
+        let row = store
+            .list_routines(&alice.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "morning_brief")
+            .unwrap();
+        assert!(row.enabled);
+        assert_eq!(row.consecutive_failures, 0);
+
+        // 3 consecutive failures auto-pause and emit routine.auto_paused audit + event.
+        for n in 1..=3 {
+            let run = store
+                .record_routine_run_start(&alice.id, "morning_brief")
+                .unwrap();
+            store
+                .record_routine_run_finish(
+                    &alice.id,
+                    &run,
+                    "failed",
+                    None,
+                    Some(&format!("provider down #{n}")),
+                )
+                .unwrap();
+        }
+        let row = store
+            .list_routines(&alice.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "morning_brief")
+            .unwrap();
+        assert!(!row.enabled);
+        assert_eq!(row.consecutive_failures, 3);
+        assert!(
+            row.paused_reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Auto-paused after 3 consecutive failures")
+        );
+
+        let paused_audits = store
+            .query_audit(&AuditFilter {
+                scoped_user_id: Some(&alice.id),
+                event: Some("routine.auto_paused"),
+                limit: 10,
+                ..AuditFilter::default()
+            })
+            .unwrap();
+        assert_eq!(paused_audits.len(), 1);
+        assert!(
+            store
+                .query_audit(&AuditFilter {
+                    scoped_user_id: Some(&bob.id),
+                    actor: Some(&alice.id), // must be ignored when scoped_user_id is set
+                    limit: 50,
+                    ..AuditFilter::default()
+                })
+                .unwrap()
+                .is_empty()
+        );
+
+        // Re-enabling resets strikes and paused_reason.
+        crate::scheduler::set_routine_enabled(&store, &alice.id, "morning_brief", true).unwrap();
+        let row = store
+            .list_routines(&alice.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "morning_brief")
+            .unwrap();
+        assert!(row.enabled);
+        assert_eq!(row.consecutive_failures, 0);
+        assert!(row.paused_reason.is_none());
+
+        // 2) UID-scoped skill proposals.
+        let prop = store
+            .create_skill_proposal(
+                &alice.id,
+                "weekly-kpi",
+                "Weekly KPI",
+                "Summarize weekly KPIs",
+                "# Weekly KPI\n\nCollect figures then format summary.",
+                "Derived from owner Q3 workflow",
+                Some("dir:main"),
+                Some("analyst"),
+            )
+            .unwrap();
+        assert_eq!(prop.status, "pending");
+        assert!(
+            store
+                .list_skill_proposals(&bob.id, Some("pending"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .decide_skill_proposal(&bob.id, &prop.id, "approved")
+                .unwrap()
+                .is_none()
+        );
+        let approved = store
+            .decide_skill_proposal(&alice.id, &prop.id, "approved")
+            .unwrap()
+            .unwrap();
+        assert_eq!(approved.status, "approved");
+        assert!(approved.decided_at.is_some());
+        // Cannot decide twice.
+        assert!(
+            store
+                .decide_skill_proposal(&alice.id, &prop.id, "rejected")
+                .unwrap()
+                .is_none()
+        );
     }
 }

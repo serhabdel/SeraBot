@@ -32,6 +32,7 @@ or sends something to a third party that cannot be recalled. The list lives in
 | `mail_flag` / `mail_move` / `mail_delete` (0.74.5) | Change the member's own mailbox: set/remove message flags, move a message to another folder, or permanently delete it. Irreversible for `mail_delete`; the approval names the UID and folder. |
 | `custom_tool_save` / `custom_tool_delete` (0.75.0) | Creates, edits, or deletes reusable per-user `custom.<slug>` tools in Custom Tools Studio. |
 | Write-flagged `custom.<slug>` (`read_only = false`, 0.75.0) | Executes a user-defined Python script or outbound HTTPS webhook marked mutating/non-read-only. Always asks owner approval on every call (no standing `"always"` grant and no YOLO auto-approve). |
+| `routine_save` / `routine_toggle` / `routine_delete` (0.75.1) | Creates, updates, pauses/resumes, or deletes scheduled recurring routines (`routines` pack). |
 
 Not approval-gated (0.64, owner decision): `whatsapp_link_send` to the member's
 own allowed WhatsApp chats (it refuses any other number), under the per-minute
@@ -50,11 +51,11 @@ daily caps. See `docs/specs/whatsapp-linked-device.md`.
 - Memory: `memory_save`, `memory_list`.
 - Research and media: `firecrawl_scrape`, `firecrawl_map`, `firecrawl_search`, `firecrawl_crawl`, `firecrawl_extract`, `tavily_search`, `fetch_url`, `watch_now`, `audio_transcribe`, `audio_understand`, `elevenlabs_mcp_search_tools`, `elevenlabs_mcp_describe_tool`, `elevenlabs_mcp_call` (0.28: MCP calls, including generation, run without approval; a name the server marks as changing data is still refused), `openrouter_generate_image`.
 - Documents & Python workspace (produce new artifacts in `ArtifactStore`): `docx_build`, `docx_import`, `docx_inspect`, `docx_read`, `docx_edit`, `docx_pdf`, `xlsx_build`, `xlsx_import`, `xlsx_inspect`, `xlsx_read`, `xlsx_edit`, `xlsx_analyze`, `timesheet_analyze`, `pptx_import`, `pptx_inspect`, `pptx_read`, `pptx_edit`, `pptx_pdf`, `pdf_inspect`, `pdf_read`, `pdf_edit`, `pdf_merge`, `pdf_split`, `pdf_stamp`, `pdf_forms`, `pdf_build`, `pdf_patch`, `deck_build`, `document_index`, `rag_search`, `python_run` (isolated tempdir, `sys.addaudithook` no-subprocess/no-socket sandbox), `python_packages` (validated PEP 508 binary wheels only).
-- Custom tools (read-only): `custom_tool_list`, `custom_tool_get`, and read-only (`read_only = true`) `custom.<slug>` tools.
+- Custom tools & routines (read/trigger): `custom_tool_list`, `custom_tool_get`, read-only (`read_only = true`) `custom.<slug>` tools, `routine_list`, `routine_run`.
 - Local folders (read only): `local_list`, `local_search`, `local_stat`, `local_read`, `local_import`. They only work while the desktop is online and only inside folders the user allowed.
 - Image tools (image_inspect, image_resize, image_convert): run without approval; results are new artifacts with metadata removed.
 - Read-only connectors: `google_drive_list`, `google_sheets_read`, `google_calendar_list_events`, `gmail_list_messages`, `outlook_list_messages`, `outlook_calendar_list_events`, `notion_query_database`, `agentmail_inboxes_list`, `onedrive_list`, `github_search_repos`, `github_list_issues`, `github_get_issue`, `github_get_file`, `todoist_list_tasks`, `slack_list_channels`, `slack_read_channel`, `whatsapp_phone_info`, `whatsapp_list_templates`, `exa_search`, `exa_get_contents`.
-- Orchestration & packs: `delegate`, `team_ask`, `team_reply`, `skill_list`, `skill_search`, `skill_load`, `pack_list`, `pack_load`.
+- Orchestration, learning & packs: `delegate`, `team_ask`, `team_reply`, `skill_list`, `skill_search`, `skill_load`, `skill_propose` (stages proposals in `skill_proposals` for owner approval in Settings → Tools; never modifies active skills directly), `pack_list`, `pack_load`.
 - Fleet reads (v0.50, `main` only, audited): `bot_list`, `bot_read`, `model_list`, `handoff_status`. `model_list` shows accounts as id, label and state only.
 - Chat cards: `ask_user` (asks the owner a question in the chat; it sends nothing outside SeraBot and returns at once). See [API](api.md#chat-cards-023).
 
@@ -99,3 +100,13 @@ the console, or a bot may set it itself with `yolo_toggle` when its judgement
 says the task should run without prompts; every self-enable is audited as
 `yolo.self_enabled`. **YOLO never covers a destructive tool** — those always
 wait for the owner's own decision, even with YOLO on.
+
+## Named Action Boundary Rules — 0.75.1
+
+Members can configure named UID-scoped rules (`boundary_rules`, **Settings → Safety**, `/v1/boundaries*`) that match tool patterns (`wildcard_match`), extracted domains/hosts, or content keywords:
+
+- **`deny`**: blocks the tool call before execution (`BoundaryBlocked`), taking precedence over YOLO auto-approve, standing `"always"` grants, and own-chat delivery bypasses.
+- **`require_approval`**: overrides YOLO and standing `"always"` grants so the call always presents a plain-English approval headline (`human_approval_headline`) to the owner.
+
+Use `POST /v1/boundaries/dry-run` (or **Simulate Dry Run** in **Settings → Safety**) to test a candidate rule against historical audit events before enabling it.
+

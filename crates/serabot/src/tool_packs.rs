@@ -272,6 +272,17 @@ pub const TOOL_PACKS: &[ToolPack] = &[
             "custom_tool_delete",
         ],
     },
+    ToolPack {
+        id: "routines",
+        description: "Scheduled routines: list, create/update, toggle, delete, and run recurring member schedules",
+        tools: &[
+            "routine_list",
+            "routine_save",
+            "routine_toggle",
+            "routine_delete",
+            "routine_run",
+        ],
+    },
 ];
 
 /// Look up a pack definition by exact id.
@@ -555,6 +566,19 @@ pub fn auto_preload_packs(
     ]) {
         packs.insert("fleet".to_owned());
     }
+    if has_any(&[
+        "routine",
+        "schedule",
+        "every day",
+        "every morning",
+        "every week",
+        "every weekday",
+        "every monday",
+        "recurring",
+        "cron",
+    ]) {
+        packs.insert("routines".to_owned());
+    }
 
     // Keep only packs that actually have at least one allowed & registered tool.
     packs.retain(|id| {
@@ -582,7 +606,7 @@ impl Tool for PackListTool {
         ToolSpec {
             name: PACK_LIST_TOOL.into(),
             description:
-                "List on-demand capability tool packs (office, python, custom, browser, image, local, mail, cloud, social, projects, jobs, vault, fleet) you can load with pack_load when needed."
+                "List on-demand capability tool packs (office, python, custom, routines, browser, image, local, mail, cloud, social, projects, jobs, vault, fleet) you can load with pack_load when needed."
                     .into(),
             parameters: json!({
                 "type": "object",
@@ -720,6 +744,7 @@ mod tests {
         }
         assert!(find_pack("python").is_some());
         assert!(find_pack("custom").is_some());
+        assert!(find_pack("routines").is_some());
     }
 
     #[test]
@@ -740,6 +765,7 @@ mod tests {
         assert!(is_tool_visible("tavily_search", true, &empty));
         assert!(is_tool_visible("memory_save", true, &empty));
         assert!(is_tool_visible("conversation_library", true, &empty));
+        assert!(is_tool_visible("skill_propose", true, &empty));
         assert!(is_tool_visible(PACK_LIST_TOOL, true, &empty));
         assert!(is_tool_visible(PACK_LOAD_TOOL, true, &empty));
         assert!(!is_tool_visible("browser_click", true, &empty));
@@ -747,6 +773,7 @@ mod tests {
         assert!(!is_tool_visible("xlsx_edit", true, &empty));
         assert!(!is_tool_visible("python_run", true, &empty));
         assert!(!is_tool_visible("custom_tool_save", true, &empty));
+        assert!(!is_tool_visible("routine_save", true, &empty));
     }
 
     #[test]
@@ -795,6 +822,16 @@ mod tests {
             |_| true,
         );
         assert!(loaded.contains("custom"));
+
+        let loaded = auto_preload_packs(
+            &["all".into()],
+            false,
+            &[],
+            "Create a recurring routine every Monday at 8am",
+            &allowed,
+            |_| true,
+        );
+        assert!(loaded.contains("routines"));
 
         // Specialist bot explicitly naming mail tools pre-loads mail automatically.
         let loaded = auto_preload_packs(

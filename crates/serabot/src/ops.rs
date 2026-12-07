@@ -419,6 +419,26 @@ pub fn expired_signins(store: &Store, after: i64) -> Result<Vec<(i64, String, St
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// Routines auto-paused by the consecutive-failure circuit breaker since audit
+/// row `after`: (row id, member, routine_name, reason).
+pub fn auto_paused_routines(
+    store: &Store,
+    after: i64,
+) -> Result<Vec<(i64, String, String, String)>> {
+    let connection = store.connection()?;
+    let mut statement = connection.prepare(
+        "SELECT id, actor,
+                COALESCE(json_extract(details_json, '$.routine'), ''),
+                COALESCE(json_extract(details_json, '$.reason'), '')
+         FROM audit_log WHERE event = 'routine.auto_paused' AND id > ?1
+         ORDER BY id LIMIT 200",
+    )?;
+    let rows = statement.query_map(params![after], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 fn running_turns(store: &Store, user_id: &str) -> Result<i64> {
     let connection = store.connection()?;
     Ok(connection.query_row(
@@ -769,6 +789,37 @@ impl OpsWatch {
                 .await?;
         }
         self.store.kv_set(cursor_key, &last.to_string())?;
+        let routine_cursor_key = "ops.alert.routine_pause_cursor";
+        let routine_cursor = match self.store.kv_get(routine_cursor_key)? {
+            Some(value) => value.parse().unwrap_or(0),
+            None => self.latest_audit_id()?,
+        };
+        let mut last_routine = routine_cursor;
+        for (id, user, routine_name, reason) in auto_paused_routines(&self.store, routine_cursor)? {
+            last_routine = last_routine.max(id);
+            let label = if routine_name.is_empty() {
+                "scheduled routine".to_owned()
+            } else {
+                routine_name.clone()
+            };
+            let detail = if reason.is_empty() {
+                "repeated failures".to_owned()
+            } else {
+                reason
+            };
+            self.alerts
+                .raise(&Alert {
+                    user_id: user,
+                    kind: "routine_paused",
+                    key: label.clone(),
+                    text: format!(
+                        "routine \"{label}\" was auto-paused after {detail}. Inspect or resume it under Workflows."
+                    ),
+                })
+                .await?;
+        }
+        self.store
+            .kv_set(routine_cursor_key, &last_routine.to_string())?;
         self.sweep_tunnels().await?;
         self.sweep_host().await?;
         self.sweep_budgets(now).await?;
@@ -2074,5 +2125,33 @@ mod tests {
         let messages = reopened.list_messages(&admin, "dir:drill", 10).unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].content, "drill row");
+    }
+
+    #[test]
+    fn auto_paused_routines_reads_circuit_breaker_audit_rows() {
+        let store = Store::open_in_memory(384).unwrap();
+        let admin = store.admin_user_id().unwrap();
+        let row_id = store
+            .record_audit(
+                &admin,
+                "routine.auto_paused",
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&json!({
+                    "routine": "custom_digest",
+                    "failures": 3,
+                    "reason": "Auto-paused after 3 consecutive failures: timeout"
+                })),
+            )
+            .unwrap();
+        let rows = auto_paused_routines(&store, row_id - 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, admin);
+        assert_eq!(rows[0].2, "custom_digest");
+        assert!(rows[0].3.contains("3 consecutive failures"));
+        assert!(auto_paused_routines(&store, row_id).unwrap().is_empty());
     }
 }

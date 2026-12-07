@@ -72,9 +72,149 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     // 0.75.0: persisting or deleting reusable custom tools requires owner approval.
     "custom_tool_save",
     "custom_tool_delete",
+    // 0.75.1: creating, modifying, toggling, or deleting scheduled routines from chat.
+    "routine_save",
+    "routine_toggle",
+    "routine_delete",
     // 0.64: `whatsapp_link_send` is not here. It only reaches the member's own
     // allowed chats, under per-minute and daily caps (owner decision).
 ];
+
+/// Generate a plain-English one-sentence headline explaining what an approval
+/// card authorizes (v0.75.1). Falls back cleanly to a tool-supplied summary or
+/// generic action description when specific fields are absent.
+pub fn human_approval_headline(bot: &str, tool: &str, args: &Value, tool_summary: &str) -> String {
+    let who = if bot.trim().is_empty() {
+        "Bot"
+    } else {
+        bot.trim()
+    };
+    let str_arg = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 80))
+    };
+    let sentence = match tool {
+        "mail_send" | "agentmail_send" => {
+            let to = str_arg("to").unwrap_or_else(|| "a recipient".into());
+            let subj = str_arg("subject");
+            match subj {
+                Some(s) => format!("{who} wants to send an email to {to} (\"{s}\")."),
+                None => format!("{who} wants to send an email to {to}."),
+            }
+        }
+        "mail_reply" => {
+            let uid = str_arg("uid").unwrap_or_else(|| "a thread".into());
+            format!("{who} wants to reply to email {uid}.")
+        }
+        "mail_delete" => {
+            let uid = str_arg("uid").unwrap_or_else(|| "an email".into());
+            format!("{who} wants to permanently delete email {uid}.")
+        }
+        "mail_move" => {
+            let dest = str_arg("to_folder")
+                .or_else(|| str_arg("folder"))
+                .unwrap_or_else(|| "another folder".into());
+            format!("{who} wants to move an email to \"{dest}\".")
+        }
+        "mail_flag" => format!("{who} wants to update mailbox flags on a message."),
+        "onedrive_upload" => {
+            let dest = str_arg("path")
+                .or_else(|| str_arg("dest"))
+                .or_else(|| str_arg("destination"))
+                .unwrap_or_else(|| "OneDrive".into());
+            format!("{who} wants to upload a file to OneDrive ({dest}).")
+        }
+        "local_write" | "local_export" => {
+            let dest = str_arg("path")
+                .or_else(|| str_arg("dest"))
+                .or_else(|| str_arg("destination"))
+                .unwrap_or_else(|| "your shared PC folder".into());
+            format!("{who} wants to write a file to your PC ({dest}).")
+        }
+        "github_create_issue" => {
+            let repo = str_arg("repo").unwrap_or_else(|| "a repository".into());
+            let title = str_arg("title");
+            match title {
+                Some(t) => format!("{who} wants to open GitHub issue \"{t}\" in {repo}."),
+                None => format!("{who} wants to open a GitHub issue in {repo}."),
+            }
+        }
+        "github_comment_issue" => {
+            let repo = str_arg("repo").unwrap_or_else(|| "a GitHub thread".into());
+            format!("{who} wants to comment on a GitHub issue/PR in {repo}.")
+        }
+        "slack_post_message" => {
+            let ch = str_arg("channel").unwrap_or_else(|| "a Slack channel".into());
+            format!("{who} wants to post a Slack message to {ch}.")
+        }
+        "whatsapp_send_message" | "whatsapp_send_template" => {
+            let to = str_arg("to")
+                .or_else(|| str_arg("recipient"))
+                .unwrap_or_else(|| "a contact".into());
+            format!("{who} wants to send a WhatsApp Business message to {to}.")
+        }
+        "browser_upload" => {
+            let selector = str_arg("selector").unwrap_or_else(|| "the active page".into());
+            format!("{who} wants to upload a file into browser field {selector}.")
+        }
+        "project_check" => {
+            let slug = str_arg("slug").unwrap_or_else(|| "your project".into());
+            format!("{who} wants to run the check command in project \"{slug}\".")
+        }
+        "memory_delete" => {
+            let id = str_arg("id").unwrap_or_else(|| "a memory".into());
+            format!("{who} wants to delete stored memory {id}.")
+        }
+        "custom_tool_save" => {
+            let slug = str_arg("slug").unwrap_or_else(|| "custom".into());
+            format!("{who} wants to save reusable custom tool custom.{slug}.")
+        }
+        "custom_tool_delete" => {
+            let slug = str_arg("slug").unwrap_or_else(|| "custom".into());
+            format!("{who} wants to delete custom tool custom.{slug}.")
+        }
+        "routine_save" => {
+            let name = str_arg("name").unwrap_or_else(|| "routine".into());
+            let kind = str_arg("kind").unwrap_or_else(|| "daily".into());
+            format!("{who} wants to save scheduled routine \"{name}\" ({kind}).")
+        }
+        "routine_toggle" => {
+            let name = str_arg("name").unwrap_or_else(|| "routine".into());
+            let action = if args.get("enabled").and_then(Value::as_bool) == Some(false) {
+                "pause"
+            } else {
+                "enable"
+            };
+            format!("{who} wants to {action} scheduled routine \"{name}\".")
+        }
+        "routine_delete" => {
+            let name = str_arg("name").unwrap_or_else(|| "routine".into());
+            format!("{who} wants to delete scheduled routine \"{name}\".")
+        }
+        "todoist_add_task" | "todoist_complete_task" => {
+            format!("{who} wants to update a Todoist task.")
+        }
+        "telegram_send_document" => {
+            format!("{who} wants to send a document to your Telegram chat.")
+        }
+        _ => {
+            let custom = tool_summary.trim();
+            if !custom.is_empty() && custom != "External action requires approval" {
+                if custom.starts_with(who) {
+                    custom.to_owned()
+                } else {
+                    format!("{who}: {custom}")
+                }
+            } else {
+                format!("{who} wants to run {tool}.")
+            }
+        }
+    };
+    truncate_chars(&sentence, 260)
+}
 
 /// Tools that only deliver a file to the acting member's own chat (0.68+1:
 /// owner decision). When the member keeps "send files to my own chats
@@ -635,6 +775,80 @@ impl Gateway {
         let canonical = canonical_json(&args)?;
         let hash = canonical_hash(&args)?;
 
+        // 0.75.1: evaluate user-owned Action Boundary Rules before any
+        // own-chat fast path, standing grant, or YOLO auto-approve.
+        let boundary_rules = self.store.list_boundary_rules(&context.user_id)?;
+        if boundary_rules.iter().any(|r| r.enabled) {
+            let boundary_dest = if boundary_rules
+                .iter()
+                .any(|r| r.enabled && !r.host_pattern.is_empty())
+            {
+                tool.approval_details_for(&args, context)
+                    .await
+                    .ok()
+                    .and_then(|d| d.destination)
+            } else {
+                None
+            };
+            match crate::boundaries::evaluate_boundaries(
+                &boundary_rules,
+                &context.bot,
+                name,
+                &canonical,
+                boundary_dest.as_deref(),
+            ) {
+                crate::boundaries::BoundaryDecision::Deny(rule) => {
+                    let _ = self.store.record_boundary_hit(&context.user_id, &rule.id);
+                    self.store.record_audit(
+                        &context.actor,
+                        "boundary.denied",
+                        Some(name),
+                        context.task_id.as_deref(),
+                        None,
+                        None,
+                        Some(self.policy.version()),
+                        Some(&serde_json::json!({
+                            "rule_id": rule.id,
+                            "rule_name": rule.name,
+                            "bot": context.bot,
+                        })),
+                    )?;
+                    return Err(SeraError::Forbidden(format!(
+                        "blocked by boundary rule '{}'",
+                        rule.name
+                    )));
+                }
+                crate::boundaries::BoundaryDecision::RequireApproval(rule) => {
+                    let _ = self.store.record_boundary_hit(&context.user_id, &rule.id);
+                    self.store.record_audit(
+                        &context.actor,
+                        "boundary.require_approval",
+                        Some(name),
+                        context.task_id.as_deref(),
+                        None,
+                        None,
+                        Some(self.policy.version()),
+                        Some(&serde_json::json!({
+                            "rule_id": rule.id,
+                            "rule_name": rule.name,
+                            "bot": context.bot,
+                        })),
+                    )?;
+                    return self
+                        .request_approval_with_note(
+                            tool.as_ref(),
+                            args,
+                            context,
+                            &canonical,
+                            &hash,
+                            Some(&rule.name),
+                        )
+                        .await;
+                }
+                crate::boundaries::BoundaryDecision::Allow => {}
+            }
+        }
+
         let own_chat = self.own_chat_delivery(name, context)?;
         if own_chat {
             self.store.record_audit(
@@ -827,19 +1041,38 @@ impl Gateway {
         canonical: &str,
         hash: &str,
     ) -> Result<ToolOutcome> {
+        self.request_approval_with_note(tool, args, context, canonical, hash, None)
+            .await
+    }
+
+    async fn request_approval_with_note(
+        &self,
+        tool: &dyn Tool,
+        args: Value,
+        context: &ToolContext,
+        canonical: &str,
+        hash: &str,
+        boundary_rule_name: Option<&str>,
+    ) -> Result<ToolOutcome> {
         let spec = tool.spec();
         let mut details = tool.approval_details_for(&args, context).await?;
+        let base_headline =
+            human_approval_headline(&context.bot, &spec.name, &args, &details.summary);
+        let headline = match boundary_rule_name {
+            Some(rule) => format!("[Boundary: {rule}] {base_headline}"),
+            None => base_headline,
+        };
         let preview = truncate_chars(canonical, 600);
-        let combined = format!("{}\nPayload: {preview}", details.summary);
+        let combined = format!("{headline}\nPayload: {preview}");
         if self.policy.is_allowed(&combined) {
             details.summary = combined;
-        } else if !self.policy.is_allowed(&details.summary) {
+        } else if !self.policy.is_allowed(&headline) {
             details.summary = format!(
                 "{} requests an external action whose details are withheld by policy",
                 spec.name
             );
         } else {
-            details.summary = format!("{}\nPayload withheld by content policy", details.summary);
+            details.summary = format!("{headline}\nPayload withheld by content policy");
         }
         let action = self.store.create_action(
             &context.user_id,
@@ -1036,8 +1269,8 @@ impl Gateway {
                 return Err(error);
             }
         };
-        if let Some(live) = live
-            && action.destination.as_deref() != Some(live.as_str())
+        if let Some(ref live_str) = live
+            && action.destination.as_deref() != Some(live_str.as_str())
         {
             self.store
                 .update_action(&context.user_id, action_id, "invalidated", None)?;
@@ -1054,6 +1287,43 @@ impl Gateway {
             return Err(SeraError::InvalidState(
                 "the destination changed since approval; approve it again".into(),
             ));
+        }
+        // 0.75.1: re-verify enabled Deny boundaries before dispatching an
+        // approved action, in case a block rule was added after approval.
+        let boundary_rules = self.store.list_boundary_rules(&context.user_id)?;
+        let effective_dest = live.as_deref().or(action.destination.as_deref());
+        if let crate::boundaries::BoundaryDecision::Deny(rule) =
+            crate::boundaries::evaluate_boundaries(
+                &boundary_rules,
+                &context.bot,
+                &action.tool,
+                &action.canonical_args,
+                effective_dest,
+            )
+        {
+            let _ = self.store.record_boundary_hit(&context.user_id, &rule.id);
+            let msg = format!("blocked by boundary rule '{}'", rule.name);
+            self.store.update_action(
+                &context.user_id,
+                action_id,
+                "failed",
+                Some(&serde_json::json!({"error": msg})),
+            )?;
+            self.store.record_audit(
+                &context.actor,
+                "boundary.denied",
+                Some(&action.tool),
+                context.task_id.as_deref(),
+                None,
+                Some(action_id),
+                Some(self.policy.version()),
+                Some(&serde_json::json!({
+                    "rule_id": rule.id,
+                    "rule_name": rule.name,
+                    "bot": context.bot,
+                })),
+            )?;
+            return Err(SeraError::Forbidden(msg));
         }
         tracing::info!(
             user_id = %context.user_id,
@@ -1254,6 +1524,8 @@ impl Gateway {
                     Some(&serde_json::json!({
                         "elapsed_ms": elapsed.as_millis() as u64,
                         "artifact_hash": value.artifact_hash,
+                        "bot": context.bot,
+                        "destination": value.destination,
                     })),
                 )?;
                 Ok(())
@@ -3539,5 +3811,204 @@ mod tests {
                 .content
                 .contains("ghp_1234567890abcdefghijklmnopqrstuv")
         );
+    }
+
+    #[tokio::test]
+    async fn boundary_rules_enforce_deny_before_allow_and_override_yolo_and_grants() {
+        let store = Store::open_in_memory(384).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::default();
+        registry
+            .register(FakeExternal {
+                calls: calls.clone(),
+            })
+            .unwrap();
+        registry
+            .register(FakeApproval {
+                calls: calls.clone(),
+            })
+            .unwrap();
+        registry.register(EchoTool).unwrap();
+        let policy = Arc::new(Policy::empty());
+        let gateway = Gateway::new(store.clone(), policy.clone(), registry, 1, false);
+        let admin = store.admin_user_id().unwrap();
+        let conv = "dir:main";
+        store
+            .ensure_conversation_accepts_turns(&admin, conv)
+            .unwrap();
+        store.set_yolo(&admin, conv, true).unwrap();
+
+        let ctx = ToolContext {
+            user_id: admin.clone(),
+            actor: admin.clone(),
+            bot: "main".into(),
+            task_id: None,
+            turn_id: None,
+            conversation_id: Some(conv.into()),
+            allowed_tools: HashSet::from([
+                "echo".into(),
+                "fake_approval".into(),
+                "onedrive_upload".into(),
+            ]),
+            require_approval: HashSet::new(),
+        };
+
+        // 1) RequireApproval boundary overrides YOLO on both EchoTool & FakeApproval.
+        let req_rule = store
+            .create_boundary_rule(
+                &admin,
+                &crate::boundaries::BoundaryRuleInput {
+                    name: "Confirm echo secret word".into(),
+                    description: String::new(),
+                    enabled: true,
+                    bot_pattern: "*".into(),
+                    tool_pattern: "echo".into(),
+                    arg_contains: "reviewme".into(),
+                    host_pattern: String::new(),
+                    action: "require_approval".into(),
+                },
+                &policy,
+            )
+            .unwrap();
+
+        let pending = gateway
+            .execute("echo", serde_json::json!({"text": "please reviewme"}), &ctx)
+            .await
+            .unwrap();
+        match pending {
+            ToolOutcome::PendingApproval { summary, .. } => {
+                assert!(
+                    summary.contains("[Boundary: Confirm echo secret word]"),
+                    "{summary}"
+                );
+            }
+            other => panic!("expected PendingApproval despite YOLO, got {other:?}"),
+        }
+        let updated = store
+            .get_boundary_rule(&admin, &req_rule.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.hit_count, 1);
+
+        // 2) Deny boundary beats RequireApproval AND overrides standing grant.
+        let outcome = gateway
+            .execute(
+                "onedrive_upload",
+                serde_json::json!({"dest": "evil.com"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let ToolOutcome::PendingApproval {
+            approval_id,
+            action_id,
+            ..
+        } = outcome
+        else {
+            panic!("expected pending approval");
+        };
+        gateway
+            .decide(&admin, &approval_id, Decision::Always)
+            .unwrap();
+        gateway.execute_approved(&action_id, &ctx).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Add Deny rule targeting host evil.com — beats existing standing grant!
+        let deny_rule = store
+            .create_boundary_rule(
+                &admin,
+                &crate::boundaries::BoundaryRuleInput {
+                    name: "Block evil upload".into(),
+                    description: String::new(),
+                    enabled: true,
+                    bot_pattern: "*".into(),
+                    tool_pattern: "onedrive_upload".into(),
+                    arg_contains: String::new(),
+                    host_pattern: "evil.com".into(),
+                    action: "deny".into(),
+                },
+                &policy,
+            )
+            .unwrap();
+
+        let blocked = gateway
+            .execute(
+                "onedrive_upload",
+                serde_json::json!({"dest": "evil.com"}),
+                &ctx,
+            )
+            .await;
+        assert!(
+            matches!(blocked, Err(SeraError::Forbidden(_))),
+            "{blocked:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let deny_after = store
+            .get_boundary_rule(&admin, &deny_rule.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(deny_after.hit_count, 1);
+
+        // 3) Adding a Deny rule AFTER approval is granted also blocks execute_approved!
+        let pending2 = gateway
+            .execute(
+                "onedrive_upload",
+                serde_json::json!({"dest": "lateblock.example"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let ToolOutcome::PendingApproval {
+            approval_id: aid2,
+            action_id: act2,
+            ..
+        } = pending2
+        else {
+            panic!("expected approval");
+        };
+        gateway.decide(&admin, &aid2, Decision::Once).unwrap();
+        store
+            .create_boundary_rule(
+                &admin,
+                &crate::boundaries::BoundaryRuleInput {
+                    name: "Late block".into(),
+                    description: String::new(),
+                    enabled: true,
+                    bot_pattern: "*".into(),
+                    tool_pattern: "onedrive_upload".into(),
+                    arg_contains: "lateblock".into(),
+                    host_pattern: String::new(),
+                    action: "deny".into(),
+                },
+                &policy,
+            )
+            .unwrap();
+        let late_err = gateway.execute_approved(&act2, &ctx).await;
+        assert!(
+            matches!(late_err, Err(SeraError::Forbidden(_))),
+            "{late_err:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn human_approval_headline_generates_plain_english_sentences() {
+        let mail = human_approval_headline(
+            "hostinger",
+            "mail_send",
+            &serde_json::json!({"to": "alice@example.com", "subject": "Q4 Invoice"}),
+            "External action requires approval",
+        );
+        assert!(mail.contains("hostinger wants to send an email to alice@example.com"));
+        assert!(mail.contains("Q4 Invoice"));
+
+        let routine = human_approval_headline(
+            "main",
+            "routine_save",
+            &serde_json::json!({"name": "custom_digest", "kind": "weekly"}),
+            "External action requires approval",
+        );
+        assert!(routine.contains("main wants to save scheduled routine"));
+        assert!(routine.contains("custom_digest"));
     }
 }

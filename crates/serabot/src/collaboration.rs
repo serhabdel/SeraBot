@@ -238,6 +238,13 @@ pub const SHARED_TOOLS: &[&str] = &[
     "custom_tool_get",
     "custom_tool_save",
     "custom_tool_delete",
+    // 0.75.1: conversational scheduled routines & review-gated skill proposals.
+    "routine_list",
+    "routine_save",
+    "routine_toggle",
+    "routine_delete",
+    "routine_run",
+    "skill_propose",
 ];
 
 /// A specialist (or a handoff that has not already been handed on) asks main

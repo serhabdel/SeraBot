@@ -41,6 +41,10 @@ pub struct Routine {
     pub label: Option<String>,
     /// Optional custom instructions/prompt from `config.prompt`.
     pub prompt: Option<String>,
+    /// Consecutive failed runs tracked by the circuit breaker (v0.75.1).
+    pub consecutive_failures: i64,
+    /// Non-empty when auto-paused by the consecutive-failure guard (v0.75.1).
+    pub paused_reason: Option<String>,
 }
 
 /// Last run snapshot nested under a monitoring source.
@@ -155,6 +159,11 @@ fn parse_routine(row: &Value) -> Option<Routine> {
         bot: opt_str(config, "bot", MAX_NAME),
         label: opt_str(config, "label", MAX_LABEL),
         prompt: opt_str(config, "prompt", MAX_PROMPT),
+        consecutive_failures: row
+            .get("consecutive_failures")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        paused_reason: opt_str(row, "paused_reason", MAX_ERROR),
     })
 }
 
@@ -1415,6 +1424,8 @@ mod tests {
             bot: None,
             label: None,
             prompt: None,
+            consecutive_failures: 0,
+            paused_reason: None,
         };
         let brief_graph = build_routine_graph(&brief, &sources, "UTC");
         assert!(brief_graph.active);
@@ -1438,6 +1449,8 @@ mod tests {
             bot: None,
             label: Some("Tender Watch".into()),
             prompt: Some("Flag procurement deadlines".into()),
+            consecutive_failures: 0,
+            paused_reason: None,
         };
         let watch_graph = build_routine_graph(&watch, &sources, "UTC");
         assert_eq!(watch_graph.title, "Tender Watch");
@@ -1534,6 +1547,8 @@ mod tests {
             bot: None,
             label: None,
             prompt: None,
+            consecutive_failures: 0,
+            paused_reason: None,
         };
         assert_eq!(routine_display_title(&brief), "Morning Brief");
         assert_eq!(routine_bot_id(&brief), "watcher");
@@ -1551,6 +1566,8 @@ mod tests {
             bot: None,
             label: None,
             prompt: None,
+            consecutive_failures: 0,
+            paused_reason: None,
         };
         assert_eq!(routine_display_title(&watch), "Watch Schedule #1");
         assert_eq!(slot_display_label("watch_1"), "watch_1 (Watch slot #2)");
@@ -1572,6 +1589,8 @@ mod tests {
             bot: None,
             label: None,
             prompt: None,
+            consecutive_failures: 0,
+            paused_reason: None,
         };
         let watch = Routine {
             name: "watch_0".into(),
@@ -1586,6 +1605,8 @@ mod tests {
             bot: None,
             label: Some("Tenders".into()),
             prompt: None,
+            consecutive_failures: 0,
+            paused_reason: None,
         };
         let paused = Routine {
             name: "watch_1".into(),
@@ -1600,6 +1621,8 @@ mod tests {
             bot: None,
             label: None,
             prompt: None,
+            consecutive_failures: 0,
+            paused_reason: None,
         };
         let failing_src = MonitoringSource {
             name: "eu-tenders".into(),
@@ -1711,8 +1734,10 @@ mod tests {
                 {
                     "name": "custom_ping",
                     "kind": "interval",
-                    "enabled": true,
+                    "enabled": false,
                     "next_run_at": "2026-11-12T09:30:00Z",
+                    "consecutive_failures": 3,
+                    "paused_reason": "Auto-paused after 3 consecutive failures: timeout",
                     "config": {
                         "interval_minutes": 30,
                         "timezone": "Europe/Paris",
@@ -1735,12 +1760,17 @@ mod tests {
 
         assert_eq!(parsed[1].kind, "interval");
         assert_eq!(parsed[1].interval_minutes, Some(30));
+        assert_eq!(parsed[1].consecutive_failures, 3);
+        assert_eq!(
+            parsed[1].paused_reason.as_deref(),
+            Some("Auto-paused after 3 consecutive failures: timeout")
+        );
         assert_eq!(routine_bot_id(&parsed[1]), "main");
         assert_eq!(
             format_routine_schedule(&parsed[1]),
             "Every 30 min \u{b7} Europe/Paris"
         );
         assert_eq!(routine_display_title(&parsed[1]), "Custom: ping");
-        assert_eq!(routine_status(&parsed[1], &[]), WorkflowStatus::Active);
+        assert_eq!(routine_status(&parsed[1], &[]), WorkflowStatus::Paused);
     }
 }
