@@ -48,6 +48,56 @@ pub(super) async fn list_approvals(
     Ok(Json(json!({"approvals": approvals})))
 }
 
+/// `GET /v1/overview`: UID-scoped unified governance & automation summary
+/// shared across Desktop Today and Mobile Today command views (v0.75.2).
+pub(super) async fn overview(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+) -> Result<Json<Value>> {
+    let pending_approvals = state.store.list_pending_approvals(&user.id, 100)?.len();
+    let paused_routines = state
+        .store
+        .list_routines(&user.id)?
+        .into_iter()
+        .filter(|r| {
+            r.paused_reason
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+        })
+        .map(|r| {
+            json!({
+                "name": r.name,
+                "consecutive_failures": r.consecutive_failures,
+                "paused_reason": r.paused_reason,
+            })
+        })
+        .collect::<Vec<_>>();
+    let pending_skill_proposals = state
+        .store
+        .list_skill_proposals(&user.id, Some("pending"))?
+        .len();
+    let boundaries = state.store.list_boundary_rules(&user.id)?;
+    let active_boundaries = boundaries.iter().filter(|r| r.enabled).count();
+    let boundary_hits: i64 = boundaries.iter().map(|r| r.hit_count).sum();
+    let custom_tools_enabled = state
+        .store
+        .list_custom_tools(&user.id)?
+        .into_iter()
+        .filter(|t| t.enabled)
+        .count();
+    let python_ready = state.python_workspace.status().ready;
+    Ok(Json(json!({
+        "pending_approvals": pending_approvals,
+        "paused_routines": paused_routines,
+        "pending_skill_proposals": pending_skill_proposals,
+        "active_boundaries": active_boundaries,
+        "boundary_hits": boundary_hits,
+        "custom_tools_enabled": custom_tools_enabled,
+        "python_ready": python_ready,
+    })))
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct DecideRequest {
     decision: String,
@@ -574,5 +624,122 @@ mod tests {
         .unwrap();
         assert!(bob_body.contains("[withheld by policy]"));
         assert!(!bob_body.contains("top_secret_leak"));
+    }
+
+    #[tokio::test]
+    async fn overview_aggregates_uid_scoped_governance_counts_without_leaking() {
+        let policy = crate::policy::Policy::empty();
+        let (app, _config, store) = app_with_policy(true, policy.clone());
+        let alice = store
+            .create_user("sub-ov-a", "ova@example.example", "Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-ov-b", "ovb@example.example", "Bob")
+            .unwrap();
+        let alice_tok = mint_for(&store, &alice.id, "ov-alice");
+        let bob_tok = mint_for(&store, &bob.id, "ov-bob");
+
+        // Pause one routine for Alice via 3 consecutive failed runs.
+        crate::scheduler::ensure_routine_schedule(
+            &store,
+            &alice.id,
+            "morning_brief",
+            "daily",
+            Some("06:00"),
+            chrono_tz::UTC,
+            None,
+            None,
+        )
+        .unwrap();
+        for n in 1..=3 {
+            let run = store
+                .record_routine_run_start(&alice.id, "morning_brief")
+                .unwrap();
+            store
+                .record_routine_run_finish(
+                    &alice.id,
+                    &run,
+                    "failed",
+                    None,
+                    Some(&format!("boom {n}")),
+                )
+                .unwrap();
+        }
+
+        store
+            .create_skill_proposal(
+                &alice.id,
+                "daily-triage",
+                "Daily Triage",
+                "Sort urgent requests",
+                "# Triage\n\nSteps.",
+                "Repeated pattern",
+                None,
+                Some("main"),
+            )
+            .unwrap();
+
+        let rule = store
+            .create_boundary_rule(
+                &alice.id,
+                &crate::boundaries::BoundaryRuleInput {
+                    name: "Deny spam".into(),
+                    description: String::new(),
+                    enabled: true,
+                    bot_pattern: "*".into(),
+                    tool_pattern: "mail_send".into(),
+                    arg_contains: "spam".into(),
+                    host_pattern: String::new(),
+                    action: "deny".into(),
+                },
+                &policy,
+            )
+            .unwrap();
+        let _ = store.record_boundary_hit(&alice.id, &rule.id);
+
+        store
+            .upsert_custom_tool(
+                &alice.id,
+                &crate::store::CustomToolUpsert {
+                    slug: "hello_py".into(),
+                    name: "Hello Python".into(),
+                    description: "Returns hello".into(),
+                    kind: "python".into(),
+                    config: json!({"script": "print('hi')"}),
+                    parameters_schema: json!({"type": "object", "properties": {}}),
+                    read_only: true,
+                    enabled: true,
+                },
+            )
+            .unwrap();
+
+        let alice_resp = app
+            .clone()
+            .oneshot(request_with_token("GET", "/v1/overview", &alice_tok, None))
+            .await
+            .unwrap();
+        assert_eq!(alice_resp.status(), StatusCode::OK);
+        let ov = read_json(alice_resp).await;
+        assert_eq!(ov["pending_approvals"], 0);
+        assert_eq!(ov["paused_routines"].as_array().unwrap().len(), 1);
+        assert_eq!(ov["paused_routines"][0]["name"], "morning_brief");
+        assert_eq!(ov["paused_routines"][0]["consecutive_failures"], 3);
+        assert_eq!(ov["pending_skill_proposals"], 1);
+        assert_eq!(ov["active_boundaries"], 1);
+        assert_eq!(ov["boundary_hits"], 1);
+        assert_eq!(ov["custom_tools_enabled"], 1);
+
+        // Bob must see empty / zero governance state.
+        let bob_resp = app
+            .oneshot(request_with_token("GET", "/v1/overview", &bob_tok, None))
+            .await
+            .unwrap();
+        assert_eq!(bob_resp.status(), StatusCode::OK);
+        let bob_ov = read_json(bob_resp).await;
+        assert!(bob_ov["paused_routines"].as_array().unwrap().is_empty());
+        assert_eq!(bob_ov["pending_skill_proposals"], 0);
+        assert_eq!(bob_ov["active_boundaries"], 0);
+        assert_eq!(bob_ov["boundary_hits"], 0);
+        assert_eq!(bob_ov["custom_tools_enabled"], 0);
     }
 }

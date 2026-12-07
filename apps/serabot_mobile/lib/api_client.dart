@@ -8,9 +8,11 @@ import 'alerts_models.dart';
 import 'bot_library_models.dart';
 import 'chat_models.dart';
 import 'costs_models.dart';
+import 'governance_models.dart';
 import 'jobs_models.dart';
 import 'mail_models.dart';
 import 'models.dart';
+import 'tools_studio_models.dart';
 import 'usage_insights_models.dart';
 import 'validation.dart';
 import 'workflows_models.dart';
@@ -2655,6 +2657,362 @@ class ApiClient {
         if (promptText != null && promptText.isNotEmpty) 'prompt_text': promptText,
       },
     );
+  }
+
+  // ---- v0.75.2 unified command center & 0.75.0/0.75.1 parity routes ----
+
+  /// `GET /v1/overview`: unified UID-scoped governance & automation counts.
+  /// Returns null on older servers answering 404.
+  Future<OverviewSummary?> overview() async {
+    final json = await _requestOptional('GET', ['v1', 'overview']);
+    if (json == null) {
+      return null;
+    }
+    return OverviewSummary.fromJson(json);
+  }
+
+  /// `GET /v1/boundaries`.
+  Future<List<BoundaryRule>> listBoundaries() async {
+    final json = await _request('GET', ['v1', 'boundaries']);
+    final rows = json['boundaries'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(BoundaryRule.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/boundaries`.
+  Future<BoundaryRule> createBoundary(BoundaryRuleInput input) async {
+    final json = await _request('POST', ['v1', 'boundaries'], body: input.toJson());
+    final raw = json['boundary'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return BoundaryRule.fromJson(raw);
+  }
+
+  /// `PUT /v1/boundaries/{id}`.
+  Future<BoundaryRule> updateBoundary(String id, BoundaryRuleInput input) async {
+    _checkId(id);
+    final json =
+        await _request('PUT', ['v1', 'boundaries', id], body: input.toJson());
+    final raw = json['boundary'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return BoundaryRule.fromJson(raw);
+  }
+
+  /// `DELETE /v1/boundaries/{id}`.
+  Future<void> deleteBoundary(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'boundaries', id]);
+  }
+
+  /// `POST /v1/boundaries/dry-run`.
+  Future<BoundaryDryRunReport> dryRunBoundary(
+    BoundaryRuleInput input, {
+    int limit = 200,
+  }) async {
+    final body = {
+      ...input.toJson(),
+      'limit': limit.clamp(1, 500),
+    };
+    final json = await _request('POST', ['v1', 'boundaries', 'dry-run'], body: body);
+    return BoundaryDryRunReport.fromJson(json);
+  }
+
+  /// `GET /v1/skills/proposals?status=...`.
+  Future<List<SkillProposal>> listSkillProposals({
+    String status = 'pending',
+  }) async {
+    final json = await _request(
+      'GET',
+      ['v1', 'skills', 'proposals'],
+      query: {'status': status},
+    );
+    final rows = json['proposals'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(SkillProposal.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/skills/proposals/{id}/approve`.
+  Future<SkillProposal> approveSkillProposal(
+    String id, {
+    String? description,
+    String? body,
+  }) async {
+    _checkId(id);
+    final payload = <String, dynamic>{
+      'description': ?description,
+      'body': ?body,
+    };
+    final json = await _request(
+      'POST',
+      ['v1', 'skills', 'proposals', id, 'approve'],
+      body: payload,
+    );
+    final raw = json['proposal'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return SkillProposal.fromJson(raw);
+  }
+
+  /// `POST /v1/skills/proposals/{id}/reject`.
+  Future<SkillProposal> rejectSkillProposal(String id) async {
+    _checkId(id);
+    final json = await _request(
+      'POST',
+      ['v1', 'skills', 'proposals', id, 'reject'],
+      body: const {},
+    );
+    final raw = json['proposal'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return SkillProposal.fromJson(raw);
+  }
+
+  Map<String, String> _auditQueryMap({
+    int? limit,
+    String? event,
+    String? tool,
+    String? query,
+  }) {
+    final params = <String, String>{};
+    if (limit != null) {
+      params['limit'] = '${limit.clamp(1, 2000)}';
+    }
+    if (event != null && event.trim().isNotEmpty) {
+      params['event'] = event.trim();
+    }
+    if (tool != null && tool.trim().isNotEmpty) {
+      params['tool'] = tool.trim();
+    }
+    if (query != null && query.trim().isNotEmpty) {
+      params['q'] = query.trim();
+    }
+    return params;
+  }
+
+  /// `GET /v1/audit` with optional category & text filters.
+  Future<List<AuditEntryRecord>> listAudit({
+    int limit = 100,
+    String? event,
+    String? tool,
+    String? query,
+  }) async {
+    final json = await _request(
+      'GET',
+      ['v1', 'audit'],
+      query: _auditQueryMap(
+        limit: limit.clamp(1, 500),
+        event: event,
+        tool: tool,
+        query: query,
+      ),
+    );
+    final rows = json['audit'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(AuditEntryRecord.fromJson)
+        .toList();
+  }
+
+  /// `GET /v1/audit/export.csv`: streams formula-safe UTF-8 CSV bytes.
+  Future<List<int>> exportAuditCsv({
+    int limit = 500,
+    String? event,
+    String? tool,
+    String? query,
+  }) async {
+    final uri = _uri(
+      ['v1', 'audit', 'export.csv'],
+      _auditQueryMap(
+        limit: limit.clamp(1, 2000),
+        event: event,
+        tool: tool,
+        query: query,
+      ),
+    );
+    var response = await _send('GET', uri, accept: 'text/csv');
+    if (response.statusCode == 401) {
+      await Future<void>.delayed(_reverifyDelay);
+      response = await _send('GET', uri, accept: 'text/csv');
+    }
+    if (response.statusCode == 401) {
+      _onUnauthorized?.call();
+      throw ApiException(ApiErrorKind.http, statusCode: 401);
+    }
+    _checkStatus(response);
+    if (response.bodyBytes.length > _maxResponseBytes * 5) {
+      throw ApiException(ApiErrorKind.tooLarge);
+    }
+    return response.bodyBytes;
+  }
+
+  void _checkRoutineName(String name) {
+    if (name.isEmpty ||
+        name.runes.length > 128 ||
+        name.runes.any(_isControlRune)) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Routine name is invalid.',
+      );
+    }
+  }
+
+  /// `PUT /v1/routines/{name}`: create, edit, pause, or resume a routine.
+  Future<Routine> putRoutine(String name, Map<String, dynamic> body) async {
+    _checkRoutineName(name);
+    final json = await _request('PUT', ['v1', 'routines', name], body: body);
+    final raw = json['routine'];
+    final parsed = raw is Map<String, dynamic> ? Routine.fromJson(raw) : null;
+    if (parsed == null) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return parsed;
+  }
+
+  /// `DELETE /v1/routines/{name}`.
+  Future<void> deleteRoutine(String name) async {
+    _checkRoutineName(name);
+    await _request('DELETE', ['v1', 'routines', name]);
+  }
+
+  /// `POST /v1/routines/{name}/run`.
+  Future<void> runRoutine(String name) async {
+    _checkRoutineName(name);
+    await _request('POST', ['v1', 'routines', name, 'run'], body: const {});
+  }
+
+  /// `GET /v1/routines/{name}/runs`.
+  Future<List<RoutineRun>> listRoutineRuns(String name) async {
+    _checkRoutineName(name);
+    final json = await _request('GET', ['v1', 'routines', name, 'runs']);
+    return parseRoutineRuns(json);
+  }
+
+  void _checkCustomSlug(String slug) {
+    if (!RegExp(r'^[a-z][a-z0-9_-]{1,39}$').hasMatch(slug)) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail:
+            'Use 2-40 lowercase letters, digits, hyphens, or underscores starting with a letter.',
+      );
+    }
+  }
+
+  /// `GET /v1/python/status`.
+  Future<PythonWorkspaceStatus> pythonStatus() async {
+    final json = await _request('GET', ['v1', 'python', 'status']);
+    return PythonWorkspaceStatus.fromJson(json);
+  }
+
+  /// `POST /v1/python/install`.
+  Future<PythonWorkspaceStatus> installPythonPackages(
+    List<String> packages,
+  ) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'python', 'install'],
+      body: {'packages': packages},
+    );
+    final raw = json['status'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return PythonWorkspaceStatus.fromJson(raw);
+  }
+
+  /// `GET /v1/custom-tools`.
+  Future<List<CustomTool>> listCustomTools() async {
+    final json = await _request('GET', ['v1', 'custom-tools']);
+    final rows = json['tools'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(CustomTool.fromJson)
+        .toList();
+  }
+
+  /// `PUT /v1/custom-tools/{slug}`.
+  Future<CustomTool> upsertCustomTool(
+    String slug,
+    Map<String, dynamic> body,
+  ) async {
+    _checkCustomSlug(slug);
+    final json = await _request('PUT', ['v1', 'custom-tools', slug], body: body);
+    final raw = json['tool'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return CustomTool.fromJson(raw);
+  }
+
+  /// `DELETE /v1/custom-tools/{slug}`.
+  Future<void> deleteCustomTool(String slug) async {
+    _checkCustomSlug(slug);
+    await _request('DELETE', ['v1', 'custom-tools', slug]);
+  }
+
+  /// `POST /v1/custom-tools/{slug}/test`.
+  Future<CustomToolTestResult> testCustomTool(
+    String slug,
+    Map<String, dynamic> args,
+  ) async {
+    _checkCustomSlug(slug);
+    final json = await _request(
+      'POST',
+      ['v1', 'custom-tools', slug, 'test'],
+      body: {'args': args},
+    );
+    return CustomToolTestResult.fromJson(json);
+  }
+
+  /// `GET /v1/marketplace/custom`.
+  Future<List<CustomMcpServer>> listCustomMcpServers() async {
+    final json = await _request('GET', ['v1', 'marketplace', 'custom']);
+    final rows = json['servers'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(CustomMcpServer.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/marketplace/custom`.
+  Future<CustomMcpServer> upsertCustomMcpServer(
+    Map<String, dynamic> body,
+  ) async {
+    final json = await _request('POST', ['v1', 'marketplace', 'custom'], body: body);
+    final raw = json['server'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return CustomMcpServer.fromJson(raw);
+  }
+
+  /// `DELETE /v1/marketplace/custom/{slug}`.
+  Future<void> deleteCustomMcpServer(String slug) async {
+    _checkCustomSlug(slug);
+    await _request('DELETE', ['v1', 'marketplace', 'custom', slug]);
   }
 }
 

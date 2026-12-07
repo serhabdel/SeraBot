@@ -972,6 +972,7 @@ pub fn router(state: ApiState) -> Router {
             get(get_auto_approve).put(set_auto_approve),
         )
         .route("/v1/tasks/{id}", get(task))
+        .route("/v1/overview", get(overview))
         .route("/v1/approvals", get(list_approvals))
         .route("/v1/approvals/{id}/decide", post(decide_approval))
         .route("/v1/standing-grants", get(list_standing_grants))

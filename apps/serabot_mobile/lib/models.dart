@@ -255,6 +255,34 @@ class TaskInfo {
   final TaskStatus status;
 }
 
+/// Split an approval summary into its plain-English headline and optional
+/// collapsed technical payload (`\nPayload: ...`), matching desktop `split_approval_summary`.
+({String headline, String? payload}) splitApprovalSummary(
+  String summary, {
+  String? headline,
+}) {
+  final idx = summary.indexOf('\nPayload:');
+  if (idx >= 0) {
+    final head = summary.substring(0, idx).trim();
+    final tail = summary.substring(idx + '\nPayload:'.length).trim();
+    final explicit = headline?.trim();
+    final resolvedHead = (explicit != null && explicit.isNotEmpty)
+        ? explicit
+        : (head.isEmpty ? summary.trim() : head);
+    return (
+      headline: resolvedHead,
+      payload: tail.isEmpty ? null : tail,
+    );
+  }
+  final explicit = headline?.trim();
+  return (
+    headline: (explicit != null && explicit.isNotEmpty)
+        ? explicit
+        : summary.trim(),
+    payload: null,
+  );
+}
+
 class ApprovalItem {
   ApprovalItem({
     required this.id,
@@ -262,6 +290,7 @@ class ApprovalItem {
     required this.tool,
     required this.summary,
     required this.expiresAt,
+    this.headline,
     this.conversationId,
     this.destination,
   });
@@ -269,12 +298,14 @@ class ApprovalItem {
   factory ApprovalItem.fromJson(Map<String, dynamic> json) {
     final conv = json['conversation_id'];
     final dest = json['destination'];
+    final head = json['headline'];
     return ApprovalItem(
       id: json['id'] as String,
       actionId: json['action_id'] as String,
       tool: json['tool'] as String,
       summary: json['summary'] as String,
       expiresAt: json['expires_at'] as String,
+      headline: head is String && head.trim().isNotEmpty ? head.trim() : null,
       conversationId: conv is String && conv.trim().isNotEmpty ? conv : null,
       destination: dest is String && dest.trim().isNotEmpty ? dest : null,
     );
@@ -285,6 +316,7 @@ class ApprovalItem {
   final String tool;
   final String summary;
   final String expiresAt;
+  final String? headline;
   final String? conversationId;
   final String? destination;
 }

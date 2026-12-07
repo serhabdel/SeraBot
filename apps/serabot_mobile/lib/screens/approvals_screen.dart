@@ -106,6 +106,7 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
 
   Widget _card(BuildContext context, ApprovalItem a) {
     final busy = _busyId == a.id;
+    final parts = splitApprovalSummary(a.summary, headline: a.headline);
     return Card(
       key: Key('approval-${a.id}'),
       margin: const EdgeInsets.only(bottom: 10),
@@ -122,7 +123,30 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
               ),
             ]),
             const SizedBox(height: 6),
-            Text(a.summary),
+            Text(parts.headline),
+            if (parts.payload != null) ...[
+              const SizedBox(height: 4),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 6),
+                dense: true,
+                title: Text(
+                  'Technical details',
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: SelectableText(
+                      parts.payload!,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontFamily: 'monospace',
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 4),
             Text('Expires ${shortTime(a.expiresAt)}',
                 style: Theme.of(context).textTheme.bodySmall),

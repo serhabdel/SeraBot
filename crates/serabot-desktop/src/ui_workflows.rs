@@ -849,9 +849,20 @@ fn RoutineCard(
                 }
             }
             if let Some(reason) = routine.paused_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                div { class: "routine-paused-banner", role: "status",
-                    Icon { name: "alert-circle", size: 14 }
-                    span { "Paused ({routine.consecutive_failures} failures): {reason}" }
+                {
+                    let reset_name = routine.name.clone();
+                    rsx! {
+                        div { class: "routine-paused-banner", role: "status",
+                            Icon { name: "alert-circle", size: 14 }
+                            span { "Paused ({routine.consecutive_failures} failures): {reason}" }
+                            button {
+                                class: "btn ghost sm",
+                                r#type: "button",
+                                onclick: move |_| session.write().save_workflow_routine(reset_name.clone(), Some(true), None, None),
+                                "Reset & Resume"
+                            }
+                        }
+                    }
                 }
             }
             if let Some(prompt_text) = routine.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

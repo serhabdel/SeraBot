@@ -2249,6 +2249,7 @@ class _InlineApprovalCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final exp = shortTime(item.expiresAt);
+    final parts = splitApprovalSummary(item.summary, headline: item.headline);
     return Card(
       key: Key('inline-approval-${item.id}'),
       margin: const EdgeInsets.only(bottom: 6),
@@ -2302,7 +2303,32 @@ class _InlineApprovalCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            Text(item.summary, style: Theme.of(context).textTheme.bodyMedium),
+            Text(parts.headline, style: Theme.of(context).textTheme.bodyMedium),
+            if (parts.payload != null) ...[
+              const SizedBox(height: 4),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 4),
+                dense: true,
+                title: Text(
+                  'Technical details',
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: SelectableText(
+                      parts.payload!,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             if (item.destination != null) ...[
               const SizedBox(height: 4),
               Row(

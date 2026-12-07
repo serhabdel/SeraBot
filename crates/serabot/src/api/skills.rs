@@ -309,6 +309,15 @@ pub(super) async fn approve_skill_proposal(
             "slug": created.id,
         })),
     )?;
+    let _ = state.store.append_event(
+        &user.id,
+        "skill.proposal_decided",
+        &json!({
+            "proposal_id": id,
+            "slug": created.id,
+            "status": "approved",
+        }),
+    );
     Ok(Json(json!({
         "proposal": updated_proposal,
         "skill": {
@@ -351,6 +360,15 @@ pub(super) async fn reject_skill_proposal(
         Some(state.runtime.policy_version()),
         Some(&json!({ "proposal_id": id, "slug": proposal.slug })),
     )?;
+    let _ = state.store.append_event(
+        &user.id,
+        "skill.proposal_decided",
+        &json!({
+            "proposal_id": id,
+            "slug": proposal.slug,
+            "status": "rejected",
+        }),
+    );
     Ok(Json(json!({ "proposal": proposal })))
 }
 

@@ -990,6 +990,14 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 - [x] **Version & Docs:** Bumped `Cargo.toml` & `Cargo.lock` (`0.75.1`), `apps/serabot_mobile/pubspec.yaml` (`0.75.1+123`), added `docs/release-0.75.1.md`, and updated `docs/approvals.md`, `README.md`, `AGENTS.md`, and `tasks/todo.md`.
 - [ ] Owner: exercise Action Boundary dry-runs & live blocks in **Settings → Safety**, Skill Proposals Learning Queue in **Settings → Tools**, 3-strike routine pause recovery banner in **Workflows**, and Windows CSV export in **Settings → Audit**.
 
+## Release 0.75.2 — Full Mobile ↔ Desktop Parity & Unified Command Center
+
+- [x] **Unified Command Center (`GET /v1/overview`) & Live Events (`crates/serabot`):** Added UID-scoped `GET /v1/overview` aggregating pending approvals, auto-paused routines, pending skill proposals, active boundary count & hits, enabled custom tools, and Python workspace readiness (`approvals.rs`, `mod.rs`); emitted live SSE events `boundary.denied`, `boundary.require_approval` (`gateway.rs`), and `skill.proposal_decided` (`api/skills.rs`).
+- [x] **Desktop Command Center & Polish (`crates/serabot-desktop`):** Added `ApiClient::overview()` with `404` fallback (`api/extra.rs`), upgraded `HomeView` with **Governance & Automation** stat tiles (`Paused routines`, `Proposed skills`, `Action boundaries`, `Custom tools`) and plain-English pending-approval headlines (`ui_home.rs`), exported all 14 `KNOWN_TOOL_PACKS` cleanly across `capabilities.rs` and `ui_settings.rs`, added inline Edit-before-Approve in `ui_skill_proposals.rs`, and added one-click `Reset & Resume` inside `.routine-paused-banner` in `ui_workflows.rs` + `system.css`.
+- [x] **Full Mobile ↔ Desktop Parity (`apps/serabot_mobile`):** Added `TodayScreen`, `BoundariesScreen` (CRUD + Dry Run), `SkillProposalsScreen` (Pending/Approved/Dismissed + inline Edit-before-Approve), `AuditScreen` (category chips + search + CSV share), `ToolsStudioScreen` (Custom Tools, Python Packages, Custom HTTPS MCP), `BotSettingsScreen` `strict_tools` & 14 `knownToolPacks`, `WorkflowsScreen` auto-pause banner (`Reset & Resume`) + Run History + custom routine CRUD, collapsible `ExpansionTile` technical details on `ApprovalsScreen` / `ChatScreen`, Quick Jump & Settings/Chats wiring, and full synthetic Flutter test coverage (`test/v75_2_parity_test.dart`).
+- [x] **Parity Governance Rule, Versions & Docs:** Enshrined Mobile ↔ Desktop parity as a permanent release rule in `AGENTS.md`, bumped `Cargo.toml` & `Cargo.lock` (`0.75.2`), `apps/serabot_mobile/pubspec.yaml` (`0.75.2+124`), added `docs/release-0.75.2.md`, and updated `README.md` and `tasks/todo.md`.
+- [ ] Owner: exercise `Today` overview, Action Boundary dry-runs/rules, Proposed Skills Edit-before-Approve, Tools Studio (Custom Tools / Python / MCP), Audit CSV share, and auto-paused routine `Reset & Resume` on Android/Desktop against your live instance.
+
 
 
 

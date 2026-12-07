@@ -246,6 +246,7 @@ class _HomeScreenState extends State<HomeScreen>
                                 session: widget.session,
                                 app: _app,
                                 theme: widget.theme,
+                                device: _device,
                                 onQuickJump: _openQuickJump,
                               ),
                             ],
