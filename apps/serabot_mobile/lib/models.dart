@@ -290,6 +290,7 @@ class ApprovalItem {
     required this.tool,
     required this.summary,
     required this.expiresAt,
+    this.riskTier,
     this.headline,
     this.conversationId,
     this.destination,
@@ -299,12 +300,15 @@ class ApprovalItem {
     final conv = json['conversation_id'];
     final dest = json['destination'];
     final head = json['headline'];
+    final tier = json['risk_tier'];
     return ApprovalItem(
       id: json['id'] as String,
       actionId: json['action_id'] as String,
       tool: json['tool'] as String,
       summary: json['summary'] as String,
       expiresAt: json['expires_at'] as String,
+      riskTier:
+          tier is String && tier.trim().isNotEmpty ? tier.trim().toLowerCase() : null,
       headline: head is String && head.trim().isNotEmpty ? head.trim() : null,
       conversationId: conv is String && conv.trim().isNotEmpty ? conv : null,
       destination: dest is String && dest.trim().isNotEmpty ? dest : null,
@@ -316,9 +320,12 @@ class ApprovalItem {
   final String tool;
   final String summary;
   final String expiresAt;
+  final String? riskTier;
   final String? headline;
   final String? conversationId;
   final String? destination;
+
+  bool get isCritical => riskTier == 'critical';
 }
 
 class HealthInfo {

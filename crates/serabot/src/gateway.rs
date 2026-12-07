@@ -235,6 +235,56 @@ pub fn is_destructive_tool(name: &str) -> bool {
     DESTRUCTIVE_TOOLS.contains(&name)
 }
 
+/// Risk classification for gated tool approvals (`0.75.3`).
+///
+/// Tightens approval expiration windows so critical destructive or outbound
+/// operations never linger indefinitely in the approval queue:
+/// - `critical`: capped at 10 minutes
+/// - `elevated`: capped at 60 minutes
+/// - `standard`: uses the configured server ceiling
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalRiskTier {
+    Critical,
+    Elevated,
+    Standard,
+}
+
+impl ApprovalRiskTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::Elevated => "elevated",
+            Self::Standard => "standard",
+        }
+    }
+
+    pub fn max_ttl(self, configured_max: Duration) -> Duration {
+        match self {
+            Self::Critical => configured_max.min(Duration::minutes(10)),
+            Self::Elevated => configured_max.min(Duration::minutes(60)),
+            Self::Standard => configured_max,
+        }
+    }
+}
+
+/// Deterministic risk tier classification for a tool name (`0.75.3`).
+pub fn approval_risk_tier(tool: &str) -> ApprovalRiskTier {
+    match tool.trim() {
+        "memory_delete" | "mail_delete" | "mail_send" | "agentmail_send" | "mail_reply"
+        | "local_write" | "local_export" | "project_check" | "custom_tool_save"
+        | "custom_tool_delete" | "routine_delete" => ApprovalRiskTier::Critical,
+        other
+            if is_destructive_tool(other)
+                || other.starts_with("plugin.")
+                || other.starts_with("custom_mcp.") =>
+        {
+            ApprovalRiskTier::Elevated
+        }
+        _ => ApprovalRiskTier::Standard,
+    }
+}
+
 impl ToolSpec {
     /// True when the gateway requires approval before running this tool.
     pub fn destructive(&self) -> bool {
@@ -1105,12 +1155,14 @@ impl Gateway {
             details.artifact_hash.as_deref(),
             self.policy.version(),
         )?;
+        let risk_tier = approval_risk_tier(&spec.name);
+        let approval_ttl = risk_tier.max_ttl(self.approval_expiry);
         let approval = self.store.create_approval(
             &context.user_id,
             &action.id,
             &spec.name,
             &truncate_chars(&details.summary, 1000),
-            chrono::Utc::now() + self.approval_expiry,
+            chrono::Utc::now() + approval_ttl,
         )?;
         self.store.record_audit(
             &context.actor,
@@ -1123,6 +1175,7 @@ impl Gateway {
             Some(&serde_json::json!({
                 "destination": details.destination,
                 "artifact_hash": details.artifact_hash,
+                "risk_tier": risk_tier.as_str(),
             })),
         )?;
         let _ = args;
@@ -4044,5 +4097,138 @@ mod tests {
         );
         assert!(routine.contains("main wants to save scheduled routine"));
         assert!(routine.contains("custom_digest"));
+    }
+
+    #[tokio::test]
+    async fn approval_risk_tier_bounds_expiry_and_records_audit() {
+        assert_eq!(approval_risk_tier("mail_send"), ApprovalRiskTier::Critical);
+        assert_eq!(
+            approval_risk_tier("onedrive_upload"),
+            ApprovalRiskTier::Elevated
+        );
+        assert_eq!(
+            approval_risk_tier("plugin.linear.create_issue"),
+            ApprovalRiskTier::Elevated
+        );
+        assert_eq!(
+            approval_risk_tier("custom.readonly_helper"),
+            ApprovalRiskTier::Standard
+        );
+
+        struct FakeMailSend;
+        #[async_trait]
+        impl Tool for FakeMailSend {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: "mail_send".into(),
+                    description: "fake send".into(),
+                    parameters: serde_json::json!({"type": "object"}),
+                    external_effect: true,
+                }
+            }
+            async fn execute(&self, _args: Value, _context: &ToolContext) -> Result<ToolOutput> {
+                Ok(ToolOutput::default())
+            }
+        }
+
+        let store = Store::open_in_memory(384).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::default();
+        registry
+            .register(FakeExternal {
+                calls: calls.clone(),
+            })
+            .unwrap();
+        registry.register(FakeMailSend).unwrap();
+        let gateway = Gateway::new(
+            store.clone(),
+            Arc::new(Policy::from_text("TopSecret")),
+            registry,
+            24,
+            false,
+        );
+        let admin = store.admin_user_id().unwrap();
+        let task = store
+            .enqueue_task(
+                &admin,
+                "turn",
+                "main",
+                &serde_json::json!({}),
+                0,
+                chrono::Utc::now(),
+            )
+            .unwrap();
+        let context = ToolContext {
+            user_id: admin.clone(),
+            actor: admin.clone(),
+            bot: "main".into(),
+            task_id: Some(task.id),
+            turn_id: None,
+            conversation_id: None,
+            allowed_tools: ["mail_send".to_string(), "onedrive_upload".to_string()]
+                .into_iter()
+                .collect(),
+            require_approval: HashSet::new(),
+        };
+
+        let before_crit = chrono::Utc::now();
+        let outcome = gateway
+            .execute(
+                "mail_send",
+                serde_json::json!({"to": "a@example.com"}),
+                &context,
+            )
+            .await
+            .unwrap();
+        let ToolOutcome::PendingApproval { approval_id, .. } = outcome else {
+            panic!("expected pending approval for mail_send");
+        };
+        let approval = store.get_approval(&admin, &approval_id).unwrap();
+        let crit_ttl = (approval.expires_at - before_crit).num_seconds();
+        assert!(
+            (550..=610).contains(&crit_ttl),
+            "expected critical TTL <= 600s, got {crit_ttl}s"
+        );
+
+        let before_elev = chrono::Utc::now();
+        let elev_out = gateway
+            .execute(
+                "onedrive_upload",
+                serde_json::json!({"dest": "Drive"}),
+                &context,
+            )
+            .await
+            .unwrap();
+        let ToolOutcome::PendingApproval {
+            approval_id: elev_id,
+            ..
+        } = elev_out
+        else {
+            panic!("expected pending approval for onedrive_upload");
+        };
+        let elev_ap = store.get_approval(&admin, &elev_id).unwrap();
+        let elev_ttl = (elev_ap.expires_at - before_elev).num_seconds();
+        assert!(
+            (3500..=3610).contains(&elev_ttl),
+            "expected elevated TTL <= 3600s, got {elev_ttl}s"
+        );
+
+        let audit = store
+            .list_audit_for_user(&admin, 20)
+            .unwrap()
+            .into_iter()
+            .find(|row| {
+                row.event == "approval.requested"
+                    && row.approval_id.as_deref() == Some(&approval_id)
+            })
+            .expect("approval.requested audit entry");
+        assert_eq!(
+            audit
+                .details
+                .as_ref()
+                .and_then(|d| d.get("risk_tier"))
+                .and_then(|v| v.as_str()),
+            Some("critical")
+        );
     }
 }

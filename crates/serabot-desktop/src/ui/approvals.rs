@@ -147,6 +147,7 @@ pub(super) fn ApprovalsView(session: Signal<Session>) -> Element {
                                                 session,
                                                 id: approval.id,
                                                 tool: approval.tool,
+                                                risk_tier: approval.risk_tier,
                                                 summary: approval.summary,
                                                 expires_at: approval.expires_at,
                                                 compact: false,

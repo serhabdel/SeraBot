@@ -48,7 +48,10 @@ pub(super) async fn list_routines(
     Extension(user): Extension<ActingUser>,
 ) -> Result<Json<Value>> {
     let routines = state.store.list_routines(&user.id)?;
-    Ok(Json(json!({"routines": routines})))
+    let automation = state.store.get_automation_state(&user.id)?;
+    Ok(Json(
+        json!({"routines": routines, "automation": automation}),
+    ))
 }
 
 /// `PUT /v1/routines/{name}`: enable/disable and set schedule/metadata/bot.
@@ -254,6 +257,11 @@ pub(super) async fn run_routine(
     Extension(user): Extension<ActingUser>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>> {
+    if state.store.get_automation_state(&user.id)?.frozen {
+        return Err(SeraError::InvalidState(
+            "automation is frozen; resume automation before running routines".into(),
+        ));
+    }
     let kind = crate::config::classify_member_routine(&name)?;
     let row = state
         .store
@@ -312,6 +320,77 @@ pub(super) async fn list_routine_runs(
     crate::config::classify_member_routine(&name)?;
     let runs = state.store.list_routine_runs(&user.id, &name, 50)?;
     Ok(Json(json!({"runs": runs})))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FreezeAutomationRequest {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// `POST /v1/automation/freeze`: emergency pause of all enabled scheduled routines
+/// for the caller while preserving failure-guard pause state (`0.75.3`).
+pub(super) async fn freeze_automation(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+    body: Option<Json<FreezeAutomationRequest>>,
+) -> Result<Json<Value>> {
+    let reason_raw = body.and_then(|Json(req)| req.reason).unwrap_or_default();
+    let reason = reason_raw.trim();
+    if !reason.is_empty() {
+        validate_routine_text("reason", reason, 500, false)?;
+        state.runtime.gateway().scan_egress(&user.id, reason)?;
+    }
+    let automation = state.store.freeze_automation(&user.id, reason)?;
+    state.store.record_audit(
+        &user.id,
+        "automation.frozen",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        Some(&json!({
+            "reason": automation.freeze_reason,
+            "frozen_routines": automation.frozen_routines.len(),
+        })),
+    )?;
+    let _ = state.store.append_event(
+        &user.id,
+        "automation.frozen",
+        &json!({
+            "frozen_at": automation.frozen_at,
+            "reason": automation.freeze_reason,
+            "frozen_routines": automation.frozen_routines,
+        }),
+    );
+    Ok(Json(json!({"automation": automation})))
+}
+
+/// `POST /v1/automation/thaw`: resume scheduled routines paused by [`freeze_automation`]
+/// (never re-enabling failure-guard paused routines), `0.75.3`.
+pub(super) async fn thaw_automation(
+    State(state): State<Arc<ApiState>>,
+    Extension(user): Extension<ActingUser>,
+) -> Result<Json<Value>> {
+    let automation = state.store.thaw_automation(&user.id)?;
+    state.store.record_audit(
+        &user.id,
+        "automation.thawed",
+        None,
+        None,
+        None,
+        None,
+        Some(state.runtime.policy_version()),
+        None,
+    )?;
+    let _ = state.store.append_event(
+        &user.id,
+        "automation.thawed",
+        &json!({"updated_at": automation.updated_at}),
+    );
+    Ok(Json(json!({"automation": automation})))
 }
 
 #[cfg(test)]
@@ -420,5 +499,125 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn automation_freeze_thaw_is_uid_scoped_blocks_runs_and_audits() {
+        let (app, _config, store) = app();
+        let owner = store.admin_user_id().unwrap();
+        let member = store
+            .create_user("sub-freeze-member", "member@example.com", "Member")
+            .unwrap();
+        let member_tok = crate::api::tests::mint_for(&store, &member.id, "freeze-member");
+
+        // Enable one routine for owner and one for member.
+        crate::scheduler::ensure_routine_schedule(
+            &store,
+            &owner,
+            "custom_owner",
+            "daily",
+            Some("09:00"),
+            chrono_tz::UTC,
+            None,
+            None,
+        )
+        .unwrap();
+        store
+            .update_routine_custom_fields(&owner, "custom_owner", None, Some("Owner run"), None)
+            .unwrap();
+        crate::scheduler::ensure_routine_schedule(
+            &store,
+            &member.id,
+            "custom_member",
+            "daily",
+            Some("09:00"),
+            chrono_tz::UTC,
+            None,
+            None,
+        )
+        .unwrap();
+        store
+            .update_routine_custom_fields(
+                &member.id,
+                "custom_member",
+                None,
+                Some("Member run"),
+                None,
+            )
+            .unwrap();
+
+        // Freeze owner only.
+        let frozen_resp = app
+            .clone()
+            .oneshot(request_with_token(
+                "POST",
+                "/v1/automation/freeze",
+                ADMIN_TOKEN,
+                Some(json!({"reason": "Maintenance pause"})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(frozen_resp.status(), StatusCode::OK);
+        let frozen_json = read_json(frozen_resp).await;
+        assert_eq!(frozen_json["automation"]["frozen"], true);
+        assert_eq!(
+            frozen_json["automation"]["freeze_reason"],
+            "Maintenance pause"
+        );
+        assert_eq!(
+            frozen_json["automation"]["frozen_routines"],
+            json!(["custom_owner"])
+        );
+
+        // Owner's run_routine fails while frozen; member's still succeeds.
+        let blocked = app
+            .clone()
+            .oneshot(request_with_token(
+                "POST",
+                "/v1/routines/custom_owner/run",
+                ADMIN_TOKEN,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        let member_ok = app
+            .clone()
+            .oneshot(request_with_token(
+                "POST",
+                "/v1/routines/custom_member/run",
+                &member_tok,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(member_ok.status(), StatusCode::OK);
+
+        // Thaw owner and verify restoration + audit/SSE events.
+        let thawed_resp = app
+            .clone()
+            .oneshot(request_with_token(
+                "POST",
+                "/v1/automation/thaw",
+                ADMIN_TOKEN,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(thawed_resp.status(), StatusCode::OK);
+        let thawed_json = read_json(thawed_resp).await;
+        assert_eq!(thawed_json["automation"]["frozen"], false);
+        assert!(
+            store
+                .list_routines(&owner)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.name == "custom_owner")
+                .unwrap()
+                .enabled
+        );
+        let events = store.events_after(&owner, 0, 50).unwrap();
+        assert!(events.iter().any(|e| e.kind == "automation.frozen"));
+        assert!(events.iter().any(|e| e.kind == "automation.thawed"));
     }
 }

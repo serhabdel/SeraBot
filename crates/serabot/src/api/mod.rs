@@ -66,6 +66,7 @@ mod connectors;
 mod conversations;
 mod custom_tools;
 mod documents;
+mod evals;
 mod files;
 mod handoffs;
 mod job_search;
@@ -999,6 +1000,8 @@ pub fn router(state: ApiState) -> Router {
         )
         .route("/v1/routines/{name}/run", post(run_routine))
         .route("/v1/routines/{name}/runs", get(list_routine_runs))
+        .route("/v1/automation/freeze", post(freeze_automation))
+        .route("/v1/automation/thaw", post(thaw_automation))
         .route("/v1/prompts", get(list_prompts).post(upsert_prompt))
         .route("/v1/prompts/{slash}", delete(delete_prompt))
         .route("/v1/monitoring/sources", get(list_monitoring_sources))
@@ -1021,6 +1024,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/audio/speak", post(audio_speak))
         .merge(documents::routes())
         .merge(boundaries::routes())
+        .merge(evals::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,
         ));

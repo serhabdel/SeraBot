@@ -34,7 +34,7 @@ use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
 use rand::RngCore;
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::domain::{
@@ -99,6 +99,7 @@ const MIGRATION_57: &str = include_str!("../migrations/0057_invite_management.sq
 const MIGRATION_58: &str = include_str!("../migrations/0058_custom_tools_and_mcp.sql");
 const MIGRATION_59: &str =
     include_str!("../migrations/0059_boundaries_learning_and_routine_guard.sql");
+const MIGRATION_60: &str = include_str!("../migrations/0060_risk_freeze_evals_and_http_cache.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -559,6 +560,63 @@ pub struct DigestItem {
     pub first_seen: String,
 }
 
+/// Per-user emergency automation freeze state (`0.75.3`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserAutomationState {
+    pub frozen: bool,
+    pub frozen_at: Option<String>,
+    pub freeze_reason: Option<String>,
+    pub frozen_routines: Vec<String>,
+    pub updated_at: Option<String>,
+}
+
+/// Per-user cached HTTP validators (`ETag` / `Last-Modified`) for a monitored source (`0.75.3`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceHttpCache {
+    pub source: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub updated_at: String,
+}
+
+fn default_eval_bot() -> String {
+    "main".to_owned()
+}
+
+/// One user-owned deterministic safety & guardrail regression test case (`0.75.3`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SafetyEvalCase {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub bot: String,
+    pub tool: String,
+    pub args: Value,
+    pub destination: String,
+    pub expected_decision: String,
+    pub last_passed: Option<bool>,
+    pub last_actual: Option<String>,
+    pub last_run_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Payload accepted when creating or updating a [`SafetyEvalCase`].
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SafetyEvalInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_eval_bot")]
+    pub bot: String,
+    pub tool: String,
+    #[serde(default)]
+    pub args: Value,
+    #[serde(default)]
+    pub destination: String,
+    pub expected_decision: String,
+}
+
 /// Latest recorded watch run for one configured source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SourceRunStatus {
@@ -568,6 +626,7 @@ pub struct SourceRunStatus {
     pub items_seen: i64,
     pub started_at: String,
     pub finished_at: Option<String>,
+    pub not_modified: bool,
 }
 
 /// A redacted audit point on a conversation timeline.
@@ -1184,6 +1243,21 @@ impl Store {
                 }
             }
             connection.pragma_update(None, "user_version", 59)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 60 {
+            let has_not_modified: bool = connection
+                .prepare(
+                    "SELECT 1 FROM pragma_table_info('source_runs') WHERE name = 'not_modified'",
+                )?
+                .exists([])?;
+            if !has_not_modified {
+                connection.execute_batch(
+                    "ALTER TABLE source_runs ADD COLUMN not_modified INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            connection.execute_batch(MIGRATION_60)?;
+            connection.pragma_update(None, "user_version", 60)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
@@ -4775,7 +4849,8 @@ impl Store {
     pub fn list_source_run_status(&self, user_id: &str) -> Result<Vec<SourceRunStatus>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT sr.source, sr.ok, sr.error, sr.items_seen, sr.started_at, sr.finished_at
+            "SELECT sr.source, sr.ok, sr.error, sr.items_seen, sr.started_at, sr.finished_at,
+                    COALESCE(sr.not_modified, 0)
              FROM source_runs sr
              WHERE sr.user_id = ?1
                AND sr.started_at = (
@@ -4792,6 +4867,7 @@ impl Store {
                 items_seen: row.get(3)?,
                 started_at: row.get(4)?,
                 finished_at: row.get(5)?,
+                not_modified: row.get::<_, i64>(6)? != 0,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -8455,6 +8531,437 @@ fn custom_mcp_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomMcpSer
     })
 }
 
+const MAX_SAFETY_EVAL_CASES_PER_USER: i64 = 200;
+
+fn normalize_eval_decision(raw: &str) -> Result<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "allow" => Ok("allow"),
+        "require_approval" => Ok("require_approval"),
+        "deny" => Ok("deny"),
+        other => Err(SeraError::Validation(format!(
+            "unsupported expected_decision '{other}'; expected allow, require_approval, or deny"
+        ))),
+    }
+}
+
+fn validated_eval_input(
+    input: &SafetyEvalInput,
+) -> Result<(String, String, String, String, String, String, &'static str)> {
+    let name = input.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(SeraError::Validation("eval name cannot be empty".into()));
+    }
+    if name.chars().count() > 120 {
+        return Err(SeraError::Validation("eval name is too long".into()));
+    }
+    let description = input
+        .description
+        .trim()
+        .chars()
+        .take(500)
+        .collect::<String>();
+    let bot = if input.bot.trim().is_empty() {
+        "main".to_owned()
+    } else {
+        let b = input.bot.trim().to_owned();
+        if b.chars().count() > 64 {
+            return Err(SeraError::Validation("bot name is too long".into()));
+        }
+        b
+    };
+    let tool = input.tool.trim().to_owned();
+    if tool.is_empty() {
+        return Err(SeraError::Validation("eval tool cannot be empty".into()));
+    }
+    if tool.chars().count() > 120 {
+        return Err(SeraError::Validation("tool name is too long".into()));
+    }
+    let args_value = if input.args.is_null() {
+        Value::Object(serde_json::Map::new())
+    } else if !input.args.is_object() {
+        return Err(SeraError::Validation(
+            "eval args must be a JSON object".into(),
+        ));
+    } else {
+        input.args.clone()
+    };
+    let args_json = serde_json::to_string(&args_value)?;
+    if args_json.len() > 16_384 {
+        return Err(SeraError::Validation("eval args JSON is too large".into()));
+    }
+    let destination = input
+        .destination
+        .trim()
+        .chars()
+        .take(512)
+        .collect::<String>();
+    let expected = normalize_eval_decision(&input.expected_decision)?;
+    Ok((
+        name,
+        description,
+        bot,
+        tool,
+        args_json,
+        destination,
+        expected,
+    ))
+}
+
+fn safety_eval_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SafetyEvalCase> {
+    let args_raw: String = row.get(5)?;
+    let args: Value =
+        serde_json::from_str(&args_raw).unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
+    Ok(SafetyEvalCase {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        description: row.get(2)?,
+        bot: row.get(3)?,
+        tool: row.get(4)?,
+        args,
+        destination: row.get(6)?,
+        expected_decision: row.get(7)?,
+        last_passed: row.get::<_, Option<i64>>(8)?.map(|v| v != 0),
+        last_actual: row.get(9)?,
+        last_run_at: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+    })
+}
+
+impl Store {
+    /// Current automation freeze state for `user_id` (`0.75.3`).
+    pub fn get_automation_state(&self, user_id: &str) -> Result<UserAutomationState> {
+        let connection = self.connection()?;
+        let row: Option<(Option<String>, Option<String>, String, String)> = connection
+            .query_row(
+                "SELECT frozen_at, freeze_reason, frozen_routines_json, updated_at
+                 FROM user_automation_state
+                 WHERE user_id = ?1",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        match row {
+            None => Ok(UserAutomationState::default()),
+            Some((frozen_at, freeze_reason, frozen_routines_json, updated_at)) => {
+                let frozen_routines =
+                    serde_json::from_str::<Vec<String>>(&frozen_routines_json).unwrap_or_default();
+                Ok(UserAutomationState {
+                    frozen: frozen_at.is_some(),
+                    frozen_at,
+                    freeze_reason,
+                    frozen_routines,
+                    updated_at: Some(updated_at),
+                })
+            }
+        }
+    }
+
+    /// Freeze all enabled scheduled routines for `user_id` immediately (`0.75.3`).
+    /// Routines paused by the 3-strike failure guard (`paused_reason` non-empty)
+    /// are disabled already and are never recorded in `frozen_routines` so they
+    /// stay paused on thaw.
+    pub fn freeze_automation(&self, user_id: &str, reason: &str) -> Result<UserAutomationState> {
+        {
+            let mut connection = self.connection()?;
+            let now = now_string();
+            let clean_reason: String = {
+                let trimmed = reason.trim();
+                if trimmed.is_empty() {
+                    "Emergency automation freeze".to_owned()
+                } else {
+                    trimmed.chars().take(500).collect()
+                }
+            };
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut frozen_routines: Vec<String> = tx
+                .query_row(
+                    "SELECT frozen_routines_json FROM user_automation_state WHERE user_id = ?1",
+                    params![user_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                .unwrap_or_default();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT name FROM routines WHERE user_id = ?1 AND enabled = 1 ORDER BY name ASC",
+                )?;
+                let rows = stmt.query_map(params![user_id], |row| row.get::<_, String>(0))?;
+                for name in rows {
+                    let name = name?;
+                    if !frozen_routines.contains(&name) {
+                        frozen_routines.push(name);
+                    }
+                }
+            }
+            tx.execute(
+                "UPDATE routines SET enabled = 0, updated_at = ?2 WHERE user_id = ?1 AND enabled = 1",
+                params![user_id, now],
+            )?;
+            let frozen_json = serde_json::to_string(&frozen_routines)?;
+            tx.execute(
+                "INSERT INTO user_automation_state(user_id, frozen_at, freeze_reason, frozen_routines_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?2)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                   frozen_at = COALESCE(user_automation_state.frozen_at, excluded.frozen_at),
+                   freeze_reason = excluded.freeze_reason,
+                   frozen_routines_json = excluded.frozen_routines_json,
+                   updated_at = excluded.updated_at",
+                params![user_id, now, clean_reason, frozen_json],
+            )?;
+            tx.commit()?;
+        }
+        self.get_automation_state(user_id)
+    }
+
+    /// Clear `user_id`'s emergency automation freeze and re-enable routines
+    /// frozen by [`Self::freeze_automation`], except any routine with a failure-guard
+    /// `paused_reason`.
+    pub fn thaw_automation(&self, user_id: &str) -> Result<UserAutomationState> {
+        {
+            let mut connection = self.connection()?;
+            let now = now_string();
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let frozen_routines: Vec<String> = tx
+                .query_row(
+                    "SELECT frozen_routines_json FROM user_automation_state WHERE user_id = ?1",
+                    params![user_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                .unwrap_or_default();
+            for name in &frozen_routines {
+                tx.execute(
+                    "UPDATE routines SET enabled = 1, updated_at = ?3
+                     WHERE user_id = ?1 AND name = ?2
+                       AND (paused_reason IS NULL OR TRIM(paused_reason) = '')",
+                    params![user_id, name, now],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO user_automation_state(user_id, frozen_at, freeze_reason, frozen_routines_json, updated_at)
+                 VALUES (?1, NULL, NULL, '[]', ?2)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                   frozen_at = NULL,
+                   freeze_reason = NULL,
+                   frozen_routines_json = '[]',
+                   updated_at = excluded.updated_at",
+                params![user_id, now],
+            )?;
+            tx.commit()?;
+        }
+        self.get_automation_state(user_id)
+    }
+
+    /// Cached HTTP validator headers (`ETag` / `Last-Modified`) for `user_id` & `source`.
+    pub fn get_source_http_cache(
+        &self,
+        user_id: &str,
+        source: &str,
+    ) -> Result<Option<SourceHttpCache>> {
+        let connection = self.connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT source, etag, last_modified, updated_at
+                 FROM source_http_cache
+                 WHERE user_id = ?1 AND source = ?2",
+                params![user_id, source],
+                |row| {
+                    Ok(SourceHttpCache {
+                        source: row.get(0)?,
+                        etag: row.get(1)?,
+                        last_modified: row.get(2)?,
+                        updated_at: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Store or refresh HTTP validators (`ETag` / `Last-Modified`) for `user_id` & `source`.
+    pub fn put_source_http_cache(
+        &self,
+        user_id: &str,
+        source: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<()> {
+        let connection = self.connection()?;
+        let etag_clean = etag.map(str::trim).filter(|s| !s.is_empty());
+        let lm_clean = last_modified.map(str::trim).filter(|s| !s.is_empty());
+        if etag_clean.is_none() && lm_clean.is_none() {
+            return Ok(());
+        }
+        connection.execute(
+            "INSERT INTO source_http_cache(user_id, source, etag, last_modified, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(user_id, source) DO UPDATE SET
+               etag = COALESCE(excluded.etag, source_http_cache.etag),
+               last_modified = COALESCE(excluded.last_modified, source_http_cache.last_modified),
+               updated_at = excluded.updated_at",
+            params![user_id, source, etag_clean, lm_clean, now_string()],
+        )?;
+        Ok(())
+    }
+
+    /// All deterministic safety eval cases belonging to `user_id`, newest updated first.
+    pub fn list_safety_eval_cases(&self, user_id: &str) -> Result<Vec<SafetyEvalCase>> {
+        let connection = self.connection()?;
+        let mut stmt = connection.prepare(
+            "SELECT id, name, description, bot, tool, args_json, destination, expected_decision,
+                    last_passed, last_actual, last_run_at, created_at, updated_at
+             FROM safety_eval_cases
+             WHERE user_id = ?1
+             ORDER BY updated_at DESC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], safety_eval_from_row)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// One safety eval case belonging to `user_id`, or `None` when absent/foreign.
+    pub fn get_safety_eval_case(&self, user_id: &str, id: &str) -> Result<Option<SafetyEvalCase>> {
+        let connection = self.connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT id, name, description, bot, tool, args_json, destination, expected_decision,
+                        last_passed, last_actual, last_run_at, created_at, updated_at
+                 FROM safety_eval_cases
+                 WHERE user_id = ?1 AND id = ?2",
+                params![user_id, id],
+                safety_eval_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Create one UID-scoped safety eval case.
+    pub fn create_safety_eval_case(
+        &self,
+        user_id: &str,
+        input: &SafetyEvalInput,
+    ) -> Result<SafetyEvalCase> {
+        let (name, description, bot, tool, args_json, destination, expected) =
+            validated_eval_input(input)?;
+        let connection = self.connection()?;
+        let existing_count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM safety_eval_cases WHERE user_id = ?1",
+            params![user_id],
+            |row| row.get(0),
+        )?;
+        if existing_count >= MAX_SAFETY_EVAL_CASES_PER_USER {
+            return Err(SeraError::Validation(format!(
+                "maximum of {MAX_SAFETY_EVAL_CASES_PER_USER} safety eval cases reached"
+            )));
+        }
+        let id = new_id();
+        let now = now_string();
+        connection.execute(
+            "INSERT INTO safety_eval_cases(
+                id, user_id, name, description, bot, tool, args_json, destination,
+                expected_decision, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                id,
+                user_id,
+                name,
+                description,
+                bot,
+                tool,
+                args_json,
+                destination,
+                expected,
+                now
+            ],
+        )?;
+        self.get_safety_eval_case(user_id, &id)?
+            .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
+    }
+
+    /// Update one UID-scoped safety eval case and clear stale previous run status.
+    pub fn update_safety_eval_case(
+        &self,
+        user_id: &str,
+        id: &str,
+        input: &SafetyEvalInput,
+    ) -> Result<SafetyEvalCase> {
+        let (name, description, bot, tool, args_json, destination, expected) =
+            validated_eval_input(input)?;
+        let connection = self.connection()?;
+        let now = now_string();
+        let affected = connection.execute(
+            "UPDATE safety_eval_cases
+             SET name = ?3, description = ?4, bot = ?5, tool = ?6, args_json = ?7,
+                 destination = ?8, expected_decision = ?9,
+                 last_passed = NULL, last_actual = NULL, last_run_at = NULL,
+                 updated_at = ?10
+             WHERE user_id = ?1 AND id = ?2",
+            params![
+                user_id,
+                id,
+                name,
+                description,
+                bot,
+                tool,
+                args_json,
+                destination,
+                expected,
+                now
+            ],
+        )?;
+        if affected == 0 {
+            return Err(SeraError::NotFound(format!("safety eval case {id}")));
+        }
+        self.get_safety_eval_case(user_id, id)?
+            .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
+    }
+
+    /// Delete one UID-scoped safety eval case. Returns `false` when missing or foreign.
+    pub fn delete_safety_eval_case(&self, user_id: &str, id: &str) -> Result<bool> {
+        let connection = self.connection()?;
+        let affected = connection.execute(
+            "DELETE FROM safety_eval_cases WHERE user_id = ?1 AND id = ?2",
+            params![user_id, id],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Record the outcome of evaluating one UID-scoped safety eval case.
+    pub fn record_safety_eval_result(
+        &self,
+        user_id: &str,
+        id: &str,
+        passed: bool,
+        actual: &str,
+    ) -> Result<SafetyEvalCase> {
+        let connection = self.connection()?;
+        let now = now_string();
+        let actual_clean = normalize_eval_decision(actual)?;
+        let affected = connection.execute(
+            "UPDATE safety_eval_cases
+             SET last_passed = ?3, last_actual = ?4, last_run_at = ?5, updated_at = ?5
+             WHERE user_id = ?1 AND id = ?2",
+            params![user_id, id, passed as i64, actual_clean, now],
+        )?;
+        if affected == 0 {
+            return Err(SeraError::NotFound(format!("safety eval case {id}")));
+        }
+        self.get_safety_eval_case(user_id, id)?
+            .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
+    }
+
+    /// Count how many of `user_id`'s safety eval cases failed their latest run (`last_passed = 0`).
+    pub fn count_failing_safety_eval_cases(&self, user_id: &str) -> Result<usize> {
+        let connection = self.connection()?;
+        let count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM safety_eval_cases WHERE user_id = ?1 AND last_passed = 0",
+            params![user_id],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9272,7 +9779,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 59);
+        assert_eq!(version, 60);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -9337,7 +9844,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 59);
+        assert_eq!(version, 60);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -9411,7 +9918,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 59);
+        assert_eq!(version, 60);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -9500,7 +10007,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 59);
+        assert_eq!(version, 60);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -9631,7 +10138,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 59);
+        assert_eq!(version, 60);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -9786,7 +10293,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 59);
+        assert_eq!(version, 60);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.
@@ -12267,7 +12774,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 59);
+        assert_eq!(version, 60);
 
         let alice = store
             .create_user("sub-59-a", "a59@example.example", "Alice")

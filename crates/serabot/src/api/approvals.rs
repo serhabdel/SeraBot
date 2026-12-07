@@ -39,6 +39,7 @@ pub(super) async fn list_approvals(
                 "id": approval.id,
                 "action_id": approval.action_id,
                 "tool": approval.tool,
+                "risk_tier": crate::gateway::approval_risk_tier(&approval.tool).as_str(),
                 "summary": approval.summary,
                 "headline": headline,
                 "expires_at": approval.expires_at,
@@ -87,6 +88,10 @@ pub(super) async fn overview(
         .filter(|t| t.enabled)
         .count();
     let python_ready = state.python_workspace.status().ready;
+    let automation = state.store.get_automation_state(&user.id)?;
+    let pending_memory_reviews =
+        crate::memory_review::candidates(&state.store, &user.id, chrono::Utc::now(), 50)?.len();
+    let eval_failing_count = state.store.count_failing_safety_eval_cases(&user.id)?;
     Ok(Json(json!({
         "pending_approvals": pending_approvals,
         "paused_routines": paused_routines,
@@ -95,6 +100,10 @@ pub(super) async fn overview(
         "boundary_hits": boundary_hits,
         "custom_tools_enabled": custom_tools_enabled,
         "python_ready": python_ready,
+        "automation_frozen": automation.frozen,
+        "automation_freeze_reason": automation.freeze_reason,
+        "pending_memory_reviews": pending_memory_reviews,
+        "eval_failing_count": eval_failing_count,
     })))
 }
 
@@ -713,6 +722,27 @@ mod tests {
             )
             .unwrap();
 
+        let eval_case = store
+            .create_safety_eval_case(
+                &alice.id,
+                &crate::store::SafetyEvalInput {
+                    name: "Block delete".into(),
+                    description: String::new(),
+                    bot: "main".into(),
+                    tool: "memory_delete".into(),
+                    args: json!({"id": "m1"}),
+                    destination: String::new(),
+                    expected_decision: "deny".into(),
+                },
+            )
+            .unwrap();
+        store
+            .record_safety_eval_result(&alice.id, &eval_case.id, false, "require_approval")
+            .unwrap();
+        store
+            .freeze_automation(&alice.id, "Investigating upstream webhook")
+            .unwrap();
+
         let alice_resp = app
             .clone()
             .oneshot(request_with_token("GET", "/v1/overview", &alice_tok, None))
@@ -728,9 +758,17 @@ mod tests {
         assert_eq!(ov["active_boundaries"], 1);
         assert_eq!(ov["boundary_hits"], 1);
         assert_eq!(ov["custom_tools_enabled"], 1);
+        assert_eq!(ov["automation_frozen"], true);
+        assert_eq!(
+            ov["automation_freeze_reason"],
+            "Investigating upstream webhook"
+        );
+        assert_eq!(ov["pending_memory_reviews"], 0);
+        assert_eq!(ov["eval_failing_count"], 1);
 
         // Bob must see empty / zero governance state.
         let bob_resp = app
+            .clone()
             .oneshot(request_with_token("GET", "/v1/overview", &bob_tok, None))
             .await
             .unwrap();
@@ -741,5 +779,50 @@ mod tests {
         assert_eq!(bob_ov["active_boundaries"], 0);
         assert_eq!(bob_ov["boundary_hits"], 0);
         assert_eq!(bob_ov["custom_tools_enabled"], 0);
+        assert_eq!(bob_ov["automation_frozen"], false);
+        assert!(bob_ov["automation_freeze_reason"].is_null());
+        assert_eq!(bob_ov["pending_memory_reviews"], 0);
+        assert_eq!(bob_ov["eval_failing_count"], 0);
+
+        // Pending approvals list attaches risk_tier for UI cards.
+        let task = store
+            .enqueue_task(
+                &alice.id,
+                "chat",
+                "main",
+                &json!({"prompt": "hi"}),
+                0,
+                chrono::Utc::now(),
+            )
+            .unwrap();
+        let action = store
+            .create_action(
+                &alice.id,
+                "mail_send",
+                Some(&task.id),
+                None,
+                "{}",
+                "h1",
+                Some("dest@example.com"),
+                None,
+                policy.version(),
+            )
+            .unwrap();
+        store
+            .create_approval(
+                &alice.id,
+                &action.id,
+                "mail_send",
+                "Send email",
+                chrono::Utc::now() + chrono::Duration::minutes(10),
+            )
+            .unwrap();
+        let ap_resp = app
+            .oneshot(request_with_token("GET", "/v1/approvals", &alice_tok, None))
+            .await
+            .unwrap();
+        assert_eq!(ap_resp.status(), StatusCode::OK);
+        let ap_json = read_json(ap_resp).await;
+        assert_eq!(ap_json["approvals"][0]["risk_tier"], "critical");
     }
 }

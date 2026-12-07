@@ -3596,6 +3596,8 @@ pub struct Approval {
     pub id: String,
     pub action_id: String,
     pub tool: String,
+    #[serde(default)]
+    pub risk_tier: Option<String>,
     pub summary: String,
     pub expires_at: String,
 }

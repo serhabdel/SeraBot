@@ -12,7 +12,9 @@ import 'boundaries_screen.dart';
 import 'chat_screen.dart';
 import 'chats_screen.dart';
 import 'costs_screen.dart';
+import 'evals_screen.dart';
 import 'mail_screen.dart';
+import 'memory_screen.dart';
 import 'skill_proposals_screen.dart';
 import 'tools_studio_screen.dart';
 import 'usage_insights_screen.dart';
@@ -101,6 +103,27 @@ class _TodayScreenState extends State<TodayScreen> {
     }
   }
 
+  Future<void> _toggleFreeze(bool freeze) async {
+    setState(() => _busy = true);
+    try {
+      if (freeze) {
+        await widget.app.client.freezeAutomation(
+          reason: 'Emergency pause from Today',
+        );
+      } else {
+        await widget.app.client.thawAutomation();
+      }
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -117,6 +140,18 @@ class _TodayScreenState extends State<TodayScreen> {
           appBar: AppBar(
             title: const Text('Today'),
             actions: [
+              if (ov != null)
+                IconButton(
+                  key: const Key('today-freeze-btn'),
+                  tooltip:
+                      ov.automationFrozen ? 'Resume Automation' : 'Freeze Automation',
+                  onPressed: _busy ? null : () => _toggleFreeze(!ov.automationFrozen),
+                  icon: Icon(
+                    ov.automationFrozen
+                        ? Icons.play_circle_outline
+                        : Icons.pause_circle_outline,
+                  ),
+                ),
               IconButton(
                 tooltip: 'Refresh',
                 onPressed: _loading ? null : _load,
@@ -130,15 +165,62 @@ class _TodayScreenState extends State<TodayScreen> {
               await _load();
             },
             child: ListView(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(10),
               children: [
                 if (_error != null) ...[
                   ErrorBanner(_error!, onRetry: _load),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                ],
+                if (ov?.automationFrozen ?? false) ...[
+                  Card(
+                    key: const Key('today-freeze-banner'),
+                    color: scheme.errorContainer,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.shield_outlined,
+                            color: scheme.onErrorContainer,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Automation Frozen',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleSmall
+                                      ?.copyWith(color: scheme.onErrorContainer),
+                                ),
+                                Text(
+                                  ov?.automationFreezeReason ??
+                                      'Scheduled routines are paused.',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(color: scheme.onErrorContainer),
+                                ),
+                              ],
+                            ),
+                          ),
+                          FilledButton(
+                            key: const Key('today-resume-freeze-btn'),
+                            onPressed:
+                                _busy ? null : () => _toggleFreeze(false),
+                            child: const Text('Resume'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
                 Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
                     _StatTile(
                       key: const Key('today-tile-approvals'),
@@ -186,12 +268,40 @@ class _TodayScreenState extends State<TodayScreen> {
                         ),
                       ),
                     ),
+                    _StatTile(
+                      key: const Key('today-tile-memory-reviews'),
+                      label: 'Memory review',
+                      value: '${ov?.pendingMemoryReviews ?? 0}',
+                      attention: (ov?.pendingMemoryReviews ?? 0) > 0,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => MemoryScreen(
+                            app: widget.app,
+                            initialTab: 1,
+                          ),
+                        ),
+                      ),
+                    ),
+                    _StatTile(
+                      key: const Key('today-tile-evals'),
+                      label: 'Guardrail evals',
+                      value: '${ov?.evalFailingCount ?? 0}',
+                      attention: (ov?.evalFailingCount ?? 0) > 0,
+                      subtitle: (ov?.evalFailingCount ?? 0) == 0
+                          ? 'Healthy'
+                          : 'Failing tests',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => EvalsScreen(app: widget.app),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
                 Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
                     ActionChip(
                       avatar: const Icon(Icons.build_outlined, size: 16),
@@ -199,6 +309,15 @@ class _TodayScreenState extends State<TodayScreen> {
                       onPressed: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => ToolsStudioScreen(app: widget.app),
+                        ),
+                      ),
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.psychology_outlined, size: 16),
+                      label: const Text('Memory Hub'),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => MemoryScreen(app: widget.app),
                         ),
                       ),
                     ),
@@ -245,11 +364,11 @@ class _TodayScreenState extends State<TodayScreen> {
                   ],
                 ),
                 if (ov != null && ov.pausedRoutines.isNotEmpty) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 8),
                   Card(
                     color: scheme.errorContainer.withValues(alpha: 0.4),
                     child: Padding(
-                      padding: const EdgeInsets.all(14),
+                      padding: const EdgeInsets.all(10),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -398,6 +517,7 @@ class _StatTile extends StatelessWidget {
     return SizedBox(
       width: 162,
       child: Card(
+        margin: EdgeInsets.zero,
         color: attention
             ? scheme.tertiaryContainer.withValues(alpha: 0.55)
             : scheme.surfaceContainerLow,
@@ -405,13 +525,13 @@ class _StatTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(label, style: Theme.of(context).textTheme.labelMedium),
-                const SizedBox(height: 4),
-                Text(value, style: Theme.of(context).textTheme.headlineSmall),
+                const SizedBox(height: 2),
+                Text(value, style: Theme.of(context).textTheme.titleLarge),
                 if (subtitle != null)
                   Text(
                     subtitle!,

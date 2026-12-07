@@ -3014,6 +3014,284 @@ class ApiClient {
     _checkCustomSlug(slug);
     await _request('DELETE', ['v1', 'marketplace', 'custom', slug]);
   }
+
+  /// `POST /v1/automation/freeze` (`0.75.3`).
+  Future<AutomationFreezeState> freezeAutomation({String? reason}) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'automation', 'freeze'],
+      body: {
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      },
+    );
+    final raw = json['automation'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return AutomationFreezeState.fromJson(raw);
+  }
+
+  /// `POST /v1/automation/thaw` (`0.75.3`).
+  Future<AutomationFreezeState> thawAutomation() async {
+    final json = await _request('POST', ['v1', 'automation', 'thaw']);
+    final raw = json['automation'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return AutomationFreezeState.fromJson(raw);
+  }
+
+  /// `GET /v1/evals` (`0.75.3`).
+  Future<List<SafetyEvalCase>> listSafetyEvals() async {
+    final json = await _request('GET', ['v1', 'evals']);
+    final rows = json['cases'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(SafetyEvalCase.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/evals` (`0.75.3`).
+  Future<SafetyEvalCase> createSafetyEval(SafetyEvalInput input) async {
+    final json = await _request('POST', ['v1', 'evals'], body: input.toJson());
+    final raw = json['case'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return SafetyEvalCase.fromJson(raw);
+  }
+
+  /// `PUT /v1/evals/{id}` (`0.75.3`).
+  Future<SafetyEvalCase> updateSafetyEval(
+    String id,
+    SafetyEvalInput input,
+  ) async {
+    _checkId(id);
+    final json =
+        await _request('PUT', ['v1', 'evals', id], body: input.toJson());
+    final raw = json['case'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return SafetyEvalCase.fromJson(raw);
+  }
+
+  /// `DELETE /v1/evals/{id}` (`0.75.3`).
+  Future<void> deleteSafetyEval(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'evals', id]);
+  }
+
+  /// `POST /v1/evals/run` (`0.75.3`).
+  Future<SafetyEvalSuiteReport> runSafetyEvals({List<String>? ids}) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'evals', 'run'],
+      body: ids == null ? null : {'ids': ids},
+    );
+    return SafetyEvalSuiteReport.fromJson(json);
+  }
+
+  /// `GET /v1/standing-grants` (`0.75.3`).
+  Future<List<StandingGrant>> listStandingGrants({int limit = 100}) async {
+    final json = await _request(
+      'GET',
+      ['v1', 'standing-grants'],
+      query: {'limit': '${limit.clamp(1, 500)}'},
+    );
+    final rows = json['grants'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(StandingGrant.fromJson)
+        .toList();
+  }
+
+  /// `DELETE /v1/standing-grants/{id}` (`0.75.3`).
+  Future<void> revokeStandingGrant(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'standing-grants', id]);
+  }
+
+  /// `GET /v1/prompts` (`0.75.3`).
+  Future<List<PromptTemplate>> listPrompts() async {
+    final json = await _request('GET', ['v1', 'prompts']);
+    final rows = json['prompts'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(PromptTemplate.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/prompts` (`0.75.3`).
+  Future<PromptTemplate> upsertPrompt({
+    required String slash,
+    required String title,
+    required String body,
+    String? botName,
+  }) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'prompts'],
+      body: {
+        'slash': slash.trim(),
+        'title': title.trim(),
+        'body': body.trim(),
+        if (botName != null && botName.trim().isNotEmpty)
+          'bot_name': botName.trim(),
+      },
+    );
+    final raw = json['prompt'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return PromptTemplate.fromJson(raw);
+  }
+
+  /// `DELETE /v1/prompts/{slash}` (`0.75.3`).
+  Future<void> deletePrompt(String slash) async {
+    _checkId(slash);
+    await _request('DELETE', ['v1', 'prompts', slash]);
+  }
+
+  /// `GET /v1/memories` (`0.75.3`).
+  Future<List<MemoryRecord>> listMemories({
+    String? status,
+    String? query,
+    String? scope,
+    int limit = 100,
+  }) async {
+    final q = <String, String>{'limit': '${limit.clamp(1, 200)}'};
+    if (status != null && status.isNotEmpty) q['status'] = status;
+    if (query != null && query.trim().isNotEmpty) q['q'] = query.trim();
+    if (scope != null && scope.isNotEmpty) q['scope'] = scope;
+    final json = await _request('GET', ['v1', 'memories'], query: q);
+    final rows = json['memories'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(MemoryRecord.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/memories` (`0.75.3`).
+  Future<MemoryRecord> addMemory({
+    required String kind,
+    required String content,
+  }) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'memories'],
+      body: {'kind': kind.trim(), 'content': content.trim()},
+    );
+    final raw = json['memory'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return MemoryRecord.fromJson(raw);
+  }
+
+  /// `DELETE /v1/memories/{id}` (`0.75.3`).
+  Future<void> deleteMemory(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'memories', id]);
+  }
+
+  /// `GET /v1/memory/review` (`0.75.3`).
+  Future<List<MemoryReviewCandidate>> listMemoryReview() async {
+    final json = await _request('GET', ['v1', 'memory', 'review']);
+    final rows = json['candidates'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(MemoryReviewCandidate.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/memory/review/{id}` (`0.75.3`): `action` is `keep`, `delete`,
+  /// or `merge_into:<id>`.
+  Future<void> applyMemoryReview(String id, String action) async {
+    _checkId(id);
+    await _request(
+      'POST',
+      ['v1', 'memory', 'review', id],
+      body: {'action': action.trim()},
+    );
+  }
+
+  /// `GET /v1/settings/turn-limits` (`0.75.3`).
+  Future<TurnLimitsConfig> getTurnLimits() async {
+    final json = await _request('GET', ['v1', 'settings', 'turn-limits']);
+    return TurnLimitsConfig.fromJson(json);
+  }
+
+  /// `PUT /v1/settings/turn-limits` (`0.75.3`).
+  Future<TurnLimitsConfig> updateTurnLimits({
+    required int maxToolCallsPerTurn,
+    required int maxToolRounds,
+  }) async {
+    final json = await _request(
+      'PUT',
+      ['v1', 'settings', 'turn-limits'],
+      body: {
+        'max_tool_calls_per_turn': maxToolCallsPerTurn,
+        'max_tool_rounds': maxToolRounds,
+      },
+    );
+    return TurnLimitsConfig.fromJson(json);
+  }
+
+  /// `DELETE /v1/settings/turn-limits` (`0.75.3`).
+  Future<TurnLimitsConfig> resetTurnLimits() async {
+    final json = await _request('DELETE', ['v1', 'settings', 'turn-limits']);
+    return TurnLimitsConfig.fromJson(json);
+  }
+
+  /// `GET /v1/conversations/{id}/export?format=md|json` (`0.75.3`).
+  Future<List<int>> exportConversation(
+    String conversationId, {
+    required String format,
+  }) async {
+    final fmt = format == 'json' ? 'json' : 'md';
+    final uri = _uri(
+      ['v1', 'conversations', conversationId, 'export'],
+      {'format': fmt},
+    );
+    var response = await _send(
+      'GET',
+      uri,
+      accept: fmt == 'json' ? 'application/json' : 'text/markdown',
+    );
+    if (response.statusCode == 401) {
+      await Future<void>.delayed(_reverifyDelay);
+      response = await _send(
+        'GET',
+        uri,
+        accept: fmt == 'json' ? 'application/json' : 'text/markdown',
+      );
+    }
+    if (response.statusCode == 401) {
+      _onUnauthorized?.call();
+      throw ApiException(ApiErrorKind.http, statusCode: 401);
+    }
+    _checkStatus(response);
+    if (response.bodyBytes.length > _maxResponseBytes * 5) {
+      throw ApiException(ApiErrorKind.tooLarge);
+    }
+    return response.bodyBytes;
+  }
 }
 
 CreatedBot _checkCreatedBot(Map<String, dynamic> json, String id) {

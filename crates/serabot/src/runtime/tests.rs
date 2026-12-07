@@ -2411,6 +2411,7 @@ fn watch_silence_rule_requires_flag_and_fully_quiet_reports() {
         failed: 0,
         items_seen: 0,
         ok: true,
+        not_modified: false,
         warnings: vec![],
     };
     assert!(watch_run_is_silent(true, std::slice::from_ref(&quiet)));

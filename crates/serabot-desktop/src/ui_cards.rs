@@ -421,15 +421,31 @@ pub(crate) fn tool_allows_standing_grant(tool: &str, summary: &str) -> bool {
             | "browser_forget_logins"
             | "project_check"
             | "mail_send"
+            | "mail_reply"
             | "mail_flag"
             | "mail_move"
             | "mail_delete"
+            | "custom_tool_save"
+            | "custom_tool_delete"
+            | "routine_save"
+            | "routine_toggle"
+            | "routine_delete"
     ) || lower.starts_with("vault_")
         || lower.starts_with("plugin.")
+        || lower.starts_with("custom_mcp.")
         || lower.starts_with("github_")
         || lower.contains("upload")
         || lower.contains("secret")
         || (lower == "browser_type" && summary.to_ascii_lowercase().contains("secret '")))
+}
+
+/// Risk-tier pill class and label shown on pending approval cards (`0.75.3`).
+pub(crate) fn approval_risk_badge(risk_tier: Option<&str>) -> (&'static str, &'static str) {
+    match risk_tier.map(str::trim) {
+        Some("critical") => ("pill risk-pill-critical", "Critical"),
+        Some("elevated") => ("pill risk-pill-elevated", "Elevated"),
+        Some("standard") | None | Some(_) => ("pill risk-pill-standard", "Standard"),
+    }
 }
 
 /// Partition pending approvals into `(for_current_conversation, global_other)`
@@ -607,6 +623,7 @@ pub(crate) fn ApprovalCard(
     tool: String,
     summary: String,
     expires_at: String,
+    #[props(default)] risk_tier: Option<String>,
     #[props(default = false)] compact: bool,
     #[props(default)] bot_id: Option<String>,
     #[props(default)] artifact_hash: Option<String>,
@@ -636,13 +653,16 @@ pub(crate) fn ApprovalCard(
     let category = tool_category_badge(&tool);
     let category_label = category.label();
     let category_class = format!("chip ap-cat ap-cat-{}", category.class_suffix());
+    let (risk_class, risk_label) = approval_risk_badge(risk_tier.as_deref());
     let countdown = format_expiry_countdown(&expires_at, current_epoch_secs());
     let expired = countdown == "Expired";
     let dest = approval_destination(&summary);
     let hash = artifact_hash
         .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .or_else(|| approval_artifact_hash(&summary));
-    let can_always = allow_standing_grant && tool_allows_standing_grant(&tool, &summary);
+    let is_critical = risk_tier.as_deref().map(str::trim) == Some("critical");
+    let can_always =
+        !is_critical && allow_standing_grant && tool_allows_standing_grant(&tool, &summary);
 
     let card_class = if compact {
         "chat-card approval-card compact"
@@ -657,6 +677,7 @@ pub(crate) fn ApprovalCard(
                     span { class: "avatar bot sm", style: "{bot_style}", title: "{bot_name}", "{bot_avatar}" }
                     span { class: "approval-card-bot", "{bot_name}" }
                     span { class: "{category_class}", "{category_label}" }
+                    span { class: "{risk_class}", "{risk_label}" }
                     span { class: "chip accent ap-tool", "{tool}" }
                     span { class: "approval-card-summary", title: "{summary}", "{summary}" }
                     if let Some(dest) = dest {
@@ -771,6 +792,7 @@ pub(crate) fn ApprovalCard(
                     span { class: "avatar bot sm", style: "{bot_style}", "{bot_avatar}" }
                     span { class: "approval-card-bot", "{bot_name}" }
                     span { class: "{category_class}", "{category_label}" }
+                    span { class: "{risk_class}", "{risk_label}" }
                     span { class: "chip accent ap-tool", "{tool}" }
                 }
                 span {
@@ -951,6 +973,7 @@ pub(crate) fn InlineApprovals(mut session: Signal<Session>) -> Element {
                             session,
                             id: approval.id,
                             tool: approval.tool,
+                            risk_tier: approval.risk_tier,
                             summary: approval.summary,
                             expires_at: approval.expires_at,
                             compact: false,
@@ -979,6 +1002,7 @@ pub(crate) fn InlineApprovals(mut session: Signal<Session>) -> Element {
                             session,
                             id: approval.id,
                             tool: approval.tool,
+                            risk_tier: approval.risk_tier,
                             summary: approval.summary,
                             expires_at: approval.expires_at,
                             compact: true,
@@ -1009,6 +1033,7 @@ mod tests {
             id: id.into(),
             action_id: format!("act-{id}"),
             tool: "http.post".into(),
+            risk_tier: None,
             summary: "Send report to https://example.com".into(),
             expires_at: "2026-11-15T19:00:00Z".into(),
         }
@@ -1150,5 +1175,31 @@ mod tests {
             split_approval_summary("Approve action\nPayload:   "),
             ("Approve action", None)
         );
+    }
+
+    #[test]
+    fn approval_risk_badge_classifies_all_tiers_and_blocks_standing_grants() {
+        assert_eq!(
+            approval_risk_badge(Some("critical")),
+            ("pill risk-pill-critical", "Critical")
+        );
+        assert_eq!(
+            approval_risk_badge(Some("elevated")),
+            ("pill risk-pill-elevated", "Elevated")
+        );
+        assert_eq!(
+            approval_risk_badge(Some("standard")),
+            ("pill risk-pill-standard", "Standard")
+        );
+        assert_eq!(
+            approval_risk_badge(None),
+            ("pill risk-pill-standard", "Standard")
+        );
+        assert!(!tool_allows_standing_grant("custom_tool_save", "save tool"));
+        assert!(!tool_allows_standing_grant(
+            "routine_delete",
+            "delete routine"
+        ));
+        assert!(!tool_allows_standing_grant("mail_reply", "reply"));
     }
 }

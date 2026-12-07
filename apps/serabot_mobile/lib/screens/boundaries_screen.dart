@@ -4,6 +4,7 @@ import '../api_client.dart';
 import '../app_state.dart';
 import '../governance_models.dart';
 import '../widgets.dart';
+import 'evals_screen.dart';
 
 /// UID-scoped Named Action Boundary Rules with dry-run audit simulator
 /// (`GET/POST /v1/boundaries`, `PUT/DELETE /v1/boundaries/{id}`,
@@ -113,6 +114,16 @@ class _BoundariesScreenState extends State<BoundariesScreen> {
       appBar: AppBar(
         title: const Text('Action Boundaries'),
         actions: [
+          IconButton(
+            key: const Key('boundaries-open-evals'),
+            tooltip: 'Guardrail Evals',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => EvalsScreen(app: widget.app),
+              ),
+            ),
+            icon: const Icon(Icons.verified_user_outlined),
+          ),
           IconButton(
             tooltip: 'Refresh',
             onPressed: _loading || _busy ? null : _load,
@@ -262,8 +273,222 @@ class _BoundariesScreenState extends State<BoundariesScreen> {
                         ),
                       ),
                     ),
+                  const SizedBox(height: 8),
+                  _TurnLimitsCard(client: widget.app.client),
                 ],
               ),
+      ),
+    );
+  }
+}
+
+class _TurnLimitsCard extends StatefulWidget {
+  const _TurnLimitsCard({required this.client});
+
+  final ApiClient client;
+
+  @override
+  State<_TurnLimitsCard> createState() => _TurnLimitsCardState();
+}
+
+class _TurnLimitsCardState extends State<_TurnLimitsCard> {
+  final TextEditingController _callsCtrl = TextEditingController();
+  final TextEditingController _roundsCtrl = TextEditingController();
+  TurnLimitsConfig? _config;
+  bool _loading = true;
+  bool _busy = false;
+  String? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _callsCtrl.dispose();
+    _roundsCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final cfg = await widget.client.getTurnLimits();
+      if (!mounted) return;
+      _applyConfig(cfg);
+    } catch (_) {
+      // Older servers or boundary-only mock clients may not expose turn-limits yet.
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  void _applyConfig(TurnLimitsConfig cfg) {
+    _callsCtrl.text = '${cfg.maxToolCallsPerTurn}';
+    _roundsCtrl.text = '${cfg.maxToolRounds}';
+    setState(() {
+      _config = cfg;
+      _loading = false;
+    });
+  }
+
+  Future<void> _save() async {
+    final calls = int.tryParse(_callsCtrl.text.trim());
+    final rounds = int.tryParse(_roundsCtrl.text.trim());
+    if (calls == null || calls <= 0 || rounds == null || rounds <= 0) {
+      setState(() => _status = 'Enter positive integers for both limits.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    try {
+      final updated = await widget.client.updateTurnLimits(
+        maxToolCallsPerTurn: calls,
+        maxToolRounds: rounds,
+      );
+      if (!mounted) return;
+      _applyConfig(updated);
+      setState(() => _status = 'Turn safety limits updated.');
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _status = e.messageForUser());
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _reset() async {
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    try {
+      final reset = await widget.client.resetTurnLimits();
+      if (!mounted) return;
+      _applyConfig(reset);
+      setState(() => _status = 'Turn safety limits reset to defaults.');
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _status = e.messageForUser());
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final cfg = _config;
+    return Card(
+      key: const Key('turn-limits-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.tune_outlined, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Turn Safety Limits',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                if (cfg != null && cfg.overridden)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Custom',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              cfg == null
+                  ? 'Per-turn tool-call and iteration ceilings.'
+                  : 'Default: ${cfg.defaultToolCallsPerTurn} calls / '
+                      '${cfg.defaultToolRounds} rounds · Ceiling: '
+                      '${cfg.ceilingToolCallsPerTurn} / ${cfg.ceilingToolRounds}',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('turn-limits-calls'),
+                    controller: _callsCtrl,
+                    enabled: !_busy && !_loading,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Max tool calls / turn',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    key: const Key('turn-limits-rounds'),
+                    controller: _roundsCtrl,
+                    enabled: !_busy && !_loading,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Max tool rounds',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_status != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _status!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.primary,
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                FilledButton.tonal(
+                  key: const Key('turn-limits-save'),
+                  onPressed: _busy || _loading ? null : _save,
+                  child: const Text('Save'),
+                ),
+                OutlinedButton(
+                  key: const Key('turn-limits-reset'),
+                  onPressed: _busy || _loading ? null : _reset,
+                  child: const Text('Reset defaults'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

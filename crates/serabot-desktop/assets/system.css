@@ -4401,4 +4401,83 @@ mark.palette-hit {
   margin: 8px 0;
 }
 
+.risk-pill-critical {
+  background: color-mix(in srgb, #e04f5f 18%, var(--surface));
+  border-color: color-mix(in srgb, #e04f5f 55%, var(--hairline));
+  color: #e04f5f;
+}
+
+.risk-pill-elevated {
+  background: color-mix(in srgb, #e08b39 18%, var(--surface));
+  border-color: color-mix(in srgb, #e08b39 55%, var(--hairline));
+  color: #c86d1f;
+}
+
+.risk-pill-standard {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: var(--hairline);
+  color: var(--label-2);
+}
+
+.freeze-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, #e04f5f 45%, var(--hairline));
+  background: color-mix(in srgb, #e04f5f 10%, var(--surface));
+}
+
+.freeze-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.badge-304 {
+  background: color-mix(in srgb, #3d8bfd 14%, var(--surface));
+  border-color: color-mix(in srgb, #3d8bfd 40%, var(--hairline));
+  color: #3d8bfd;
+}
+
+.eval-row,
+.prompt-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+.eval-row .row-actions,
+.prompt-row .row-actions {
+  margin-left: auto;
+}
+
+.eval-status-pass {
+  background: color-mix(in srgb, #2da44e 15%, var(--surface));
+  border-color: color-mix(in srgb, #2da44e 45%, var(--hairline));
+  color: #2da44e;
+}
+
+.eval-status-fail {
+  background: color-mix(in srgb, #e04f5f 15%, var(--surface));
+  border-color: color-mix(in srgb, #e04f5f 45%, var(--hairline));
+  color: #e04f5f;
+}
+
+.eval-status-idle {
+  background: var(--surface);
+  border-color: var(--hairline);
+  color: var(--label-2);
+}
+
+
 

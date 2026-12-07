@@ -17,7 +17,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use futures::StreamExt;
-use reqwest::header::{CONTENT_TYPE, LOCATION};
+use reqwest::header::{
+    CONTENT_TYPE, ETAG, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, LOCATION,
+};
 use reqwest::{Client, Url};
 use serde::Serialize;
 
@@ -42,6 +44,30 @@ impl std::fmt::Display for Shown<'_> {
     }
 }
 
+/// Optional HTTP validators attached to conditional GET requests (`0.75.3`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConditionalHeaders {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+/// Conditional GET outcome (`0.75.3`), distinguishing HTTP 304 Not Modified
+/// from full 2xx responses and capturing updated validator headers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConditionalPage {
+    pub page: FetchedPage,
+    pub not_modified: bool,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+fn clean_validator(raw: Option<&HeaderValue>) -> Option<String> {
+    raw.and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .map(str::to_owned)
+}
+
 /// Attempts for one GET when the connection fails before any response arrives.
 const SEND_ATTEMPTS: u32 = 3;
 
@@ -54,10 +80,32 @@ const SEND_RETRY_BASE: Duration = Duration::from_millis(250);
 async fn send_get(
     client: &Client,
     url: &Url,
+    conditional: Option<&ConditionalHeaders>,
 ) -> std::result::Result<reqwest::Response, reqwest::Error> {
     let mut attempt = 1;
     loop {
-        match client.get(url.clone()).send().await {
+        let mut req = client.get(url.clone());
+        if let Some(cond) = conditional {
+            if let Some(etag) = cond
+                .etag
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Ok(val) = HeaderValue::from_str(etag)
+            {
+                req = req.header(IF_NONE_MATCH, val);
+            }
+            if let Some(lm) = cond
+                .last_modified
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Ok(val) = HeaderValue::from_str(lm)
+            {
+                req = req.header(IF_MODIFIED_SINCE, val);
+            }
+        }
+        match req.send().await {
             Ok(response) => return Ok(response),
             Err(error)
                 if attempt < SEND_ATTEMPTS
@@ -72,7 +120,7 @@ async fn send_get(
 }
 
 /// A successfully retrieved HTTP response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FetchedPage {
     /// URL after all manually followed redirects, with any fragment removed.
     pub final_url: String,
@@ -174,7 +222,7 @@ impl SafeFetcher {
     /// Non-success status codes are returned rather than treated as transport
     /// errors; callers decide whether a 404/500 page is useful.
     pub async fn fetch(&self, url: &str) -> Result<FetchedPage> {
-        let raw = self.fetch_raw(url).await?;
+        let (raw, _, _, _) = self.fetch_raw_with_headers(url, None).await?;
         Ok(FetchedPage {
             final_url: raw.final_url,
             status: raw.status,
@@ -183,23 +231,54 @@ impl SafeFetcher {
         })
     }
 
-    /// Fetch `url` and return the bounded raw body (for media downloads).
-    pub async fn fetch_bytes(&self, url: &str) -> Result<FetchedBytes> {
-        self.fetch_raw(url).await
+    /// Fetch `url` with optional HTTP validator headers (`ETag` / `Last-Modified`),
+    /// forwarding validators only to the same origin and short-circuiting HTTP 304 (`0.75.3`).
+    pub async fn fetch_conditional(
+        &self,
+        url: &str,
+        conditional: &ConditionalHeaders,
+    ) -> Result<ConditionalPage> {
+        let (raw, not_modified, etag, last_modified) =
+            self.fetch_raw_with_headers(url, Some(conditional)).await?;
+        Ok(ConditionalPage {
+            page: FetchedPage {
+                final_url: raw.final_url,
+                status: raw.status,
+                content_type: raw.content_type,
+                body: String::from_utf8_lossy(&raw.bytes).into_owned(),
+            },
+            not_modified,
+            etag,
+            last_modified,
+        })
     }
 
-    async fn fetch_raw(&self, url: &str) -> Result<FetchedBytes> {
+    /// Fetch `url` and return the bounded raw body (for media downloads).
+    pub async fn fetch_bytes(&self, url: &str) -> Result<FetchedBytes> {
+        let (raw, _, _, _) = self.fetch_raw_with_headers(url, None).await?;
+        Ok(raw)
+    }
+
+    async fn fetch_raw_with_headers(
+        &self,
+        url: &str,
+        conditional: Option<&ConditionalHeaders>,
+    ) -> Result<(FetchedBytes, bool, Option<String>, Option<String>)> {
         let mut current = self.validate(url).await?;
+        let initial_origin = current.origin();
         let mut redirects = 0usize;
 
         loop {
-            let response = send_get(&self.client, &current).await.map_err(|error| {
-                SeraError::External(format!(
-                    "fetch {}: {}",
-                    Shown(&current),
-                    error.without_url()
-                ))
-            })?;
+            let hop_headers = conditional.filter(|_| current.origin() == initial_origin);
+            let response = send_get(&self.client, &current, hop_headers)
+                .await
+                .map_err(|error| {
+                    SeraError::External(format!(
+                        "fetch {}: {}",
+                        Shown(&current),
+                        error.without_url()
+                    ))
+                })?;
             let status = response.status();
 
             if REDIRECT_STATUSES.contains(&status.as_u16()) {
@@ -236,6 +315,22 @@ impl SafeFetcher {
                 .get(CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
+            let etag = clean_validator(response.headers().get(ETAG));
+            let last_modified = clean_validator(response.headers().get(LAST_MODIFIED));
+
+            if status.as_u16() == 304 {
+                return Ok((
+                    FetchedBytes {
+                        final_url: current.to_string(),
+                        status: 304,
+                        content_type,
+                        bytes: Vec::new(),
+                    },
+                    true,
+                    etag,
+                    last_modified,
+                ));
+            }
 
             if response
                 .content_length()
@@ -268,12 +363,17 @@ impl SafeFetcher {
                 body.extend_from_slice(&chunk);
             }
 
-            return Ok(FetchedBytes {
-                final_url: current.to_string(),
-                status: status.as_u16(),
-                content_type,
-                bytes: body,
-            });
+            return Ok((
+                FetchedBytes {
+                    final_url: current.to_string(),
+                    status: status.as_u16(),
+                    content_type,
+                    bytes: body,
+                },
+                false,
+                etag,
+                last_modified,
+            ));
         }
     }
 
@@ -654,5 +754,98 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("exceeds"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn fetch_conditional_sends_validators_and_handles_304() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/feed"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", "\"v1\"")
+                    .insert_header("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT")
+                    .set_body_string("<rss/>"),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/feed"))
+            .and(wiremock::matchers::header("if-none-match", "\"v1\""))
+            .and(wiremock::matchers::header_regex(
+                "if-modified-since",
+                "^Wed, 21 Oct 2015 07:28:00 GMT$",
+            ))
+            .respond_with(ResponseTemplate::new(304).insert_header("etag", "\"v1\""))
+            .mount(&server)
+            .await;
+
+        let fetcher = fetcher(1024);
+        let first = fetcher
+            .fetch_conditional(
+                &localhost_url(&server, "/feed"),
+                &ConditionalHeaders::default(),
+            )
+            .await
+            .unwrap();
+        assert!(!first.not_modified);
+        assert_eq!(first.page.status, 200);
+        assert_eq!(first.etag.as_deref(), Some("\"v1\""));
+        assert_eq!(
+            first.last_modified.as_deref(),
+            Some("Wed, 21 Oct 2015 07:28:00 GMT")
+        );
+
+        let second = fetcher
+            .fetch_conditional(
+                &localhost_url(&server, "/feed"),
+                &ConditionalHeaders {
+                    etag: first.etag.clone(),
+                    last_modified: first.last_modified.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(second.not_modified);
+        assert_eq!(second.page.status, 304);
+        assert!(second.page.body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_conditional_strips_validators_across_cross_origin_redirect() {
+        let origin_a = MockServer::start().await;
+        let origin_b = MockServer::start().await;
+        let target = localhost_url(&origin_b, "/dest");
+
+        Mock::given(method("GET"))
+            .and(path("/start"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", target.as_str()))
+            .mount(&origin_a)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/dest"))
+            .and(wiremock::matchers::header_exists("if-none-match"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("leaked header"))
+            .mount(&origin_b)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/dest"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("clean"))
+            .mount(&origin_b)
+            .await;
+
+        let res = fetcher(1024)
+            .fetch_conditional(
+                &localhost_url(&origin_a, "/start"),
+                &ConditionalHeaders {
+                    etag: Some("\"secret-etag\"".into()),
+                    last_modified: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.page.status, 200);
+        assert_eq!(res.page.body, "clean");
     }
 }

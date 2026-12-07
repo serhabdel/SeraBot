@@ -16,8 +16,11 @@ import 'approvals_screen.dart';
 import 'audit_screen.dart';
 import 'boundaries_screen.dart';
 import 'costs_screen.dart';
+import 'evals_screen.dart';
 import 'jobs_screen.dart';
 import 'mail_screen.dart';
+import 'memory_screen.dart';
+import 'prompts_screen.dart';
 import 'skill_proposals_screen.dart';
 import 'today_screen.dart';
 import 'tools_studio_screen.dart';
@@ -320,6 +323,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => ToolsStudioScreen(app: widget.app),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  key: const Key('memory-hub-settings'),
+                  avatar: const Icon(Icons.psychology_outlined, size: 18),
+                  label: const Text('Memory Hub'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => MemoryScreen(app: widget.app),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  key: const Key('prompts-settings'),
+                  avatar: const Icon(Icons.bolt_outlined, size: 18),
+                  label: const Text('Prompt Library'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => PromptsScreen(app: widget.app),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  key: const Key('evals-settings'),
+                  avatar: const Icon(Icons.verified_outlined, size: 18),
+                  label: const Text('Guardrail Evals'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => EvalsScreen(app: widget.app),
                     ),
                   ),
                 ),
