@@ -370,8 +370,11 @@ pub fn due_routines(store: &Store, now: DateTime<Utc>, fallback_tz: Tz) -> Resul
     let connection = store.connection()?;
     let routines: Vec<(String, String, String, String, String)> = {
         let mut statement = connection.prepare(
-            "SELECT id, kind, config_json, next_run_at, user_id
-             FROM routines WHERE enabled = 1 ORDER BY name ASC",
+            "SELECT r.id, r.kind, r.config_json, r.next_run_at, r.user_id
+             FROM routines r
+             LEFT JOIN user_automation_state uas ON uas.user_id = r.user_id
+             WHERE r.enabled = 1 AND uas.frozen_at IS NULL
+             ORDER BY r.name ASC",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -1325,5 +1328,94 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn automation_freeze_skips_due_and_thaw_preserves_failure_pause() {
+        let store = Store::open_in_memory(384).unwrap();
+        let admin = store.admin_user_id().unwrap();
+        let past = Utc::now() - Duration::minutes(10);
+        ensure_routine_schedule(
+            &store,
+            &admin,
+            "custom_healthy",
+            "daily",
+            Some("08:00"),
+            rome(),
+            None,
+            None,
+        )
+        .unwrap();
+        ensure_routine_schedule(
+            &store,
+            &admin,
+            "custom_broken",
+            "daily",
+            Some("09:00"),
+            rome(),
+            None,
+            None,
+        )
+        .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE routines SET next_run_at = ?1 WHERE user_id = ?2",
+                rusqlite::params![utc_string(past), admin],
+            )
+            .unwrap();
+        // Simulate 3-strike failure pause on custom_broken.
+        for _ in 0..3 {
+            let run = store
+                .record_routine_run_start(&admin, "custom_broken")
+                .unwrap();
+            store
+                .record_routine_run_finish(&admin, &run, "failed", None, Some("boom"))
+                .unwrap();
+        }
+        // Confirm initial states prior to freezing (without claiming today's occurrence yet).
+        let before = store.list_routines(&admin).unwrap();
+        assert!(
+            before
+                .iter()
+                .find(|r| r.name == "custom_healthy")
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            !before
+                .iter()
+                .find(|r| r.name == "custom_broken")
+                .unwrap()
+                .enabled
+        );
+
+        let frozen = store.freeze_automation(&admin, "Emergency stop").unwrap();
+        assert!(frozen.frozen);
+        assert_eq!(frozen.frozen_routines, vec!["custom_healthy".to_string()]);
+        assert!(due_routines(&store, Utc::now(), rome()).unwrap().is_empty());
+
+        let thawed = store.thaw_automation(&admin).unwrap();
+        assert!(!thawed.frozen);
+        let routines = store.list_routines(&admin).unwrap();
+        let healthy = routines
+            .iter()
+            .find(|r| r.name == "custom_healthy")
+            .unwrap();
+        let broken = routines.iter().find(|r| r.name == "custom_broken").unwrap();
+        assert!(healthy.enabled);
+        assert!(!broken.enabled);
+        assert!(
+            broken
+                .paused_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("boom")),
+            "unexpected paused_reason: {:?}",
+            broken.paused_reason
+        );
+        let due_after = due_routines(&store, Utc::now(), rome()).unwrap();
+        assert_eq!(due_after.len(), 1);
+        assert_eq!(due_after[0].name, "custom_healthy");
     }
 }

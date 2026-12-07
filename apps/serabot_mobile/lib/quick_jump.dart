@@ -14,8 +14,11 @@ import 'screens/browser_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/chats_screen.dart';
 import 'screens/costs_screen.dart';
+import 'screens/evals_screen.dart';
 import 'screens/jobs_screen.dart';
 import 'screens/mail_screen.dart';
+import 'screens/memory_screen.dart';
+import 'screens/prompts_screen.dart';
 import 'screens/skill_proposals_screen.dart';
 import 'screens/today_screen.dart';
 import 'screens/tools_studio_screen.dart';
@@ -404,6 +407,30 @@ class _QuickJumpSheetState extends State<QuickJumpSheet> {
         searchText: 'Alerts delivery telegram whatsapp brief',
         icon: Icons.notifications_outlined,
         onSelect: () => _pushScreen(AlertsScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'screen-memory-hub',
+        title: 'Memory Hub',
+        subtitle: 'Knowledge · Memories & review queue',
+        searchText: 'Memory Hub memories review queue facts knowledge',
+        icon: Icons.psychology_outlined,
+        onSelect: () => _pushScreen(MemoryScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'screen-prompts',
+        title: 'Prompt Library',
+        subtitle: 'Studio · Reusable slash prompts',
+        searchText: 'Prompt Library slash templates reusable prompts',
+        icon: Icons.auto_awesome_outlined,
+        onSelect: () => _pushScreen(PromptsScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'screen-evals',
+        title: 'Guardrail Evals',
+        subtitle: 'Safety · Dry-run policy & boundary checks',
+        searchText: 'Guardrail Evals safety test bench policy boundary dry-run',
+        icon: Icons.verified_user_outlined,
+        onSelect: () => _pushScreen(EvalsScreen(app: widget.app)),
       ),
       _JumpEntry(
         id: 'screen-jobs',

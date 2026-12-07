@@ -374,6 +374,26 @@ class _ChatScreenState extends State<ChatScreen> {
                     await chat.setAutoApprove(!chat.autoApprove);
                   } else if (value == 'continue') {
                     await chat.continueTurn();
+                  } else if (value == 'export-md' || value == 'export-json') {
+                    final fmt = value == 'export-json' ? 'json' : 'md';
+                    final ext = fmt == 'json' ? 'json' : 'md';
+                    final messenger = ScaffoldMessenger.of(context);
+                    try {
+                      final bytes = await widget.app.client.exportConversation(
+                        c.id,
+                        format: fmt,
+                      );
+                      await widget.device.shareFile(
+                        '${c.displayTitle.replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')}.$ext',
+                        bytes,
+                      );
+                    } on ApiException catch (e) {
+                      if (mounted) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text(e.messageForUser())),
+                        );
+                      }
+                    }
                   }
                 },
                 itemBuilder: (_) => [
@@ -381,6 +401,14 @@ class _ChatScreenState extends State<ChatScreen> {
                     value: 'auto-approve',
                     checked: chat.autoApprove,
                     child: const Text('Auto-approve tools'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'export-md',
+                    child: Text('Export Markdown'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'export-json',
+                    child: Text('Export JSON'),
                   ),
                   if (chat.hitToolLimit)
                     const PopupMenuItem<String>(
@@ -2250,6 +2278,16 @@ class _InlineApprovalCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final exp = shortTime(item.expiresAt);
     final parts = splitApprovalSummary(item.summary, headline: item.headline);
+    final cleanTier = (item.riskTier ?? 'standard').trim().toLowerCase();
+    final (String riskLabel, Color riskBg, Color riskFg) = item.isCritical
+        ? ('Critical', scheme.errorContainer, scheme.onErrorContainer)
+        : cleanTier == 'elevated'
+            ? ('Elevated', scheme.tertiaryContainer, scheme.onTertiaryContainer)
+            : (
+                'Standard',
+                scheme.surfaceContainerHighest,
+                scheme.onSurfaceVariant,
+              );
     return Card(
       key: Key('inline-approval-${item.id}'),
       margin: const EdgeInsets.only(bottom: 6),
@@ -2264,42 +2302,80 @@ class _InlineApprovalCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: scheme.tertiary,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
+                Flexible(
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.gavel_rounded,
-                        size: 13,
-                        color: scheme.onTertiary,
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.tertiary,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.gavel_rounded,
+                                size: 13,
+                                color: scheme.onTertiary,
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  item.tool,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelSmall
+                                      ?.copyWith(
+                                        color: scheme.onTertiary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 4),
-                      Text(
-                        item.tool,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onTertiary,
-                          fontWeight: FontWeight.w700,
+                      const SizedBox(width: 6),
+                      Container(
+                        key: Key('inline-risk-pill-${item.id}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: riskBg,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          riskLabel,
+                          style:
+                              Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: riskFg,
+                                    fontWeight: FontWeight.w700,
+                                  ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const Spacer(),
-                if (exp.isNotEmpty)
+                if (exp.isNotEmpty) ...[
+                  const SizedBox(width: 6),
                   Text(
                     'Expires $exp',
                     style: Theme.of(context).textTheme.labelSmall
                         ?.copyWith(color: scheme.onSurfaceVariant),
                   ),
+                ],
               ],
             ),
             const SizedBox(height: 8),
@@ -2363,12 +2439,13 @@ class _InlineApprovalCard extends StatelessWidget {
                   icon: const Icon(Icons.check_rounded, size: 16),
                   label: const Text('Approve'),
                 ),
-                OutlinedButton(
-                  onPressed: busy
-                      ? null
-                      : () => onDecide(ApprovalDecision.always),
-                  child: const Text('Always'),
-                ),
+                if (!item.isCritical)
+                  OutlinedButton(
+                    onPressed: busy
+                        ? null
+                        : () => onDecide(ApprovalDecision.always),
+                    child: const Text('Always'),
+                  ),
                 TextButton(
                   onPressed: busy
                       ? null

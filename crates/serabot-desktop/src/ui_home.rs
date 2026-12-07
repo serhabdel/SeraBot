@@ -32,6 +32,40 @@ async fn fetch_overview(session: Signal<Session>) -> Option<OverviewSummary> {
     rx.await.ok().flatten()
 }
 
+async fn set_automation_frozen(session: Signal<Session>, freeze: bool) -> Result<bool, String> {
+    let creds = session
+        .read()
+        .credentials
+        .clone()
+        .ok_or_else(|| "Not signed in.".to_owned())?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Err(err) = std::thread::Builder::new()
+        .name("serabot-home-freeze".into())
+        .spawn(move || {
+            let res = ApiClient::new(creds.endpoint.clone(), creds.token.clone())
+                .map_err(|e| e.to_string())
+                .and_then(|client| {
+                    if freeze {
+                        client
+                            .freeze_automation(Some("Emergency pause from Today"))
+                            .map(|st| st.frozen)
+                            .map_err(|e| e.to_string())
+                    } else {
+                        client
+                            .thaw_automation()
+                            .map(|st| st.frozen)
+                            .map_err(|e| e.to_string())
+                    }
+                });
+            let _ = tx.send(res);
+        })
+    {
+        return Err(format!("Could not start freeze request: {err}"));
+    }
+    rx.await
+        .map_err(|_| "Request thread exited unexpectedly.".to_owned())?
+}
+
 #[derive(Clone, PartialEq)]
 struct HomeQuotaItem {
     provider_label: String,
@@ -47,6 +81,8 @@ pub fn HomeView(session: Signal<Session>) -> Element {
     let mut session = session;
     let mut overview = use_signal(|| Option::<OverviewSummary>::None);
     let mut overview_loaded = use_signal(|| false);
+    let mut freeze_busy = use_signal(|| false);
+    let mut freeze_err = use_signal(|| Option::<String>::None);
     if !overview_loaded() && session.read().credentials.is_some() {
         overview_loaded.set(true);
         spawn(async move {
@@ -130,6 +166,32 @@ pub fn HomeView(session: Signal<Session>) -> Element {
                     p { class: "caption", "Everything waiting for you across chats, approvals, mail, and tasks." }
                 }
                 div { class: "page-head-actions",
+                    if let Some(ref ov) = ov_snapshot {
+                        if !ov.automation_frozen {
+                            button {
+                                class: "btn ghost sm",
+                                r#type: "button",
+                                disabled: freeze_busy(),
+                                onclick: move |_| {
+                                    freeze_busy.set(true);
+                                    freeze_err.set(None);
+                                    spawn(async move {
+                                        match set_automation_frozen(session, true).await {
+                                            Ok(_) => {
+                                                if let Some(summary) = fetch_overview(session).await {
+                                                    overview.set(Some(summary));
+                                                }
+                                            }
+                                            Err(err) => freeze_err.set(Some(err)),
+                                        }
+                                        freeze_busy.set(false);
+                                    });
+                                },
+                                Icon { name: "shield", size: 14 }
+                                if freeze_busy() { "Freezing..." } else { "Freeze Automation" }
+                            }
+                        }
+                    }
                     button {
                         class: "btn primary",
                         r#type: "button",
@@ -150,6 +212,47 @@ pub fn HomeView(session: Signal<Session>) -> Element {
                         onclick: move |_| session.write().open_section(Section::Library),
                         Icon { name: "library", size: 15 }
                         "Library"
+                    }
+                }
+            }
+
+            if let Some(err) = freeze_err() {
+                p { class: "inline-error", role: "alert", "{err}" }
+            }
+
+            if let Some(ref ov) = ov_snapshot {
+                if ov.automation_frozen {
+                    div { class: "freeze-banner", role: "alert",
+                        div { class: "freeze-banner-copy",
+                            Icon { name: "alert-circle", size: 16 }
+                            div {
+                                strong { "Automation Frozen" }
+                                p { class: "caption",
+                                    {ov.automation_freeze_reason.as_deref().unwrap_or("All scheduled routines are paused.")}
+                                }
+                            }
+                        }
+                        button {
+                            class: "btn primary sm",
+                            r#type: "button",
+                            disabled: freeze_busy(),
+                            onclick: move |_| {
+                                freeze_busy.set(true);
+                                freeze_err.set(None);
+                                spawn(async move {
+                                    match set_automation_frozen(session, false).await {
+                                        Ok(_) => {
+                                            if let Some(summary) = fetch_overview(session).await {
+                                                overview.set(Some(summary));
+                                            }
+                                        }
+                                        Err(err) => freeze_err.set(Some(err)),
+                                    }
+                                    freeze_busy.set(false);
+                                });
+                            },
+                            if freeze_busy() { "Resuming..." } else { "Resume Automation" }
+                        }
                     }
                 }
             }
@@ -229,6 +332,34 @@ pub fn HomeView(session: Signal<Session>) -> Element {
                         strong { class: "stat-value", "{ov.custom_tools_enabled}" }
                         span { class: "stat-hint",
                             if ov.python_ready { "Python ready" } else { "Python idle" }
+                        }
+                    }
+                    button {
+                        class: if ov.pending_memory_reviews == 0 { "stat-tile" } else { "stat-tile is-attention" },
+                        r#type: "button",
+                        onclick: move |_| session.write().open_section(Section::Memory),
+                        span { class: "stat-label", "Memory reviews" }
+                        strong { class: "stat-value", "{ov.pending_memory_reviews}" }
+                        span { class: "stat-hint",
+                            if ov.pending_memory_reviews == 0 {
+                                "Memory clean"
+                            } else {
+                                "Review in Memory"
+                            }
+                        }
+                    }
+                    button {
+                        class: if ov.eval_failing_count == 0 { "stat-tile" } else { "stat-tile is-attention" },
+                        r#type: "button",
+                        onclick: move |_| session.write().open_settings_section(SettingsSection::Safety),
+                        span { class: "stat-label", "Guardrail evals" }
+                        strong { class: "stat-value", "{ov.eval_failing_count}" }
+                        span { class: "stat-hint",
+                            if ov.eval_failing_count == 0 {
+                                "No failing evals"
+                            } else {
+                                "Check Safety evals"
+                            }
                         }
                     }
                 }

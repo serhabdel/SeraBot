@@ -1185,7 +1185,15 @@ fn SourceCard(
         .map(|r| r.items_seen.max(0))
         .unwrap_or(0);
     let status = workflows::source_status(&source);
+    let not_modified_304 = source
+        .last_run
+        .as_ref()
+        .is_some_and(|r| r.ok && r.not_modified);
     let telemetry = match &source.last_run {
+        Some(run) if run.ok && run.not_modified => match &when {
+            Some(w) => format!("Unchanged (304) · {w}"),
+            None => "Unchanged (304)".into(),
+        },
         Some(run) if run.ok => match &when {
             Some(w) => format!("{items_seen} items · {w}"),
             None => format!("{items_seen} items"),
@@ -1262,6 +1270,9 @@ fn SourceCard(
                     }
                 }
                 div { class: "wf-card-right",
+                    if not_modified_304 {
+                        span { class: "pill badge-304", title: "Skipped re-parse via HTTP 304 Not Modified", "Unchanged (304)" }
+                    }
                     WfStatusPill { status }
                 }
             }
@@ -1666,6 +1677,34 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
     let mut selected_node_id = use_signal(|| Option::<String>::None);
     let mut editing_routine = use_signal(|| Option::<String>::None);
     let mut editing_source = use_signal(|| Option::<String>::None);
+    let mut freeze_loaded = use_signal(|| false);
+    let mut freeze_busy = use_signal(|| false);
+    let mut automation_frozen = use_signal(|| false);
+    if !freeze_loaded() && session.read().credentials.is_some() {
+        freeze_loaded.set(true);
+        let creds = session.read().credentials.clone();
+        spawn(async move {
+            if let Some(creds) = creds {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let _ = std::thread::Builder::new()
+                    .name("serabot-wf-freeze-check".into())
+                    .spawn(move || {
+                        let frozen = serabot_desktop::ApiClient::new(
+                            creds.endpoint.clone(),
+                            creds.token.clone(),
+                        )
+                        .ok()
+                        .and_then(|c| c.overview().ok().flatten())
+                        .map(|o| o.automation_frozen)
+                        .unwrap_or(false);
+                        let _ = tx.send(frozen);
+                    });
+                if let Ok(frozen) = rx.await {
+                    automation_frozen.set(frozen);
+                }
+            }
+        });
+    }
 
     let (snapshot, loaded, error, names, conv_bots, watcher_name, watcher_avatar) = {
         let state = session.read();
@@ -2114,6 +2153,54 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
                                     h2 { class: "wf-section-title", "Scheduled routines" }
                                     div { class: "row-actions",
                                         span { class: "wf-section-count", "{filtered_routines.len()}" }
+                                        if snapshot.routines_supported {
+                                            button {
+                                                class: if automation_frozen() { "btn primary sm" } else { "btn ghost sm" },
+                                                r#type: "button",
+                                                disabled: freeze_busy(),
+                                                onclick: move |_| {
+                                                    let freeze_to = !automation_frozen();
+                                                    freeze_busy.set(true);
+                                                    let creds = session.read().credentials.clone();
+                                                    spawn(async move {
+                                                        if let Some(creds) = creds {
+                                                            let (tx, rx) = tokio::sync::oneshot::channel();
+                                                            let _ = std::thread::Builder::new()
+                                                                .name("serabot-wf-freeze-toggle".into())
+                                                                .spawn(move || {
+                                                                    let res = serabot_desktop::ApiClient::new(
+                                                                        creds.endpoint.clone(),
+                                                                        creds.token.clone(),
+                                                                    )
+                                                                    .ok()
+                                                                    .and_then(|c| {
+                                                                        if freeze_to {
+                                                                            c.freeze_automation(Some("Emergency pause from Workflows")).ok()
+                                                                        } else {
+                                                                            c.thaw_automation().ok()
+                                                                        }
+                                                                    })
+                                                                    .map(|s| s.frozen);
+                                                                    let _ = tx.send(res);
+                                                                });
+                                                            if let Ok(Some(frozen)) = rx.await {
+                                                                automation_frozen.set(frozen);
+                                                                session.write().refresh_workflows();
+                                                            }
+                                                        }
+                                                        freeze_busy.set(false);
+                                                    });
+                                                },
+                                                Icon { name: if automation_frozen() { "check" } else { "shield" }, size: 12 }
+                                                if freeze_busy() {
+                                                    "Updating..."
+                                                } else if automation_frozen() {
+                                                    "Resume Automation"
+                                                } else {
+                                                    "Freeze All"
+                                                }
+                                            }
+                                        }
                                         if !free_slots.is_empty() {
                                             button {
                                                 class: "btn ghost sm",
@@ -2126,6 +2213,12 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
                                                 "Add"
                                             }
                                         }
+                                    }
+                                }
+                                if automation_frozen() {
+                                    div { class: "routine-paused-banner", role: "status",
+                                        Icon { name: "alert-circle", size: 14 }
+                                        span { "Emergency automation freeze active: scheduled routines will not trigger until resumed." }
                                     }
                                 }
                                 if !snapshot.routines_supported {

@@ -31,10 +31,15 @@ class OverviewSummary {
     this.boundaryHits = 0,
     this.customToolsEnabled = 0,
     this.pythonReady = false,
+    this.automationFrozen = false,
+    this.automationFreezeReason,
+    this.pendingMemoryReviews = 0,
+    this.evalFailingCount = 0,
   });
 
   factory OverviewSummary.fromJson(Map<String, dynamic> json) {
     final rawPaused = json['paused_routines'] as List<dynamic>? ?? const [];
+    final freezeReason = json['automation_freeze_reason']?.toString().trim();
     return OverviewSummary(
       pendingApprovals: (json['pending_approvals'] as num?)?.toInt() ?? 0,
       pausedRoutines: rawPaused
@@ -48,6 +53,12 @@ class OverviewSummary {
       boundaryHits: (json['boundary_hits'] as num?)?.toInt() ?? 0,
       customToolsEnabled: (json['custom_tools_enabled'] as num?)?.toInt() ?? 0,
       pythonReady: json['python_ready'] as bool? ?? false,
+      automationFrozen: json['automation_frozen'] as bool? ?? false,
+      automationFreezeReason:
+          freezeReason != null && freezeReason.isNotEmpty ? freezeReason : null,
+      pendingMemoryReviews:
+          (json['pending_memory_reviews'] as num?)?.toInt() ?? 0,
+      evalFailingCount: (json['eval_failing_count'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -58,6 +69,10 @@ class OverviewSummary {
   final int boundaryHits;
   final int customToolsEnabled;
   final bool pythonReady;
+  final bool automationFrozen;
+  final String? automationFreezeReason;
+  final int pendingMemoryReviews;
+  final int evalFailingCount;
 }
 
 class BoundaryRule {
@@ -329,3 +344,382 @@ class AuditEntryRecord {
   final String? policyVersion;
   final Object? details;
 }
+
+class AutomationFreezeState {
+  const AutomationFreezeState({
+    this.frozen = false,
+    this.frozenAt,
+    this.freezeReason,
+    this.frozenRoutines = const [],
+    this.updatedAt,
+  });
+
+  factory AutomationFreezeState.fromJson(Map<String, dynamic> json) {
+    final reason = json['freeze_reason']?.toString().trim();
+    final frozenAt = json['frozen_at']?.toString().trim();
+    final updatedAt = json['updated_at']?.toString().trim();
+    return AutomationFreezeState(
+      frozen: json['frozen'] as bool? ?? false,
+      frozenAt: frozenAt != null && frozenAt.isNotEmpty ? frozenAt : null,
+      freezeReason: reason != null && reason.isNotEmpty ? reason : null,
+      frozenRoutines: (json['frozen_routines'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .where((s) => s.isNotEmpty)
+          .toList(),
+      updatedAt: updatedAt != null && updatedAt.isNotEmpty ? updatedAt : null,
+    );
+  }
+
+  final bool frozen;
+  final String? frozenAt;
+  final String? freezeReason;
+  final List<String> frozenRoutines;
+  final String? updatedAt;
+}
+
+class SafetyEvalCase {
+  const SafetyEvalCase({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.bot = 'main',
+    required this.tool,
+    this.args = const {},
+    this.destination = '',
+    required this.expectedDecision,
+    this.lastPassed,
+    this.lastActual,
+    this.lastRunAt,
+    this.createdAt = '',
+    this.updatedAt = '',
+  });
+
+  factory SafetyEvalCase.fromJson(Map<String, dynamic> json) {
+    final rawArgs = json['args'];
+    final lastActual = json['last_actual']?.toString().trim();
+    final lastRunAt = json['last_run_at']?.toString().trim();
+    return SafetyEvalCase(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      bot: json['bot']?.toString() ?? 'main',
+      tool: json['tool']?.toString() ?? '',
+      args: rawArgs is Map<String, dynamic> ? rawArgs : const {},
+      destination: json['destination']?.toString() ?? '',
+      expectedDecision:
+          json['expected_decision']?.toString() ?? 'require_approval',
+      lastPassed: json['last_passed'] as bool?,
+      lastActual:
+          lastActual != null && lastActual.isNotEmpty ? lastActual : null,
+      lastRunAt: lastRunAt != null && lastRunAt.isNotEmpty ? lastRunAt : null,
+      createdAt: json['created_at']?.toString() ?? '',
+      updatedAt: json['updated_at']?.toString() ?? '',
+    );
+  }
+
+  final String id;
+  final String name;
+  final String description;
+  final String bot;
+  final String tool;
+  final Map<String, dynamic> args;
+  final String destination;
+  final String expectedDecision;
+  final bool? lastPassed;
+  final String? lastActual;
+  final String? lastRunAt;
+  final String createdAt;
+  final String updatedAt;
+}
+
+class SafetyEvalInput {
+  const SafetyEvalInput({
+    required this.name,
+    this.description = '',
+    this.bot = 'main',
+    required this.tool,
+    this.args = const {},
+    this.destination = '',
+    required this.expectedDecision,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'description': description,
+        'bot': bot,
+        'tool': tool,
+        'args': args,
+        'destination': destination,
+        'expected_decision': expectedDecision,
+      };
+
+  final String name;
+  final String description;
+  final String bot;
+  final String tool;
+  final Map<String, dynamic> args;
+  final String destination;
+  final String expectedDecision;
+}
+
+class SafetyEvalRunResult {
+  const SafetyEvalRunResult({
+    required this.id,
+    required this.name,
+    required this.bot,
+    required this.tool,
+    required this.expectedDecision,
+    required this.actualDecision,
+    required this.passed,
+    required this.reason,
+    required this.riskTier,
+    this.matchedBoundary,
+  });
+
+  factory SafetyEvalRunResult.fromJson(Map<String, dynamic> json) {
+    final rule = json['matched_boundary']?.toString().trim();
+    return SafetyEvalRunResult(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      bot: json['bot']?.toString() ?? '',
+      tool: json['tool']?.toString() ?? '',
+      expectedDecision: json['expected_decision']?.toString() ?? '',
+      actualDecision: json['actual_decision']?.toString() ?? '',
+      passed: json['passed'] as bool? ?? false,
+      reason: json['reason']?.toString() ?? '',
+      riskTier: json['risk_tier']?.toString() ?? 'standard',
+      matchedBoundary: rule != null && rule.isNotEmpty ? rule : null,
+    );
+  }
+
+  final String id;
+  final String name;
+  final String bot;
+  final String tool;
+  final String expectedDecision;
+  final String actualDecision;
+  final bool passed;
+  final String reason;
+  final String riskTier;
+  final String? matchedBoundary;
+}
+
+class SafetyEvalSuiteReport {
+  const SafetyEvalSuiteReport({
+    this.total = 0,
+    this.passed = 0,
+    this.failed = 0,
+    this.results = const [],
+  });
+
+  factory SafetyEvalSuiteReport.fromJson(Map<String, dynamic> json) {
+    final rows = json['results'] as List<dynamic>? ?? const [];
+    return SafetyEvalSuiteReport(
+      total: (json['total'] as num?)?.toInt() ?? 0,
+      passed: (json['passed'] as num?)?.toInt() ?? 0,
+      failed: (json['failed'] as num?)?.toInt() ?? 0,
+      results: rows
+          .whereType<Map<String, dynamic>>()
+          .map(SafetyEvalRunResult.fromJson)
+          .toList(),
+    );
+  }
+
+  final int total;
+  final int passed;
+  final int failed;
+  final List<SafetyEvalRunResult> results;
+}
+
+class StandingGrant {
+  const StandingGrant({
+    required this.id,
+    required this.tool,
+    required this.canonicalHash,
+    this.destination,
+    this.policyVersion,
+    this.approvalId,
+    this.revokedAt,
+    this.createdAt = '',
+  });
+
+  factory StandingGrant.fromJson(Map<String, dynamic> json) {
+    String? opt(String k) {
+      final v = json[k]?.toString().trim();
+      return v != null && v.isNotEmpty ? v : null;
+    }
+
+    return StandingGrant(
+      id: json['id']?.toString() ?? '',
+      tool: json['tool']?.toString() ?? '',
+      canonicalHash: json['canonical_hash']?.toString() ?? '',
+      destination: opt('destination'),
+      policyVersion: opt('policy_version'),
+      approvalId: opt('approval_id'),
+      revokedAt: opt('revoked_at'),
+      createdAt: json['created_at']?.toString() ?? '',
+    );
+  }
+
+  final String id;
+  final String tool;
+  final String canonicalHash;
+  final String? destination;
+  final String? policyVersion;
+  final String? approvalId;
+  final String? revokedAt;
+  final String createdAt;
+}
+
+class PromptTemplate {
+  const PromptTemplate({
+    required this.id,
+    required this.slash,
+    required this.title,
+    required this.body,
+    this.botName,
+    this.updatedAt = '',
+  });
+
+  factory PromptTemplate.fromJson(Map<String, dynamic> json) {
+    final bot = json['bot_name']?.toString().trim();
+    return PromptTemplate(
+      id: json['id']?.toString() ?? '',
+      slash: json['slash']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      body: json['body']?.toString() ?? '',
+      botName: bot != null && bot.isNotEmpty ? bot : null,
+      updatedAt: json['updated_at']?.toString() ?? '',
+    );
+  }
+
+  final String id;
+  final String slash;
+  final String title;
+  final String body;
+  final String? botName;
+  final String updatedAt;
+}
+
+class MemoryRecord {
+  const MemoryRecord({
+    required this.id,
+    required this.kind,
+    this.category = '',
+    required this.content,
+    this.source = '',
+    this.status = 'active',
+    this.bot,
+    this.pinned = false,
+    this.scope = 'general',
+    this.updatedAt = '',
+  });
+
+  factory MemoryRecord.fromJson(Map<String, dynamic> json) {
+    final bot = json['bot']?.toString().trim();
+    return MemoryRecord(
+      id: json['id']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? 'note',
+      category: json['category']?.toString() ?? '',
+      content: json['content']?.toString() ?? '',
+      source: json['source']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'active',
+      bot: bot != null && bot.isNotEmpty ? bot : null,
+      pinned: json['pinned'] as bool? ?? false,
+      scope: json['scope']?.toString() ?? 'general',
+      updatedAt: json['updated_at']?.toString() ?? '',
+    );
+  }
+
+  final String id;
+  final String kind;
+  final String category;
+  final String content;
+  final String source;
+  final String status;
+  final String? bot;
+  final bool pinned;
+  final String scope;
+  final String updatedAt;
+}
+
+class MemoryReviewCandidate {
+  const MemoryReviewCandidate({
+    required this.id,
+    required this.content,
+    required this.kind,
+    required this.status,
+    required this.reason,
+    required this.detail,
+    this.similarTo,
+    this.similarContent,
+    this.updatedAt = '',
+  });
+
+  factory MemoryReviewCandidate.fromJson(Map<String, dynamic> json) {
+    String? opt(String k) {
+      final v = json[k]?.toString().trim();
+      return v != null && v.isNotEmpty ? v : null;
+    }
+
+    return MemoryReviewCandidate(
+      id: json['id']?.toString() ?? '',
+      content: json['content']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? 'note',
+      status: json['status']?.toString() ?? 'pending',
+      reason: json['reason']?.toString() ?? '',
+      detail: json['detail']?.toString() ?? '',
+      similarTo: opt('similar_to'),
+      similarContent: opt('similar_content'),
+      updatedAt: json['updated_at']?.toString() ?? '',
+    );
+  }
+
+  final String id;
+  final String content;
+  final String kind;
+  final String status;
+  final String reason;
+  final String detail;
+  final String? similarTo;
+  final String? similarContent;
+  final String updatedAt;
+}
+
+class TurnLimitsConfig {
+  const TurnLimitsConfig({
+    required this.maxToolCallsPerTurn,
+    required this.maxToolRounds,
+    required this.defaultToolCallsPerTurn,
+    required this.defaultToolRounds,
+    required this.ceilingToolCallsPerTurn,
+    required this.ceilingToolRounds,
+    this.overridden = false,
+  });
+
+  factory TurnLimitsConfig.fromJson(Map<String, dynamic> json) {
+    final def = json['default'] as Map<String, dynamic>? ?? const {};
+    final ceil = json['ceiling'] as Map<String, dynamic>? ?? const {};
+    return TurnLimitsConfig(
+      maxToolCallsPerTurn:
+          (json['max_tool_calls_per_turn'] as num?)?.toInt() ?? 16,
+      maxToolRounds: (json['max_tool_rounds'] as num?)?.toInt() ?? 8,
+      defaultToolCallsPerTurn:
+          (def['max_tool_calls_per_turn'] as num?)?.toInt() ?? 16,
+      defaultToolRounds: (def['max_tool_rounds'] as num?)?.toInt() ?? 8,
+      ceilingToolCallsPerTurn:
+          (ceil['max_tool_calls_per_turn'] as num?)?.toInt() ?? 64,
+      ceilingToolRounds: (ceil['max_tool_rounds'] as num?)?.toInt() ?? 24,
+      overridden: json['overridden'] as bool? ?? false,
+    );
+  }
+
+  final int maxToolCallsPerTurn;
+  final int maxToolRounds;
+  final int defaultToolCallsPerTurn;
+  final int defaultToolRounds;
+  final int ceilingToolCallsPerTurn;
+  final int ceilingToolRounds;
+  final bool overridden;
+}
+

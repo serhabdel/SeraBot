@@ -23,6 +23,7 @@ class WorkflowsScreen extends StatefulWidget {
 class _WorkflowsScreenState extends State<WorkflowsScreen> {
   bool _loading = true;
   bool _busy = false;
+  bool _automationFrozen = false;
   String? _error;
   WorkflowsSnapshot _snapshot = const WorkflowsSnapshot();
 
@@ -39,11 +40,21 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
     });
     try {
       final snap = await widget.app.client.workflowsSnapshot();
+      var frozen = _automationFrozen;
+      try {
+        final ov = await widget.app.client.overview();
+        if (ov != null) {
+          frozen = ov.automationFrozen;
+        }
+      } catch (_) {
+        // Older servers/mocks may not expose /v1/overview.
+      }
       if (!mounted) {
         return;
       }
       setState(() {
         _snapshot = snap;
+        _automationFrozen = frozen;
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -53,6 +64,27 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
           _loading = false;
         });
       }
+    }
+  }
+
+  Future<void> _toggleFreeze(bool freeze) async {
+    setState(() => _busy = true);
+    try {
+      final st = freeze
+          ? await widget.app.client
+              .freezeAutomation(reason: 'Emergency pause from Workflows')
+          : await widget.app.client.thawAutomation();
+      if (mounted) {
+        setState(() => _automationFrozen = st.frozen);
+      }
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -233,6 +265,49 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
         padding: const EdgeInsets.all(16),
         child: ErrorBanner(_error!, onRetry: _load),
       ));
+    }
+    if (_snapshot.routinesSupported) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Card(
+            key: const Key('workflows-freeze-card'),
+            color: _automationFrozen
+                ? Theme.of(context).colorScheme.errorContainer
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Icon(
+                    _automationFrozen
+                        ? Icons.shield_outlined
+                        : Icons.play_circle_outline,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _automationFrozen
+                          ? 'Automation frozen: scheduled routines will not run.'
+                          : 'Automation active: scheduled routines running normally.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    key: const Key('workflows-freeze-btn'),
+                    onPressed:
+                        _busy ? null : () => _toggleFreeze(!_automationFrozen),
+                    child: Text(
+                      _automationFrozen ? 'Resume' : 'Freeze All',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
     }
     children.addAll([
       _section(
@@ -780,8 +855,10 @@ class _SourceTile extends StatelessWidget {
     final url = source.url;
     final host = url == null ? null : (sourceHost(url) ?? url);
     final status = switch (run?.ok) {
-      true => 'OK \u00b7 ${run!.itemsSeen.clamp(0, 1 << 30)} items'
-          '${when == null ? '' : ' \u00b7 $when'}',
+      true => run!.notModified
+          ? 'OK \u00b7 Unchanged (304)${when == null ? '' : ' \u00b7 $when'}'
+          : 'OK \u00b7 ${run.itemsSeen.clamp(0, 1 << 30)} items'
+              '${when == null ? '' : ' \u00b7 $when'}',
       false => run?.error ?? 'Error',
       null => 'No run yet',
     };
@@ -827,9 +904,24 @@ class _SourceTile extends StatelessWidget {
           ],
         ),
         isThreeLine: true,
-        trailing: _StatusPill(
-          label: source.enabled ? 'Enabled' : 'Disabled',
-          color: source.enabled ? scheme.primary : scheme.outline,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (run != null && run.ok && run.notModified) ...[
+              KeyedSubtree(
+                key: Key('source-304-${source.name}'),
+                child: _StatusPill(
+                  label: 'Unchanged (304)',
+                  color: scheme.secondary,
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            _StatusPill(
+              label: source.enabled ? 'Enabled' : 'Disabled',
+              color: source.enabled ? scheme.primary : scheme.outline,
+            ),
+          ],
         ),
       ),
     );

@@ -234,6 +234,7 @@ class SourceLastRun {
     required this.itemsSeen,
     this.startedAt,
     this.finishedAt,
+    this.notModified = false,
   });
 
   final bool ok;
@@ -241,6 +242,7 @@ class SourceLastRun {
   final int itemsSeen;
   final String? startedAt;
   final String? finishedAt;
+  final bool notModified;
 
   static SourceLastRun? fromJson(Map<String, dynamic> row) {
     final ok = row['ok'];
@@ -254,6 +256,7 @@ class SourceLastRun {
       itemsSeen: items is int ? items : (items is num ? items.toInt() : 0),
       startedAt: _optStr(row, 'started_at', _maxTime),
       finishedAt: _optStr(row, 'finished_at', _maxTime),
+      notModified: row['not_modified'] as bool? ?? false,
     );
   }
 }

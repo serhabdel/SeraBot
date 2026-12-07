@@ -32,7 +32,7 @@ use unicode_normalization::char::is_combining_mark;
 use crate::config::{Config, SourceConfig};
 use crate::domain::{new_id, utc_now};
 use crate::error::{Result, SeraError};
-use crate::fetch::{FetchedPage, SafeFetcher};
+use crate::fetch::{ConditionalHeaders, ConditionalPage, SafeFetcher};
 use crate::store::Store;
 use crate::util::{redact_url_queries, sha256_hex, truncate_chars};
 
@@ -58,6 +58,8 @@ pub struct WatchReport {
     pub items_seen: usize,
     /// False when the fetch or parse of the source itself failed.
     pub ok: bool,
+    /// True when the origin responded HTTP 304 Not Modified (`0.75.3`).
+    pub not_modified: bool,
     /// Non-fatal parse problems and the fatal source error, if any.
     pub warnings: Vec<String>,
 }
@@ -112,18 +114,38 @@ pub async fn watch_all(
     sources: &[SourceConfig],
     config: &Config,
 ) -> Result<Vec<WatchReport>> {
-    let mut reports = Vec::new();
-    for source in sources.iter().filter(|source| source.enabled) {
-        match watch_source(
-            store,
-            user_id,
-            fetcher,
-            source,
-            &config.schedule.timezone,
-            DEFAULT_MAX_ITEMS,
-        )
-        .await
-        {
+    let stagger = if cfg!(test) {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(config.schedule.source_stagger_secs.min(120))
+    };
+    watch_all_with_stagger(
+        store,
+        user_id,
+        fetcher,
+        sources,
+        &config.schedule.timezone,
+        stagger,
+    )
+    .await
+}
+
+/// Watch every enabled source in order with an explicit inter-source stagger delay (`0.75.3`).
+pub async fn watch_all_with_stagger(
+    store: &Store,
+    user_id: &str,
+    fetcher: &SafeFetcher,
+    sources: &[SourceConfig],
+    timezone: &str,
+    stagger: Duration,
+) -> Result<Vec<WatchReport>> {
+    let enabled: Vec<&SourceConfig> = sources.iter().filter(|source| source.enabled).collect();
+    let mut reports = Vec::with_capacity(enabled.len());
+    for (index, source) in enabled.iter().enumerate() {
+        if index > 0 && !stagger.is_zero() {
+            tokio::time::sleep(stagger).await;
+        }
+        match watch_source(store, user_id, fetcher, source, timezone, DEFAULT_MAX_ITEMS).await {
             Ok(report) => reports.push(report),
             Err(error) => {
                 let mut report = WatchReport {
@@ -150,19 +172,32 @@ fn transient_status(status: u16) -> bool {
     matches!(status, 429 | 500 | 502 | 503 | 504)
 }
 
-/// Fetch a source page, retrying transient HTTP statuses with exponential
-/// backoff. Returns the last page and how many attempts were made. Connection
-/// retries happen inside [`SafeFetcher::fetch`]; other errors return at once.
-async fn fetch_source_page(fetcher: &SafeFetcher, url: &str) -> Result<(FetchedPage, u32)> {
+/// Fetch a source page conditionally, retrying transient HTTP statuses with
+/// exponential backoff (`0.75.3`).
+async fn fetch_source_page_conditional(
+    fetcher: &SafeFetcher,
+    url: &str,
+    conditional: &ConditionalHeaders,
+) -> Result<(ConditionalPage, u32)> {
     let mut attempt = 1;
     loop {
-        let page = fetcher.fetch(url).await?;
-        if !transient_status(page.status) || attempt >= FETCH_ATTEMPTS {
-            return Ok((page, attempt));
+        let fetched = fetcher.fetch_conditional(url, conditional).await?;
+        if !transient_status(fetched.page.status) || attempt >= FETCH_ATTEMPTS {
+            return Ok((fetched, attempt));
         }
         tokio::time::sleep(FETCH_RETRY_BASE * 2u32.pow(attempt - 1)).await;
         attempt += 1;
     }
+}
+
+#[cfg(test)]
+async fn fetch_source_page(
+    fetcher: &SafeFetcher,
+    url: &str,
+) -> Result<(crate::fetch::FetchedPage, u32)> {
+    let (res, attempts) =
+        fetch_source_page_conditional(fetcher, url, &ConditionalHeaders::default()).await?;
+    Ok((res.page, attempts))
 }
 
 /// Fetch, parse and persist a single source for the acting user.
@@ -199,17 +234,42 @@ pub async fn watch_source(
         ..WatchReport::default()
     };
 
-    let (page, attempts) = match fetch_source_page(fetcher, &source.url).await {
-        Ok(fetched) => fetched,
-        Err(error) => {
-            let message = redact_url_queries(&format!("fetch failed: {error}"));
-            finish_source_run(store, user_id, &run_id, false, 0, Some(&message))?;
-            report.failed = 1;
-            report.warn(message);
-            return Ok(report);
-        }
-    };
+    let cached_headers = store
+        .get_source_http_cache(user_id, &source.name)?
+        .map(|entry| ConditionalHeaders {
+            etag: entry.etag,
+            last_modified: entry.last_modified,
+        })
+        .unwrap_or_default();
 
+    let (fetched, attempts) =
+        match fetch_source_page_conditional(fetcher, &source.url, &cached_headers).await {
+            Ok(result) => result,
+            Err(error) => {
+                let message = redact_url_queries(&format!("fetch failed: {error}"));
+                finish_source_run(store, user_id, &run_id, false, 0, Some(&message), false)?;
+                report.failed = 1;
+                report.warn(message);
+                return Ok(report);
+            }
+        };
+
+    if fetched.not_modified {
+        if fetched.etag.is_some() || fetched.last_modified.is_some() {
+            let _ = store.put_source_http_cache(
+                user_id,
+                &source.name,
+                fetched.etag.as_deref(),
+                fetched.last_modified.as_deref(),
+            );
+        }
+        finish_source_run(store, user_id, &run_id, true, 0, None, true)?;
+        report.ok = true;
+        report.not_modified = true;
+        return Ok(report);
+    }
+
+    let page = fetched.page;
     if !(200..300).contains(&page.status) {
         let message = if attempts > 1 {
             format!(
@@ -219,7 +279,7 @@ pub async fn watch_source(
         } else {
             format!("unexpected HTTP status {}", page.status)
         };
-        finish_source_run(store, user_id, &run_id, false, 0, Some(&message))?;
+        finish_source_run(store, user_id, &run_id, false, 0, Some(&message), false)?;
         report.failed = 1;
         report.warn(message);
         return Ok(report);
@@ -237,7 +297,7 @@ pub async fn watch_source(
         Ok(items) => items,
         Err(error) => {
             let message = redact_url_queries(&format!("parse failed: {error}"));
-            finish_source_run(store, user_id, &run_id, false, 0, Some(&message))?;
+            finish_source_run(store, user_id, &run_id, false, 0, Some(&message), false)?;
             report.failed = 1;
             report.warn(message);
             return Ok(report);
@@ -250,7 +310,7 @@ pub async fn watch_source(
         Err(error) => {
             let message =
                 redact_url_queries(&format!("invalid final URL {}: {error}", page.final_url));
-            finish_source_run(store, user_id, &run_id, false, 0, Some(&message))?;
+            finish_source_run(store, user_id, &run_id, false, 0, Some(&message), false)?;
             report.failed = 1;
             report.warn(message);
             return Ok(report);
@@ -271,7 +331,23 @@ pub async fn watch_source(
         )?;
     }
 
-    finish_source_run(store, user_id, &run_id, true, report.items_seen, None)?;
+    if fetched.etag.is_some() || fetched.last_modified.is_some() {
+        let _ = store.put_source_http_cache(
+            user_id,
+            &source.name,
+            fetched.etag.as_deref(),
+            fetched.last_modified.as_deref(),
+        );
+    }
+    finish_source_run(
+        store,
+        user_id,
+        &run_id,
+        true,
+        report.items_seen,
+        None,
+        false,
+    )?;
     report.ok = true;
     Ok(report)
 }
@@ -529,17 +605,19 @@ fn finish_source_run(
     ok: bool,
     items_seen: usize,
     error: Option<&str>,
+    not_modified: bool,
 ) -> Result<()> {
     let connection = store.connection()?;
     connection.execute(
         "UPDATE source_runs
-         SET finished_at = ?1, ok = ?2, items_seen = ?3, error = ?4
-         WHERE id = ?5 AND user_id = ?6",
+         SET finished_at = ?1, ok = ?2, items_seen = ?3, error = ?4, not_modified = ?5
+         WHERE id = ?6 AND user_id = ?7",
         params![
             utc_string(utc_now()),
             ok as i64,
             items_seen as i64,
             error.map(|value| truncate_chars(value, MAX_ERROR_CHARS)),
+            not_modified as i64,
             run_id,
             user_id
         ],
@@ -1650,5 +1728,79 @@ mod tests {
             redact_url_queries("bad url https://feed.example/rss?api_key=TOPSECRET"),
             "bad url https://feed.example/rss?[redacted]"
         );
+    }
+
+    #[tokio::test]
+    async fn conditional_cache_short_circuits_304_and_stagger_paces_sources() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/cached.xml"))
+            .and(wiremock::matchers::header("if-none-match", "\"etag-1\""))
+            .respond_with(ResponseTemplate::new(304).insert_header("etag", "\"etag-1\""))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/cached.xml"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", "\"etag-1\"")
+                    .set_body_string(
+                        "<rss version=\"2.0\"><channel><item><title>Cached Opportunity</title><link>https://example.org/1</link></item></channel></rss>",
+                    ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/second.xml"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "<rss version=\"2.0\"><channel><item><title>Second Feed</title><link>https://example.org/2</link></item></channel></rss>",
+            ))
+            .mount(&server)
+            .await;
+
+        let store = store();
+        let user = admin(&store);
+        let src1 = source("cached-feed", server_url(&server, "/cached.xml"), "rss");
+        let src2 = source("second-feed", server_url(&server, "/second.xml"), "rss");
+
+        let first = watch_source(&store, &user, &fetcher(), &src1, "Europe/Rome", 10)
+            .await
+            .unwrap();
+        assert!(first.ok);
+        assert!(!first.not_modified);
+        assert_eq!(first.new, 1);
+
+        let cached = store
+            .get_source_http_cache(&user, "cached-feed")
+            .unwrap()
+            .expect("http cache populated");
+        assert_eq!(cached.etag.as_deref(), Some("\"etag-1\""));
+
+        let second = watch_source(&store, &user, &fetcher(), &src1, "Europe/Rome", 10)
+            .await
+            .unwrap();
+        assert!(second.ok);
+        assert!(second.not_modified);
+        assert_eq!(second.items_seen, 0);
+
+        let statuses = store.list_source_run_status(&user).unwrap();
+        let cached_status = statuses.iter().find(|s| s.source == "cached-feed").unwrap();
+        assert!(cached_status.ok);
+        assert!(cached_status.not_modified);
+
+        // Stagger delay between two enabled sources is honored cleanly.
+        let started = std::time::Instant::now();
+        let reports = watch_all_with_stagger(
+            &store,
+            &user,
+            &fetcher(),
+            &[src1, src2],
+            "Europe/Rome",
+            Duration::from_millis(60),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reports.len(), 2);
+        assert!(started.elapsed() >= Duration::from_millis(50));
     }
 }

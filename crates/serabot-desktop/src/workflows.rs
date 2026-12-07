@@ -55,6 +55,7 @@ pub struct SourceLastRun {
     pub items_seen: i64,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    pub not_modified: bool,
 }
 
 /// One configured watcher source from `GET /v1/monitoring/sources`.
@@ -170,12 +171,17 @@ fn parse_routine(row: &Value) -> Option<Routine> {
 fn parse_last_run(row: &Value) -> Option<SourceLastRun> {
     let ok = row.get("ok")?.as_bool()?;
     let items_seen = row.get("items_seen").and_then(|v| v.as_i64()).unwrap_or(0);
+    let not_modified = row
+        .get("not_modified")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Some(SourceLastRun {
         ok,
         error: opt_str(row, "error", MAX_ERROR),
         items_seen,
         started_at: opt_str(row, "started_at", MAX_TIME),
         finished_at: opt_str(row, "finished_at", MAX_TIME),
+        not_modified,
     })
 }
 
@@ -1399,6 +1405,7 @@ mod tests {
                     items_seen: 3,
                     started_at: None,
                     finished_at: None,
+                    not_modified: false,
                 }),
             },
             MonitoringSource {
@@ -1476,6 +1483,7 @@ mod tests {
                 items_seen: 14,
                 started_at: None,
                 finished_at: None,
+                not_modified: false,
             }),
         };
         let source_graph = build_source_graph(&source);
@@ -1636,6 +1644,7 @@ mod tests {
                 items_seen: 0,
                 started_at: Some("2026-11-10T05:30:00Z".into()),
                 finished_at: Some("2026-11-10T05:31:00Z".into()),
+                not_modified: false,
             }),
         };
         let ok_src = MonitoringSource {
@@ -1650,6 +1659,7 @@ mod tests {
                 items_seen: 4,
                 started_at: None,
                 finished_at: Some("2026-11-10T05:45:00Z".into()),
+                not_modified: true,
             }),
         };
         let snap = WorkflowsSnapshot {
@@ -1772,5 +1782,23 @@ mod tests {
         );
         assert_eq!(routine_display_title(&parsed[1]), "Custom: ping");
         assert_eq!(routine_status(&parsed[1], &[]), WorkflowStatus::Paused);
+    }
+
+    #[test]
+    fn parse_last_run_tracks_not_modified_304() {
+        let with_304 = json!({
+            "ok": true,
+            "items_seen": 0,
+            "not_modified": true,
+            "started_at": "2026-12-07T01:00:00Z",
+            "finished_at": "2026-12-07T01:00:01Z"
+        });
+        let parsed = parse_last_run(&with_304).unwrap();
+        assert!(parsed.ok);
+        assert!(parsed.not_modified);
+
+        let without_304 = json!({"ok": true, "items_seen": 5});
+        let parsed_default = parse_last_run(&without_304).unwrap();
+        assert!(!parsed_default.not_modified);
     }
 }

@@ -2,11 +2,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
+import '../governance_models.dart';
 import '../models.dart';
 import '../widgets.dart';
 
-/// Pending approvals, decided through the same binding API as the desktop
-/// (`POST /v1/approvals/{id}/decide`).
+/// Pending approvals & active standing grants (`GET/POST /v1/approvals*`,
+/// `GET/DELETE /v1/standing-grants*`) — upgraded with risk badges & grants
+/// management in `0.75.3`.
 class ApprovalsScreen extends StatefulWidget {
   const ApprovalsScreen({super.key, required this.app});
   final AppState app;
@@ -17,8 +19,10 @@ class ApprovalsScreen extends StatefulWidget {
 
 class _ApprovalsScreenState extends State<ApprovalsScreen> {
   List<ApprovalItem> _items = const [];
+  List<StandingGrant> _grants = const [];
   bool _loading = true;
   String? _error;
+  String? _grantsError;
   String? _busyId;
   int _lastCount = -1;
 
@@ -44,13 +48,24 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
   Future<void> _load() async {
     try {
       final items = await widget.app.client.approvals();
+      List<StandingGrant> grants = _grants;
+      String? grantsErr;
+      try {
+        grants = await widget.app.client.listStandingGrants();
+      } on ApiException catch (e) {
+        grantsErr = e.messageForUser();
+      } catch (_) {
+        // Older servers/mocks may not expose standing-grants yet.
+      }
       if (!mounted) {
         return;
       }
       setState(() {
         _items = items;
+        _grants = grants;
         _lastCount = items.length;
         _error = null;
+        _grantsError = grantsErr;
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -80,26 +95,124 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
     }
   }
 
+  Future<void> _revokeGrant(StandingGrant g) async {
+    setState(() => _busyId = g.id);
+    try {
+      await widget.app.client.revokeStandingGrant(g.id);
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busyId = null);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Approvals')),
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: _loading
+    final activeGrants = _grants.where((g) => g.revokedAt == null).toList();
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Approvals'),
+          bottom: TabBar(
+            tabs: [
+              Tab(
+                text: _items.isEmpty ? 'Pending' : 'Pending (${_items.length})',
+              ),
+              Tab(
+                text: activeGrants.isEmpty
+                    ? 'Standing Grants'
+                    : 'Grants (${activeGrants.length})',
+              ),
+            ],
+          ),
+        ),
+        body: _loading
             ? const Center(child: CircularProgressIndicator())
-            : ListView(
-                padding: const EdgeInsets.all(12),
+            : TabBarView(
                 children: [
-                  if (_error != null) ErrorBanner(_error!, onRetry: _load),
-                  if (_items.isEmpty && _error == null)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 120),
-                      child: Center(child: Text('Nothing is waiting for you.')),
+                  RefreshIndicator(
+                    onRefresh: _load,
+                    child: ListView(
+                      padding: const EdgeInsets.all(12),
+                      children: [
+                        if (_error != null) ErrorBanner(_error!, onRetry: _load),
+                        if (_items.isEmpty && _error == null)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 120),
+                            child: Center(
+                              child: Text('Nothing is waiting for you.'),
+                            ),
+                          ),
+                        for (final a in _items) _card(context, a),
+                      ],
                     ),
-                  for (final a in _items) _card(context, a),
+                  ),
+                  RefreshIndicator(
+                    onRefresh: _load,
+                    child: ListView(
+                      padding: const EdgeInsets.all(12),
+                      children: [
+                        if (_grantsError != null)
+                          ErrorBanner(_grantsError!, onRetry: _load),
+                        if (activeGrants.isEmpty && _grantsError == null)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 120),
+                            child: Center(
+                              child: Text(
+                                'No active standing grants.',
+                              ),
+                            ),
+                          ),
+                        for (final g in activeGrants) _grantCard(context, g),
+                      ],
+                    ),
+                  ),
                 ],
               ),
+      ),
+    );
+  }
+
+  Widget _riskBadge(BuildContext context, String? tier) {
+    final scheme = Theme.of(context).colorScheme;
+    final clean = (tier ?? 'standard').toLowerCase();
+    final (String label, Color bg, Color fg) = switch (clean) {
+      'critical' => (
+          'Critical',
+          scheme.errorContainer,
+          scheme.onErrorContainer,
+        ),
+      'elevated' => (
+          'Elevated',
+          scheme.tertiaryContainer,
+          scheme.onTertiaryContainer,
+        ),
+      _ => (
+          'Standard',
+          scheme.surfaceContainerHighest,
+          scheme.onSurfaceVariant,
+        ),
+    };
+    return Container(
+      key: Key('risk-pill-$clean'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w700,
+            ),
       ),
     );
   }
@@ -119,8 +232,12 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
               const Icon(Icons.gavel, size: 18),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(a.tool, style: Theme.of(context).textTheme.titleSmall),
+                child: Text(
+                  a.tool,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
               ),
+              _riskBadge(context, a.riskTier),
             ]),
             const SizedBox(height: 6),
             Text(parts.headline),
@@ -148,18 +265,22 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
               ),
             ],
             const SizedBox(height: 4),
-            Text('Expires ${shortTime(a.expiresAt)}',
-                style: Theme.of(context).textTheme.bodySmall),
+            Text(
+              'Expires ${shortTime(a.expiresAt)}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
             const SizedBox(height: 8),
             Wrap(spacing: 8, children: [
               FilledButton(
                 onPressed: busy ? null : () => _decide(a, ApprovalDecision.once),
                 child: const Text('Approve once'),
               ),
-              OutlinedButton(
-                onPressed: busy ? null : () => _decide(a, ApprovalDecision.always),
-                child: const Text('Always allow'),
-              ),
+              if (!a.isCritical)
+                OutlinedButton(
+                  onPressed:
+                      busy ? null : () => _decide(a, ApprovalDecision.always),
+                  child: const Text('Always allow'),
+                ),
               TextButton(
                 onPressed: busy ? null : () => _decide(a, ApprovalDecision.deny),
                 child: const Text('Deny'),
@@ -170,4 +291,47 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
       ),
     );
   }
+
+  Widget _grantCard(BuildContext context, StandingGrant g) {
+    final busy = _busyId == g.id;
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      key: Key('grant-${g.id}'),
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.verified_user_outlined, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    g.tool,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                TextButton(
+                  key: Key('revoke-grant-${g.id}'),
+                  onPressed: busy ? null : () => _revokeGrant(g),
+                  child: Text(
+                    'Revoke',
+                    style: TextStyle(color: scheme.error),
+                  ),
+                ),
+              ],
+            ),
+            if (g.destination != null) Text('Destination: ${g.destination}'),
+            Text(
+              'Hash: ${g.canonicalHash.length > 16 ? g.canonicalHash.substring(0, 16) : g.canonicalHash} · ${shortTime(g.createdAt)}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
+

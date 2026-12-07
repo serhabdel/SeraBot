@@ -21,6 +21,8 @@ mod ui_custom_tools;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_dock;
 #[cfg(any(windows, feature = "ui-check"))]
+mod ui_evals;
+#[cfg(any(windows, feature = "ui-check"))]
 mod ui_files;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_home;
@@ -60,6 +62,8 @@ mod ui_net_relay;
 mod ui_ops;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_projects;
+#[cfg(any(windows, feature = "ui-check"))]
+mod ui_prompts;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_settings;
 #[cfg(any(windows, feature = "ui-check"))]

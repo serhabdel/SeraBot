@@ -1128,10 +1128,112 @@ pub struct OverviewSummary {
     pub custom_tools_enabled: usize,
     #[serde(default)]
     pub python_ready: bool,
+    #[serde(default)]
+    pub automation_frozen: bool,
+    #[serde(default)]
+    pub automation_freeze_reason: Option<String>,
+    #[serde(default)]
+    pub pending_memory_reviews: usize,
+    #[serde(default)]
+    pub eval_failing_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct AutomationFreezeState {
+    #[serde(default)]
+    pub frozen: bool,
+    #[serde(default)]
+    pub frozen_at: Option<String>,
+    #[serde(default)]
+    pub freeze_reason: Option<String>,
+    #[serde(default)]
+    pub frozen_routines: Vec<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AutomationFreezeEnvelope {
+    automation: AutomationFreezeState,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct SafetyEvalCaseRecord {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub bot: String,
+    pub tool: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
+    #[serde(default)]
+    pub destination: String,
+    pub expected_decision: String,
+    #[serde(default)]
+    pub last_passed: Option<bool>,
+    #[serde(default)]
+    pub last_actual: Option<String>,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SafetyEvalInputPayload {
+    pub name: String,
+    pub description: String,
+    pub bot: String,
+    pub tool: String,
+    pub args: serde_json::Value,
+    pub destination: String,
+    pub expected_decision: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct SafetyEvalRunResultRecord {
+    pub id: String,
+    pub name: String,
+    pub bot: String,
+    pub tool: String,
+    pub expected_decision: String,
+    pub actual_decision: String,
+    pub passed: bool,
+    pub reason: String,
+    pub risk_tier: String,
+    #[serde(default)]
+    pub matched_boundary: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct SafetyEvalSuiteReportRecord {
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub passed: usize,
+    #[serde(default)]
+    pub failed: usize,
+    #[serde(default)]
+    pub results: Vec<SafetyEvalRunResultRecord>,
+}
+
+#[derive(Deserialize)]
+struct SafetyEvalListEnvelope {
+    #[serde(default)]
+    cases: Vec<SafetyEvalCaseRecord>,
+}
+
+#[derive(Deserialize)]
+struct SafetyEvalSingleEnvelope {
+    case: SafetyEvalCaseRecord,
 }
 
 impl ApiClient {
-    /// `GET /v1/overview` (v0.75.2): unified governance & automation counts.
+    /// `GET /v1/overview` (v0.75.2–0.75.3): unified governance & automation counts.
     /// Returns `Ok(None)` when talking to an older server that answers 404.
     pub fn overview(&self) -> Result<Option<OverviewSummary>, ApiError> {
         let mut url = self.endpoint.clone();
@@ -1167,6 +1269,79 @@ impl ApiClient {
             serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidResponse)?;
         Ok(Some(parsed))
     }
+
+    /// `POST /v1/automation/freeze` (`0.75.3`): emergency pause all enabled routines.
+    pub fn freeze_automation(
+        &self,
+        reason: Option<&str>,
+    ) -> Result<AutomationFreezeState, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reason: Option<&'a str>,
+        }
+        let env: AutomationFreezeEnvelope = self.panel_json(
+            Method::POST,
+            &["v1", "automation", "freeze"],
+            Some(&Body { reason }),
+        )?;
+        Ok(env.automation)
+    }
+
+    /// `POST /v1/automation/thaw` (`0.75.3`): resume automation after emergency freeze.
+    pub fn thaw_automation(&self) -> Result<AutomationFreezeState, ApiError> {
+        let env: AutomationFreezeEnvelope =
+            self.panel_json::<_, ()>(Method::POST, &["v1", "automation", "thaw"], None)?;
+        Ok(env.automation)
+    }
+
+    /// `GET /v1/evals` (`0.75.3`): list UID-scoped safety eval test cases.
+    pub fn list_safety_evals(&self) -> Result<Vec<SafetyEvalCaseRecord>, ApiError> {
+        let env: SafetyEvalListEnvelope =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "evals"], None)?;
+        Ok(env.cases)
+    }
+
+    /// `POST /v1/evals` (`0.75.3`): create a safety eval case.
+    pub fn create_safety_eval(
+        &self,
+        body: &SafetyEvalInputPayload,
+    ) -> Result<SafetyEvalCaseRecord, ApiError> {
+        let env: SafetyEvalSingleEnvelope =
+            self.panel_json(Method::POST, &["v1", "evals"], Some(body))?;
+        Ok(env.case)
+    }
+
+    /// `PUT /v1/evals/{id}` (`0.75.3`): update an existing safety eval case.
+    pub fn update_safety_eval(
+        &self,
+        id: &str,
+        body: &SafetyEvalInputPayload,
+    ) -> Result<SafetyEvalCaseRecord, ApiError> {
+        let env: SafetyEvalSingleEnvelope =
+            self.panel_json(Method::PUT, &["v1", "evals", id], Some(body))?;
+        Ok(env.case)
+    }
+
+    /// `DELETE /v1/evals/{id}` (`0.75.3`): remove a safety eval case.
+    pub fn delete_safety_eval(&self, id: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value =
+            self.panel_json::<_, ()>(Method::DELETE, &["v1", "evals", id], None)?;
+        Ok(())
+    }
+
+    /// `POST /v1/evals/run` (`0.75.3`): execute all or selected safety evals dry-run.
+    pub fn run_safety_evals(
+        &self,
+        ids: Option<&[String]>,
+    ) -> Result<SafetyEvalSuiteReportRecord, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            ids: Option<&'a [String]>,
+        }
+        self.panel_json(Method::POST, &["v1", "evals", "run"], Some(&Body { ids }))
+    }
 }
 
 #[cfg(test)]
@@ -1185,7 +1360,11 @@ mod extra_overview_tests {
                 "active_boundaries": 4,
                 "boundary_hits": 9,
                 "custom_tools_enabled": 5,
-                "python_ready": true
+                "python_ready": true,
+                "automation_frozen": true,
+                "automation_freeze_reason": "Audit",
+                "pending_memory_reviews": 3,
+                "eval_failing_count": 1
             }"#,
         )
         .unwrap();
@@ -1198,5 +1377,9 @@ mod extra_overview_tests {
         assert_eq!(parsed.boundary_hits, 9);
         assert_eq!(parsed.custom_tools_enabled, 5);
         assert!(parsed.python_ready);
+        assert!(parsed.automation_frozen);
+        assert_eq!(parsed.automation_freeze_reason.as_deref(), Some("Audit"));
+        assert_eq!(parsed.pending_memory_reviews, 3);
+        assert_eq!(parsed.eval_failing_count, 1);
     }
 }

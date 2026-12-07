@@ -39,6 +39,7 @@ pub mod elevenlabs_mcp;
 pub mod elevenlabs_oauth;
 pub mod embeddings;
 pub mod error;
+pub mod evals;
 pub mod fetch;
 pub mod firecrawl;
 pub mod fleet;

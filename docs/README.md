@@ -25,6 +25,9 @@ artifacts.
 | [Knowledge packs](knowledge-packs.md) | Import the owner's own accounting guides into the comptable bot's document inbox. |
 | [Multi-user spec](specs/multi-user-reconstruction.md) | Owner-approved and implemented: small-circle multi-user — OIDC sign-in, UID-scoped data, per-user bots, credentials, and connectors. |
 | [Big Wave (0.29–0.31)](specs/big-wave.md) | Visibility, reliability, and deep ops waves — Workflows, traces, per-user schedules, vault/browser polish; checklist in `tasks/big-wave.md`. |
+| [Release 0.75.3](release-0.75.3.md) | Risk-tiered approval expiry, emergency automation freeze, conditional HTTP `304` watcher cache & stagger, deterministic Safety Eval Bench (`/v1/evals`), full Mobile catch-up parity, and migration `0060`. |
+| [Roadmap 0.75.x](roadmap-0.75.x.md) | Multi-batch strategic roadmap (`0.75.4`–`0.75.8` and candidate `0.76.0`) aligned with single-binary, SQLite/WAL, UID-scoped, and Mobile ↔ Desktop parity invariants. |
+| [Release 0.75.2](release-0.75.2.md) | Unified `GET /v1/overview` Command Center & live governance SSE events, Desktop Home governance strip, and full Mobile ↔ Desktop lockstep parity. |
 | [Release 0.37.0](release-0.37.0.md) | Bots finish the task instead of refusing; live step cards; typed tool results; page data for Tasks, Memory, Connectors, and Providers. |
 | [Release 0.38.0](release-0.38.0.md) | Working chat switching and a steadier chat view; one Integrations screen; plugin tools for bots; safe links and richer markdown in chat. |
 | [Release 0.39.0](release-0.39.0.md) | Per-user isolation & reliability fixes: scheduled/direct `dir:main` isolation, resilient scheduler loop, UID-scoped `kv` & `/v1/models` ownership, per-user monitoring sources, multi-user RAG vector recall, least-privilege `/v1/connectors`, Windows ACLs, and batched media jobs. |

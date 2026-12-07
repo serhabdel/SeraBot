@@ -46,6 +46,7 @@ fn last_run_json(run: Option<&SourceRunStatus>) -> Value {
             "items_seen": run.items_seen,
             "started_at": run.started_at,
             "finished_at": run.finished_at,
+            "not_modified": run.not_modified,
         })
     })
 }
