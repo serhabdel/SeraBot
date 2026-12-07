@@ -524,6 +524,8 @@ class BotSummary {
     this.tools = const [],
     this.skills = const [],
     this.requireApproval = const [],
+    this.strictTools = false,
+    this.packs = const [],
   });
 
   factory BotSummary.fromJson(Map<String, dynamic> json) {
@@ -542,6 +544,8 @@ class BotSummary {
       tools: strs(json['tools']),
       skills: strs(json['skills']),
       requireApproval: strs(json['require_approval']),
+      strictTools: json['strict_tools'] as bool? ?? false,
+      packs: strs(json['packs']),
     );
   }
 
@@ -557,12 +561,32 @@ class BotSummary {
   final List<String> tools;
   final List<String> skills;
   final List<String> requireApproval;
+  final bool strictTools;
+  final List<String> packs;
 
   String get name {
     final n = displayName;
     return (n != null && n.trim().isNotEmpty) ? n : id;
   }
 }
+
+/// Every tool pack exposed by the server (`crates/serabot/src/tool_packs.rs`).
+const knownToolPacks = <String>[
+  'office',
+  'browser',
+  'image',
+  'local',
+  'mail',
+  'cloud',
+  'social',
+  'projects',
+  'jobs',
+  'vault',
+  'fleet',
+  'python',
+  'custom',
+  'routines',
+];
 
 /// `GET /v1/bots/{id}`.
 class BotDetail {
@@ -579,6 +603,8 @@ class BotDetail {
     this.tools = const [],
     this.skills = const [],
     this.requireApproval = const [],
+    this.strictTools = false,
+    this.packs = const [],
     this.memoryCount = 0,
     this.artifactCount = 0,
   });
@@ -599,6 +625,8 @@ class BotDetail {
       tools: strs(json['tools']),
       skills: strs(json['skills']),
       requireApproval: strs(json['require_approval']),
+      strictTools: json['strict_tools'] as bool? ?? false,
+      packs: strs(json['packs']),
       memoryCount: _int(json['memory_count']),
       artifactCount: _int(json['artifact_count']),
     );
@@ -616,6 +644,8 @@ class BotDetail {
   final List<String> tools;
   final List<String> skills;
   final List<String> requireApproval;
+  final bool strictTools;
+  final List<String> packs;
   final int memoryCount;
   final int artifactCount;
 }
@@ -630,6 +660,8 @@ Map<String, dynamic> botSettingsBody({
   ({String provider, String model})? model,
   bool clearModel = false,
   List<String>? tools,
+  bool? strictTools,
+  List<String>? packs,
 }) {
   return {
     'display_name': ?displayName?.trim(),
@@ -641,6 +673,8 @@ Map<String, dynamic> botSettingsBody({
     else if (model != null)
       'model': {'provider': model.provider, 'model': model.model},
     'tools': ?tools,
+    'strict_tools': ?strictTools,
+    'packs': ?packs,
   };
 }
 

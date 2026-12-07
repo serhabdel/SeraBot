@@ -45,6 +45,9 @@ pub fn SkillProposalsCard(session: Signal<Session>) -> Element {
     let mut busy = use_signal(|| false);
     let mut error_msg = use_signal(|| Option::<String>::None);
     let mut notice = use_signal(|| Option::<String>::None);
+    let mut editing_id = use_signal(|| Option::<String>::None);
+    let mut draft_desc = use_signal(String::new);
+    let mut draft_body = use_signal(String::new);
 
     if !loaded() && !busy() && session.read().credentials.is_some() {
         loaded.set(true);
@@ -105,6 +108,10 @@ pub fn SkillProposalsCard(session: Signal<Session>) -> Element {
                         {
                             let id_approve = prop.id.clone();
                             let id_reject = prop.id.clone();
+                            let id_edit = prop.id.clone();
+                            let init_desc = prop.description.clone();
+                            let init_body = prop.body.clone();
+                            let is_editing = editing_id().as_deref() == Some(prop.id.as_str());
                             let slug_label = prop.slug.clone();
                             rsx! {
                                 div { class: "proposal-row", key: "{prop.id}",
@@ -122,9 +129,31 @@ pub fn SkillProposalsCard(session: Signal<Session>) -> Element {
                                     if !prop.rationale.trim().is_empty() {
                                         p { class: "tiny muted", "Why: {prop.rationale}" }
                                     }
-                                    details { class: "approval-payload-details",
-                                        summary { "Preview proposed SKILL.md body" }
-                                        pre { class: "mono proposal-body-preview", "{prop.body}" }
+                                    if is_editing {
+                                        div { class: "proposal-edit-form",
+                                            label { class: "field",
+                                                span { class: "field-label", "Description" }
+                                                input {
+                                                    class: "input",
+                                                    value: "{draft_desc}",
+                                                    oninput: move |e| draft_desc.set(e.value()),
+                                                }
+                                            }
+                                            label { class: "field",
+                                                span { class: "field-label", "SKILL.md Instructions" }
+                                                textarea {
+                                                    class: "textarea mono",
+                                                    rows: 8,
+                                                    value: "{draft_body}",
+                                                    oninput: move |e| draft_body.set(e.value()),
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        details { class: "approval-payload-details",
+                                            summary { "Preview proposed SKILL.md body" }
+                                            pre { class: "mono proposal-body-preview", "{prop.body}" }
+                                        }
                                     }
                                     div { class: "boundary-row-actions",
                                         button {
@@ -134,11 +163,18 @@ pub fn SkillProposalsCard(session: Signal<Session>) -> Element {
                                             onclick: move |_| {
                                                 let id = id_approve.clone();
                                                 let slug = slug_label.clone();
+                                                let desc_override = if is_editing { Some(draft_desc()) } else { None };
+                                                let body_override = if is_editing { Some(draft_body()) } else { None };
                                                 busy.set(true);
                                                 spawn(async move {
                                                     let res = call(session, move |creds| {
                                                         let c = client(&creds)?;
-                                                        c.approve_skill_proposal(&id, None, None).map_err(|e| e.to_string())?;
+                                                        c.approve_skill_proposal(
+                                                            &id,
+                                                            desc_override.as_deref(),
+                                                            body_override.as_deref(),
+                                                        )
+                                                        .map_err(|e| e.to_string())?;
                                                         c.list_skill_proposals("pending").map_err(|e| e.to_string())
                                                     })
                                                     .await;
@@ -146,6 +182,7 @@ pub fn SkillProposalsCard(session: Signal<Session>) -> Element {
                                                     match res {
                                                         Ok(next) => {
                                                             proposals.set(next);
+                                                            editing_id.set(None);
                                                             error_msg.set(None);
                                                             notice.set(Some(format!("Published user skill '{slug}'.")));
                                                         }
@@ -153,7 +190,22 @@ pub fn SkillProposalsCard(session: Signal<Session>) -> Element {
                                                     }
                                                 });
                                             },
-                                            "Approve & Publish"
+                                            if is_editing { "Save & Publish" } else { "Approve & Publish" }
+                                        }
+                                        button {
+                                            class: "btn ghost sm",
+                                            r#type: "button",
+                                            disabled: busy(),
+                                            onclick: move |_| {
+                                                if is_editing {
+                                                    editing_id.set(None);
+                                                } else {
+                                                    draft_desc.set(init_desc.clone());
+                                                    draft_body.set(init_body.clone());
+                                                    editing_id.set(Some(id_edit.clone()));
+                                                }
+                                            },
+                                            if is_editing { "Cancel Edit" } else { "Edit" }
                                         }
                                         button {
                                             class: "btn ghost sm danger",
@@ -161,6 +213,7 @@ pub fn SkillProposalsCard(session: Signal<Session>) -> Element {
                                             disabled: busy(),
                                             onclick: move |_| {
                                                 let id = id_reject.clone();
+                                                let id_check = id.clone();
                                                 busy.set(true);
                                                 spawn(async move {
                                                     let res = call(session, move |creds| {
@@ -173,6 +226,9 @@ pub fn SkillProposalsCard(session: Signal<Session>) -> Element {
                                                     match res {
                                                         Ok(next) => {
                                                             proposals.set(next);
+                                                            if editing_id().as_deref() == Some(id_check.as_str()) {
+                                                                editing_id.set(None);
+                                                            }
                                                             error_msg.set(None);
                                                             notice.set(Some("Proposal dismissed.".into()));
                                                         }

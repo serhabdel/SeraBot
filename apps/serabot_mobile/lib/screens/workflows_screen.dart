@@ -7,7 +7,9 @@ import '../workflows_models.dart';
 import '../widgets.dart';
 import 'trace_sheet.dart';
 
-/// Read-only Workflows parity with desktop (routines, source health, active plans).
+/// Workflows parity with desktop (interactive custom/built-in routines with
+/// 3-strike auto-pause banner, Reset & Resume, Run Now, Run History, source
+/// health, and active plans).
 class WorkflowsScreen extends StatefulWidget {
   const WorkflowsScreen({super.key, required this.app, this.onQuickJump});
 
@@ -20,6 +22,7 @@ class WorkflowsScreen extends StatefulWidget {
 
 class _WorkflowsScreenState extends State<WorkflowsScreen> {
   bool _loading = true;
+  bool _busy = false;
   String? _error;
   WorkflowsSnapshot _snapshot = const WorkflowsSnapshot();
 
@@ -61,6 +64,124 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
     );
   }
 
+  Future<void> _toggleRoutine(Routine r, bool enabled) async {
+    setState(() => _busy = true);
+    try {
+      await widget.app.client.putRoutine(r.name, {'enabled': enabled});
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _runNow(Routine r) async {
+    setState(() => _busy = true);
+    try {
+      await widget.app.client.runRoutine(r.name);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Queued ${routineDisplayTitle(r)}.')),
+        );
+      }
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deleteRoutine(Routine r) async {
+    final ok = await confirmAction(
+      context,
+      title: 'Delete routine?',
+      message: 'Remove "${routineDisplayTitle(r)}" (${r.name})?',
+      confirmLabel: 'Delete',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await widget.app.client.deleteRoutine(r.name);
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openHistory(Routine r) async {
+    try {
+      final runs = await widget.app.client.listRoutineRuns(r.name);
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        useSafeArea: true,
+        builder: (ctx) => ListView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          children: [
+            Text(
+              '${routineDisplayTitle(r)} — Recent runs',
+              style: Theme.of(ctx).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 10),
+            if (runs.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: Text('No recorded runs yet.')),
+              ),
+            for (final run in runs)
+              ListTile(
+                dense: true,
+                leading: Icon(
+                  run.status == 'ok' || run.status == 'completed'
+                      ? Icons.check_circle_outline
+                      : (run.status == 'failed'
+                          ? Icons.error_outline
+                          : Icons.schedule),
+                ),
+                title: Text('${run.status} \u00b7 ${shortTime(run.startedAt)}'),
+                subtitle: Text(run.error ?? run.summary ?? ''),
+              ),
+          ],
+        ),
+      );
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    }
+  }
+
+  Future<void> _openRoutineEditor({Routine? existing}) async {
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (_) => _RoutineEditorSheet(
+        app: widget.app,
+        existing: existing,
+      ),
+    );
+    if (saved == true) {
+      await _load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -80,6 +201,15 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
           ),
         ],
       ),
+      floatingActionButton: _snapshot.routinesSupported
+          ? FloatingActionButton.extended(
+              heroTag: null,
+              key: const Key('new-routine-btn'),
+              onPressed: _busy ? null : () => _openRoutineEditor(),
+              icon: const Icon(Icons.add_alarm_outlined),
+              label: const Text('New routine'),
+            )
+          : null,
       body: RefreshIndicator(
         onRefresh: _load,
         child: _body(context),
@@ -132,7 +262,7 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
         isEmpty: _snapshot.active.isEmpty,
         child: _activeList(_snapshot.active),
       ),
-      const SizedBox(height: 24),
+      const SizedBox(height: 80),
     ]);
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -175,7 +305,16 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
   Widget _routineList(List<Routine> routines) {
     return Column(
       children: [
-        for (final r in routines) _RoutineTile(routine: r),
+        for (final r in routines)
+          _RoutineTile(
+            routine: r,
+            busy: _busy,
+            onToggle: (v) => _toggleRoutine(r, v),
+            onRunNow: () => _runNow(r),
+            onHistory: () => _openHistory(r),
+            onEdit: () => _openRoutineEditor(existing: r),
+            onDelete: r.isCustom ? () => _deleteRoutine(r) : null,
+          ),
       ],
     );
   }
@@ -212,29 +351,416 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
 }
 
 class _RoutineTile extends StatelessWidget {
-  const _RoutineTile({required this.routine});
+  const _RoutineTile({
+    required this.routine,
+    required this.busy,
+    required this.onToggle,
+    required this.onRunNow,
+    required this.onHistory,
+    required this.onEdit,
+    this.onDelete,
+  });
+
   final Routine routine;
+  final bool busy;
+  final ValueChanged<bool> onToggle;
+  final VoidCallback onRunNow;
+  final VoidCallback onHistory;
+  final VoidCallback onEdit;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final schedule = switch ((routine.time, routine.timezone)) {
-      (final t?, final z?) => '$t ($z)',
-      (final t?, null) => t,
-      _ => '\u2014',
-    };
+    final schedule = formatRoutineSchedule(routine);
     final scheme = Theme.of(context).colorScheme;
+    final title = routineDisplayTitle(routine);
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        title: Text(routine.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text(
-          'Next ${relativeTime(routine.nextRunAt)}\n$schedule'
-          '${routine.lastRunFor != null ? '\nLast ${routine.lastRunFor}' : ''}',
+      key: Key('routine-${routine.name}'),
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      Text(
+                        'Next ${relativeTime(routine.nextRunAt)} \u00b7 $schedule'
+                        '${routine.lastRunFor != null ? ' \u00b7 Last ${routine.lastRunFor}' : ''}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _StatusPill(
+                  label: routine.enabled ? 'On' : 'Off',
+                  color: routine.enabled ? scheme.primary : scheme.outline,
+                ),
+              ],
+            ),
+            if (routine.isAutoPaused) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: Key('routine-paused-banner-${routine.name}'),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: scheme.errorContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: scheme.error.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          size: 16,
+                          color: scheme.error,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Paused (${routine.consecutiveFailures} failures): ${routine.pausedReason}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    FilledButton.tonal(
+                      key: Key('routine-reset-${routine.name}'),
+                      onPressed: busy ? null : () => onToggle(true),
+                      child: const Text('Reset & Resume'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (routine.prompt != null && routine.prompt!.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                routine.prompt!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 4,
+              children: [
+                TextButton.icon(
+                  onPressed: busy ? null : onRunNow,
+                  icon: const Icon(Icons.play_arrow_outlined, size: 16),
+                  label: const Text('Run Now'),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : () => onToggle(!routine.enabled),
+                  icon: Icon(
+                    routine.enabled ? Icons.pause_outlined : Icons.play_circle_outline,
+                    size: 16,
+                  ),
+                  label: Text(routine.enabled ? 'Pause' : 'Resume'),
+                ),
+                TextButton.icon(
+                  key: Key('routine-history-${routine.name}'),
+                  onPressed: busy ? null : onHistory,
+                  icon: const Icon(Icons.history, size: 16),
+                  label: const Text('History'),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : onEdit,
+                  icon: const Icon(Icons.edit_outlined, size: 16),
+                  label: const Text('Edit'),
+                ),
+                if (onDelete != null)
+                  TextButton.icon(
+                    onPressed: busy ? null : onDelete,
+                    icon: Icon(
+                      Icons.delete_outline,
+                      size: 16,
+                      color: scheme.error,
+                    ),
+                    label: Text(
+                      'Delete',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ),
-        isThreeLine: routine.lastRunFor != null,
-        trailing: _StatusPill(
-          label: routine.enabled ? 'On' : 'Off',
-          color: routine.enabled ? scheme.primary : scheme.outline,
+      ),
+    );
+  }
+}
+
+class _RoutineEditorSheet extends StatefulWidget {
+  const _RoutineEditorSheet({required this.app, this.existing});
+
+  final AppState app;
+  final Routine? existing;
+
+  @override
+  State<_RoutineEditorSheet> createState() => _RoutineEditorSheetState();
+}
+
+class _RoutineEditorSheetState extends State<_RoutineEditorSheet> {
+  static const _weekDays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+  late final TextEditingController _slug;
+  late final TextEditingController _label;
+  late final TextEditingController _prompt;
+  late final TextEditingController _time;
+  late final TextEditingController _tz;
+  late final TextEditingController _interval;
+  String _kind = 'daily';
+  String _bot = 'main';
+  List<String> _days = ['mon'];
+  bool _enabled = true;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    final rawSlug = e == null
+        ? ''
+        : (e.name.startsWith('custom_')
+            ? e.name.substring('custom_'.length)
+            : e.name);
+    _slug = TextEditingController(text: rawSlug);
+    _label = TextEditingController(text: e?.label ?? '');
+    _prompt = TextEditingController(text: e?.prompt ?? '');
+    _time = TextEditingController(text: e?.time ?? '09:00');
+    _tz = TextEditingController(text: e?.timezone ?? 'UTC');
+    _interval = TextEditingController(
+      text: '${e?.intervalMinutes ?? 60}',
+    );
+    _kind = e?.kind ?? 'daily';
+    _bot = e?.bot ?? 'main';
+    _days = e != null && e.days.isNotEmpty ? List.of(e.days) : ['mon'];
+    _enabled = e?.enabled ?? true;
+  }
+
+  @override
+  void dispose() {
+    _slug.dispose();
+    _label.dispose();
+    _prompt.dispose();
+    _time.dispose();
+    _tz.dispose();
+    _interval.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final existing = widget.existing;
+    final String routineName;
+    if (existing != null) {
+      routineName = existing.name;
+    } else {
+      final clean = _slug.text.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]'), '_');
+      if (clean.isEmpty) {
+        setState(() {
+          _error = 'Enter a short routine name slug.';
+          _busy = false;
+        });
+        return;
+      }
+      routineName = clean.startsWith('custom_') ? clean : 'custom_$clean';
+    }
+
+    final body = <String, dynamic>{
+      'enabled': _enabled,
+      'kind': _kind,
+      'timezone': _tz.text.trim().isEmpty ? 'UTC' : _tz.text.trim(),
+      if (_kind != 'interval')
+        'time': _time.text.trim().isEmpty ? '09:00' : _time.text.trim(),
+      if (_kind == 'weekly') 'days': _days,
+      if (_kind == 'interval')
+        'interval_minutes': int.tryParse(_interval.text.trim()) ?? 60,
+      if (routineName.startsWith('custom_')) ...{
+        if (_label.text.trim().isNotEmpty) 'label': _label.text.trim(),
+        'prompt': _prompt.text.trim(),
+        'bot': _bot,
+      },
+    };
+    try {
+      await widget.app.client.putRoutine(routineName, body);
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    final bots = widget.app.bots.where((b) => b.enabled).map((b) => b.id).toList();
+    if (!bots.contains(_bot)) {
+      bots.insert(0, _bot);
+    }
+    final isCustom = widget.existing == null || widget.existing!.isCustom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + inset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.existing == null
+                  ? 'New custom routine'
+                  : 'Edit ${routineDisplayTitle(widget.existing!)}',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 10),
+            if (_error != null) ...[
+              ErrorBanner(_error!),
+              const SizedBox(height: 8),
+            ],
+            if (widget.existing == null)
+              TextField(
+                key: const Key('routine-slug-input'),
+                controller: _slug,
+                decoration: const InputDecoration(
+                  labelText: 'Slug (saved as custom_<slug>)',
+                ),
+              ),
+            if (isCustom) ...[
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('routine-label-input'),
+                controller: _label,
+                decoration: const InputDecoration(labelText: 'Title'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('routine-prompt-input'),
+                controller: _prompt,
+                minLines: 2,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  labelText: 'Prompt to run',
+                  alignLabelWithHint: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final b in bots.take(8))
+                    ChoiceChip(
+                      label: Text(b),
+                      selected: _bot == b,
+                      onSelected: (_) => setState(() => _bot = b),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 10),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'daily', label: Text('Daily')),
+                ButtonSegment(value: 'weekdays', label: Text('Weekdays')),
+                ButtonSegment(value: 'weekly', label: Text('Weekly')),
+                ButtonSegment(value: 'interval', label: Text('Interval')),
+              ],
+              selected: {_kind},
+              onSelectionChanged: (s) => setState(() => _kind = s.first),
+            ),
+            const SizedBox(height: 8),
+            if (_kind == 'weekly')
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final d in _weekDays)
+                    FilterChip(
+                      label: Text(d),
+                      selected: _days.contains(d),
+                      onSelected: (on) {
+                        setState(() {
+                          if (on) {
+                            if (!_days.contains(d)) _days = [..._days, d];
+                          } else if (_days.length > 1) {
+                            _days = _days.where((x) => x != d).toList();
+                          }
+                        });
+                      },
+                    ),
+                ],
+              ),
+            if (_kind == 'interval')
+              TextField(
+                controller: _interval,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Interval (minutes)'),
+              )
+            else
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _time,
+                      decoration: const InputDecoration(labelText: 'Time (HH:MM)'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _tz,
+                      decoration: const InputDecoration(labelText: 'Timezone'),
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Spacer(),
+                TextButton(
+                  onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('routine-save-btn'),
+                  onPressed: _busy ? null : _save,
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

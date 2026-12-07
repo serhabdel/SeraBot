@@ -171,6 +171,8 @@ class _BotSettingsScreenState extends State<BotSettingsScreen> {
   Selection? _model;
   bool _clearModel = false;
   List<String> _tools = [];
+  bool _strictTools = false;
+  List<String> _packs = [];
   bool _enabled = true;
   bool _loading = true;
   bool _saving = false;
@@ -213,6 +215,8 @@ class _BotSettingsScreenState extends State<BotSettingsScreen> {
         _desc.text = d.description;
         _instr.text = d.instructions ?? '';
         _tools = List.of(d.tools);
+        _strictTools = d.strictTools;
+        _packs = List.of(d.packs);
         _enabled = d.enabled;
         _model = d.provider.isEmpty || d.model.isEmpty
             ? null
@@ -245,6 +249,8 @@ class _BotSettingsScreenState extends State<BotSettingsScreen> {
       model: changedModel ? (provider: _model!.provider, model: _model!.model) : null,
       clearModel: _clearModel,
       tools: _sameTools(_tools, d.tools) ? null : _tools,
+      strictTools: _strictTools != d.strictTools ? _strictTools : null,
+      packs: _sameTools(_packs, d.packs) ? null : _packs,
     );
     try {
       await widget.app.client.updateBot(widget.botId, body);
@@ -364,6 +370,45 @@ class _BotSettingsScreenState extends State<BotSettingsScreen> {
                     ),
                     _modelPicker(context),
                     const SizedBox(height: 8),
+                    SwitchListTile(
+                      key: const Key('bot-strict-tools'),
+                      value: _strictTools,
+                      onChanged: (v) => setState(() => _strictTools = v),
+                      title: const Text('Strict tools only'),
+                      subtitle: const Text(
+                        'Omit ambient shared & auto-loaded tools; allow only listed abilities and selected packs.',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Always-loaded tool packs',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final pack in knownToolPacks)
+                          FilterChip(
+                            key: Key('bot-pack-$pack'),
+                            label: Text(pack),
+                            selected: _packs.contains(pack),
+                            onSelected: (on) {
+                              setState(() {
+                                if (on) {
+                                  if (!_packs.contains(pack)) {
+                                    _packs = [..._packs, pack];
+                                  }
+                                } else {
+                                  _packs = _packs.where((p) => p != pack).toList();
+                                }
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     Text('Abilities', style: Theme.of(context).textTheme.titleMedium),
                     for (final a in abilities)
                       SwitchListTile(

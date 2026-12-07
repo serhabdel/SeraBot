@@ -7,15 +7,22 @@ import 'chat_models.dart';
 import 'device.dart';
 import 'screens/alerts_screen.dart';
 import 'screens/approvals_screen.dart';
+import 'screens/audit_screen.dart';
 import 'screens/bots_screen.dart';
+import 'screens/boundaries_screen.dart';
 import 'screens/browser_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/chats_screen.dart';
 import 'screens/costs_screen.dart';
 import 'screens/jobs_screen.dart';
 import 'screens/mail_screen.dart';
+import 'screens/skill_proposals_screen.dart';
+import 'screens/today_screen.dart';
+import 'screens/tools_studio_screen.dart';
 import 'screens/usage_insights_screen.dart';
 import 'theme.dart';
+
+export 'screens/today_screen.dart' show TodayScreen;
 
 bool _isWordChar(int codeUnit) {
   return (codeUnit >= 0x30 && codeUnit <= 0x39) ||
@@ -405,6 +412,54 @@ class _QuickJumpSheetState extends State<QuickJumpSheet> {
         searchText: 'Jobs search applications matches',
         icon: Icons.work_outline,
         onSelect: () => _pushScreen(JobsScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'screen-today',
+        title: 'Today',
+        subtitle: 'Overview · Approvals, paused routines & safety counts',
+        searchText: 'Today overview command center approvals paused routines',
+        icon: Icons.dashboard_outlined,
+        onSelect: () => _pushScreen(
+          TodayScreen(
+            app: widget.app,
+            device: widget.device,
+            onSelectTab: widget.onSelectTab,
+          ),
+        ),
+      ),
+      _JumpEntry(
+        id: 'screen-boundaries',
+        title: 'Safety Boundaries',
+        subtitle: 'Safety · Allow, confirm and deny rules',
+        searchText: 'Safety Boundaries boundary rules deny confirm allow dry run',
+        icon: Icons.shield_outlined,
+        onSelect: () => _pushScreen(BoundariesScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'screen-skill-proposals',
+        title: 'Proposed Skills',
+        subtitle: 'Learning · Edit, approve or reject skill proposals',
+        searchText: 'Proposed Skills skill proposals approve reject edit',
+        icon: Icons.auto_awesome_outlined,
+        onSelect: () => _pushScreen(SkillProposalsScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'screen-tools-studio',
+        title: 'Tools Studio',
+        subtitle: 'Studio · Custom Python tools, packages & custom MCP',
+        searchText: 'Tools Studio custom tools python packages mcp server',
+        icon: Icons.build_outlined,
+        onSelect: () => _pushScreen(ToolsStudioScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'screen-audit',
+        title: 'Audit Trail & CSV',
+        subtitle: 'Governance · Filter events & export CSV',
+        searchText: 'Audit Trail CSV governance logs exports security',
+        icon: Icons.receipt_long_outlined,
+        onSelect: () => _pushScreen(
+          AuditScreen(app: widget.app, device: widget.device),
+        ),
       ),
     ]);
 

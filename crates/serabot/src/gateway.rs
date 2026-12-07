@@ -813,6 +813,16 @@ impl Gateway {
                             "bot": context.bot,
                         })),
                     )?;
+                    let _ = self.store.append_event(
+                        &context.user_id,
+                        "boundary.denied",
+                        &serde_json::json!({
+                            "rule_id": rule.id,
+                            "rule_name": rule.name,
+                            "tool": name,
+                            "bot": context.bot,
+                        }),
+                    );
                     return Err(SeraError::Forbidden(format!(
                         "blocked by boundary rule '{}'",
                         rule.name
@@ -834,6 +844,16 @@ impl Gateway {
                             "bot": context.bot,
                         })),
                     )?;
+                    let _ = self.store.append_event(
+                        &context.user_id,
+                        "boundary.require_approval",
+                        &serde_json::json!({
+                            "rule_id": rule.id,
+                            "rule_name": rule.name,
+                            "tool": name,
+                            "bot": context.bot,
+                        }),
+                    );
                     return self
                         .request_approval_with_note(
                             tool.as_ref(),
@@ -1323,6 +1343,16 @@ impl Gateway {
                     "bot": context.bot,
                 })),
             )?;
+            let _ = self.store.append_event(
+                &context.user_id,
+                "boundary.denied",
+                &serde_json::json!({
+                    "rule_id": rule.id,
+                    "rule_name": rule.name,
+                    "tool": action.tool,
+                    "bot": context.bot,
+                }),
+            );
             return Err(SeraError::Forbidden(msg));
         }
         tracing::info!(
@@ -3989,6 +4019,10 @@ mod tests {
             "{late_err:?}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let events = store.events_after(&admin, 0, 50).unwrap();
+        assert!(events.iter().any(|e| e.kind == "boundary.require_approval"));
+        assert!(events.iter().any(|e| e.kind == "boundary.denied"));
     }
 
     #[test]

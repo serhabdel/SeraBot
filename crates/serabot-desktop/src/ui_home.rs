@@ -8,8 +8,29 @@ use dioxus::prelude::*;
 use serabot_desktop::provider_accounts::{QuotaView, quota_view};
 use serabot_desktop::session::{Section, Session, SettingsSection};
 use serabot_desktop::theme::Tone;
+use serabot_desktop::worker::Credentials;
+use serabot_desktop::{ApiClient, OverviewSummary};
 
 use crate::ui::{Icon, human_provider};
+
+async fn fetch_overview(session: Signal<Session>) -> Option<OverviewSummary> {
+    let creds = session.read().credentials.clone()?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let job = move |creds: std::sync::Arc<Credentials>| -> Option<OverviewSummary> {
+        let client = ApiClient::new(creds.endpoint.clone(), creds.token.clone()).ok()?;
+        client.overview().ok().flatten()
+    };
+    if std::thread::Builder::new()
+        .name("serabot-home-overview".into())
+        .spawn(move || {
+            let _ = tx.send(job(creds));
+        })
+        .is_err()
+    {
+        return None;
+    }
+    rx.await.ok().flatten()
+}
 
 #[derive(Clone, PartialEq)]
 struct HomeQuotaItem {
@@ -24,6 +45,17 @@ struct HomeQuotaItem {
 #[component]
 pub fn HomeView(session: Signal<Session>) -> Element {
     let mut session = session;
+    let mut overview = use_signal(|| Option::<OverviewSummary>::None);
+    let mut overview_loaded = use_signal(|| false);
+    if !overview_loaded() && session.read().credentials.is_some() {
+        overview_loaded.set(true);
+        spawn(async move {
+            if let Some(summary) = fetch_overview(session).await {
+                overview.set(Some(summary));
+            }
+        });
+    }
+    let ov_snapshot = overview();
     let (
         display_name,
         approvals,
@@ -157,6 +189,51 @@ pub fn HomeView(session: Signal<Session>) -> Element {
                 }
             }
 
+            if let Some(ov) = ov_snapshot {
+                div { class: "home-stats-grid",
+                    button {
+                        class: if ov.paused_routines.is_empty() { "stat-tile" } else { "stat-tile is-attention" },
+                        r#type: "button",
+                        onclick: move |_| session.write().open_section(Section::Workflows),
+                        span { class: "stat-label", "Paused routines" }
+                        strong { class: "stat-value", "{ov.paused_routines.len()}" }
+                        span { class: "stat-hint",
+                            if ov.paused_routines.is_empty() {
+                                "Schedules healthy"
+                            } else {
+                                "Reset & resume in Workflows"
+                            }
+                        }
+                    }
+                    button {
+                        class: if ov.pending_skill_proposals == 0 { "stat-tile" } else { "stat-tile is-attention" },
+                        r#type: "button",
+                        onclick: move |_| session.write().open_settings_section(SettingsSection::Tools),
+                        span { class: "stat-label", "Proposed skills" }
+                        strong { class: "stat-value", "{ov.pending_skill_proposals}" }
+                        span { class: "stat-hint", "Review in Settings \u{2192} Tools" }
+                    }
+                    button {
+                        class: "stat-tile",
+                        r#type: "button",
+                        onclick: move |_| session.write().open_settings_section(SettingsSection::Safety),
+                        span { class: "stat-label", "Action boundaries" }
+                        strong { class: "stat-value", "{ov.active_boundaries}" }
+                        span { class: "stat-hint", "{ov.boundary_hits} blocked/gated hits" }
+                    }
+                    button {
+                        class: "stat-tile",
+                        r#type: "button",
+                        onclick: move |_| session.write().open_settings_section(SettingsSection::Tools),
+                        span { class: "stat-label", "Custom tools" }
+                        strong { class: "stat-value", "{ov.custom_tools_enabled}" }
+                        span { class: "stat-hint",
+                            if ov.python_ready { "Python ready" } else { "Python idle" }
+                        }
+                    }
+                }
+            }
+
             div { class: "home-grid",
                 section { class: "card home-card",
                     div { class: "card-head",
@@ -176,11 +253,13 @@ pub fn HomeView(session: Signal<Session>) -> Element {
                                 {
                                     let aid_allow = appr.id.clone();
                                     let aid_deny = appr.id.clone();
+                                    let (headline, _) = crate::ui_cards::split_approval_summary(&appr.summary);
+                                    let headline = headline.to_owned();
                                     rsx! {
                                         div { class: "home-row", key: "{appr.id}",
                                             div { class: "home-row-copy",
                                                 strong { "{appr.tool}" }
-                                                p { class: "caption", "{appr.summary}" }
+                                                p { class: "caption", "{headline}" }
                                             }
                                             div { class: "home-row-actions",
                                                 button {

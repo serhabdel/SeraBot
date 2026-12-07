@@ -368,6 +368,20 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 : const Text('Chats'),
             actions: [
               IconButton(
+                key: const Key('open-today'),
+                tooltip: 'Today',
+                icon: const Icon(Icons.dashboard_outlined),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => TodayScreen(
+                      app: app,
+                      device: widget.device,
+                      onSelectTab: widget.onSelectTab,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
                 key: const Key('quick-jump-button'),
                 tooltip: 'Quick Jump',
                 icon: const Icon(Icons.bolt_rounded),

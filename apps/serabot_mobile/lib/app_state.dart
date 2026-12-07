@@ -290,7 +290,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _debounce?.cancel();
       _debounce = Timer(eventDebounce, refreshConversations);
     }
-    if (k == 'approval' || k.startsWith('approval.') || k == 'turn.step') {
+    if (k == 'approval' ||
+        k.startsWith('approval.') ||
+        k == 'boundary.require_approval' ||
+        k == 'turn.step') {
       if (k != 'turn.step' || e.payload['approval_id'] != null) {
         _approvalDebounce?.cancel();
         _approvalDebounce = Timer(eventDebounce, refreshApprovals);

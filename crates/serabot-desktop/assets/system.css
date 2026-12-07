@@ -4383,7 +4383,8 @@ mark.palette-hit {
 .routine-paused-banner {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 4px 0 6px;
   padding: 6px 10px;
   border-radius: var(--r-xs);
@@ -4392,4 +4393,12 @@ mark.palette-hit {
   color: var(--label-1);
   font-size: var(--fs-caption);
 }
+
+.proposal-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+
 

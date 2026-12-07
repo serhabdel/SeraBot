@@ -52,17 +52,38 @@ class Routine {
     required this.name,
     required this.enabled,
     required this.nextRunAt,
+    this.kind = 'daily',
     this.lastRunFor,
     this.time,
     this.timezone,
+    this.label,
+    this.prompt,
+    this.bot,
+    this.days = const [],
+    this.intervalMinutes,
+    this.consecutiveFailures = 0,
+    this.pausedReason,
   });
 
   final String name;
+  final String kind;
   final bool enabled;
   final String nextRunAt;
   final String? lastRunFor;
   final String? time;
   final String? timezone;
+  final String? label;
+  final String? prompt;
+  final String? bot;
+  final List<String> days;
+  final int? intervalMinutes;
+  final int consecutiveFailures;
+  final String? pausedReason;
+
+  bool get isCustom => name.startsWith('custom_');
+
+  bool get isAutoPaused =>
+      pausedReason != null && pausedReason!.trim().isNotEmpty;
 
   static Routine? fromJson(Map<String, dynamic> row) {
     final name = _clean(row, 'name', _maxName);
@@ -71,26 +92,139 @@ class Routine {
       return null;
     }
     final config = row['config'];
-    final cfg = config is Map<String, dynamic> ? config : const <String, dynamic>{};
-    String? time;
-    final t = cfg['time'];
-    if (t is String && t.isNotEmpty) {
-      time = t.runes.take(16).map(String.fromCharCode).join();
+    final cfg =
+        config is Map<String, dynamic> ? config : const <String, dynamic>{};
+    String? cfgStr(String key, int max) {
+      final raw = cfg[key];
+      if (raw is! String) return null;
+      final cleaned = raw.runes
+          .where((r) => !_isControl(r))
+          .take(max)
+          .map(String.fromCharCode)
+          .join()
+          .trim();
+      return cleaned.isEmpty ? null : cleaned;
     }
-    String? timezone;
-    final tz = cfg['timezone'] ?? cfg['tz'];
-    if (tz is String && tz.isNotEmpty) {
-      timezone = tz.runes.take(64).map(String.fromCharCode).join();
+
+    String? prompt;
+    final pRaw = cfg['prompt'];
+    if (pRaw is String && pRaw.trim().isNotEmpty) {
+      prompt = pRaw.runes.take(2000).map(String.fromCharCode).join().trim();
     }
+
+    final daysRaw = cfg['days'];
+    final days = daysRaw is List
+        ? daysRaw
+            .whereType<String>()
+            .map((d) => d.trim())
+            .where((d) => d.isNotEmpty)
+            .take(7)
+            .toList()
+        : const <String>[];
+
+    final intervalRaw = cfg['interval_minutes'];
+    final intervalMinutes =
+        intervalRaw is int ? intervalRaw : (intervalRaw is num ? intervalRaw.toInt() : null);
+
+    final failuresRaw = row['consecutive_failures'];
+    final consecutiveFailures = failuresRaw is int
+        ? failuresRaw
+        : (failuresRaw is num ? failuresRaw.toInt() : 0);
+
     return Routine(
       name: name,
+      kind: _clean(row, 'kind', _maxKind) ?? 'daily',
       enabled: enabled,
       nextRunAt: _cleanOrEmpty(row, 'next_run_at', _maxTime),
       lastRunFor: _optStr(row, 'last_run_for', _maxTime),
-      time: time,
-      timezone: timezone,
+      time: cfgStr('time', 16),
+      timezone: cfgStr('timezone', 64) ?? cfgStr('tz', 64),
+      label: cfgStr('label', 240),
+      prompt: prompt,
+      bot: cfgStr('bot', 64),
+      days: days,
+      intervalMinutes: intervalMinutes,
+      consecutiveFailures: consecutiveFailures,
+      pausedReason: _optStr(row, 'paused_reason', _maxError),
     );
   }
+}
+
+String routineDisplayTitle(Routine r) {
+  final l = r.label?.trim();
+  if (l != null && l.isNotEmpty) {
+    return l;
+  }
+  switch (r.name) {
+    case 'morning_brief':
+      return 'Morning Brief';
+    default:
+      final raw = r.name.startsWith('custom_')
+          ? r.name.substring('custom_'.length)
+          : r.name;
+      return raw
+          .split('_')
+          .where((s) => s.isNotEmpty)
+          .map((s) => s[0].toUpperCase() + s.substring(1))
+          .join(' ');
+  }
+}
+
+String formatRoutineSchedule(Routine r) {
+  final tz = r.timezone ?? 'UTC';
+  switch (r.kind) {
+    case 'interval':
+      final mins = r.intervalMinutes ?? 60;
+      if (mins >= 60 && mins % 60 == 0) {
+        final hrs = mins ~/ 60;
+        return hrs == 1 ? 'Every hour' : 'Every $hrs hours';
+      }
+      return 'Every $mins min';
+    case 'weekdays':
+      return 'Weekdays at ${r.time ?? '09:00'} ($tz)';
+    case 'weekly':
+      final dayText = r.days.isEmpty ? 'Weekly' : r.days.join(', ');
+      return '$dayText at ${r.time ?? '09:00'} ($tz)';
+    default:
+      return '${r.time ?? '\u2014'} ($tz)';
+  }
+}
+
+class RoutineRun {
+  const RoutineRun({
+    required this.id,
+    required this.routineName,
+    required this.status,
+    this.summary,
+    this.error,
+    required this.startedAt,
+    this.finishedAt,
+  });
+
+  factory RoutineRun.fromJson(Map<String, dynamic> row) {
+    return RoutineRun(
+      id: _cleanOrEmpty(row, 'id', _maxHash),
+      routineName: _cleanOrEmpty(row, 'routine_name', _maxName),
+      status: _cleanOrEmpty(row, 'status', _maxKind),
+      summary: _optStr(row, 'summary', _maxGoal),
+      error: _optStr(row, 'error', _maxError),
+      startedAt: _cleanOrEmpty(row, 'started_at', _maxTime),
+      finishedAt: _optStr(row, 'finished_at', _maxTime),
+    );
+  }
+
+  final String id;
+  final String routineName;
+  final String status;
+  final String? summary;
+  final String? error;
+  final String startedAt;
+  final String? finishedAt;
+}
+
+List<RoutineRun> parseRoutineRuns(Map<String, dynamic> value) {
+  final raw = value['runs'] as List<dynamic>? ?? const [];
+  return raw.whereType<Map<String, dynamic>>().map(RoutineRun.fromJson).toList();
 }
 
 class SourceLastRun {

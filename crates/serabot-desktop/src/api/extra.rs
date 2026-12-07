@@ -1102,3 +1102,101 @@ pub struct CustomRoutineBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
 }
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct OverviewPausedRoutine {
+    pub name: String,
+    #[serde(default)]
+    pub consecutive_failures: i64,
+    #[serde(default)]
+    pub paused_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct OverviewSummary {
+    #[serde(default)]
+    pub pending_approvals: usize,
+    #[serde(default)]
+    pub paused_routines: Vec<OverviewPausedRoutine>,
+    #[serde(default)]
+    pub pending_skill_proposals: usize,
+    #[serde(default)]
+    pub active_boundaries: usize,
+    #[serde(default)]
+    pub boundary_hits: i64,
+    #[serde(default)]
+    pub custom_tools_enabled: usize,
+    #[serde(default)]
+    pub python_ready: bool,
+}
+
+impl ApiClient {
+    /// `GET /v1/overview` (v0.75.2): unified governance & automation counts.
+    /// Returns `Ok(None)` when talking to an older server that answers 404.
+    pub fn overview(&self) -> Result<Option<OverviewSummary>, ApiError> {
+        let mut url = self.endpoint.clone();
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidResponse)?
+            .clear()
+            .extend(["v1", "overview"]);
+        let response = send_with_policy(&Method::GET, &["v1", "overview"], || {
+            self.client
+                .request(Method::GET, url.clone())
+                .bearer_auth(self.token.expose_secret())
+        })?;
+        note_rate_limit(&response);
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(None);
+        }
+        let mut bytes = Zeroizing::new(Vec::new());
+        response
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ApiError::Transport)?;
+        if bytes.len() as u64 > MAX_RESPONSE {
+            return Err(ApiError::TooLarge);
+        }
+        if !status.is_success() {
+            if let Some(err) = rejection(status.as_u16(), &bytes) {
+                return Err(err);
+            }
+            return Err(ApiError::Http(status.as_u16()));
+        }
+        let parsed: OverviewSummary =
+            serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidResponse)?;
+        Ok(Some(parsed))
+    }
+}
+
+#[cfg(test)]
+mod extra_overview_tests {
+    use super::*;
+
+    #[test]
+    fn overview_summary_parses_with_defaults() {
+        let parsed: OverviewSummary = serde_json::from_str(
+            r#"{
+                "pending_approvals": 2,
+                "paused_routines": [
+                    {"name": "custom_digest", "consecutive_failures": 3, "paused_reason": "timeout"}
+                ],
+                "pending_skill_proposals": 1,
+                "active_boundaries": 4,
+                "boundary_hits": 9,
+                "custom_tools_enabled": 5,
+                "python_ready": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.pending_approvals, 2);
+        assert_eq!(parsed.paused_routines.len(), 1);
+        assert_eq!(parsed.paused_routines[0].name, "custom_digest");
+        assert_eq!(parsed.paused_routines[0].consecutive_failures, 3);
+        assert_eq!(parsed.pending_skill_proposals, 1);
+        assert_eq!(parsed.active_boundaries, 4);
+        assert_eq!(parsed.boundary_hits, 9);
+        assert_eq!(parsed.custom_tools_enabled, 5);
+        assert!(parsed.python_ready);
+    }
+}

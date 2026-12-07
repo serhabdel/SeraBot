@@ -717,10 +717,7 @@ fn AdvancedSection(session: Signal<Session>, id: String) -> Element {
     let enabled = bot.as_ref().is_some_and(|bot| bot.enabled);
     let live = bot.as_ref().is_some_and(|bot| bot.live);
     let is_main = bot.as_ref().is_some_and(|bot| bot.role == "orchestrator");
-    const KNOWN_PACKS: &[&str] = &[
-        "office", "browser", "mail", "social", "image", "local", "cloud", "projects", "jobs",
-        "python", "custom",
-    ];
+    const KNOWN_PACKS: &[&str] = serabot_desktop::capabilities::KNOWN_TOOL_PACKS;
     rsx! {
         details { class: "advanced",
             summary { "Advanced" }

@@ -4,6 +4,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../api_client.dart';
 import '../app_state.dart';
 import '../chat_models.dart';
+import '../device.dart';
 import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
@@ -11,9 +12,15 @@ import '../status.dart';
 import '../update_flow.dart';
 import '../widgets.dart';
 import 'alerts_screen.dart';
+import 'approvals_screen.dart';
+import 'audit_screen.dart';
+import 'boundaries_screen.dart';
 import 'costs_screen.dart';
 import 'jobs_screen.dart';
 import 'mail_screen.dart';
+import 'skill_proposals_screen.dart';
+import 'today_screen.dart';
+import 'tools_studio_screen.dart';
 import 'usage_insights_screen.dart';
 
 /// Account, theme, read-only connector status, usage summary and About.
@@ -23,6 +30,7 @@ class SettingsScreen extends StatefulWidget {
     required this.session,
     required this.app,
     required this.theme,
+    this.device,
     this.versionLoader,
     this.onCheckUpdates,
     this.onQuickJump,
@@ -31,6 +39,7 @@ class SettingsScreen extends StatefulWidget {
   final OwnerSession session;
   final AppState app;
   final ThemeController theme;
+  final DeviceActions? device;
 
   /// Test hook; defaults to the installed app version.
   final Future<String> Function()? versionLoader;
@@ -238,6 +247,83 @@ class _SettingsScreenState extends State<SettingsScreen> {
               MaterialPageRoute<void>(
                 builder: (_) => MailScreen(app: widget.app),
               ),
+            ),
+          ),
+          const Divider(),
+          _section(context, 'Governance & Studio'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ActionChip(
+                  key: const Key('today-overview-settings'),
+                  avatar: const Icon(Icons.dashboard_outlined, size: 18),
+                  label: const Text('Today Overview'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => TodayScreen(
+                        app: widget.app,
+                        device: widget.device,
+                      ),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  key: const Key('boundaries-settings'),
+                  avatar: const Icon(Icons.shield_outlined, size: 18),
+                  label: const Text('Safety Boundaries'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => BoundariesScreen(app: widget.app),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  key: const Key('approvals-settings'),
+                  avatar: const Icon(Icons.fact_check_outlined, size: 18),
+                  label: const Text('Pending Approvals'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ApprovalsScreen(app: widget.app),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  key: const Key('audit-settings'),
+                  avatar: const Icon(Icons.receipt_long_outlined, size: 18),
+                  label: const Text('Audit & CSV'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AuditScreen(
+                        app: widget.app,
+                        device: widget.device,
+                      ),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  key: const Key('skill-proposals-settings'),
+                  avatar: const Icon(Icons.auto_awesome_outlined, size: 18),
+                  label: const Text('Proposed Skills'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => SkillProposalsScreen(app: widget.app),
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  key: const Key('tools-studio-settings'),
+                  avatar: const Icon(Icons.build_outlined, size: 18),
+                  label: const Text('Tools Studio'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ToolsStudioScreen(app: widget.app),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           const Divider(),

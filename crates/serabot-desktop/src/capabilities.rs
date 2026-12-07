@@ -17,6 +17,12 @@ pub const LIVE_BROWSER_TOOLS: &[&str] = &[
     "browser_dialog",
 ];
 
+/// Every tool pack exposed by the server (`crates/serabot/src/tool_packs.rs`).
+pub const KNOWN_TOOL_PACKS: &[&str] = &[
+    "office", "browser", "image", "local", "mail", "cloud", "social", "projects", "jobs", "vault",
+    "fleet", "python", "custom", "routines",
+];
+
 /// Whether the connected server knows [`LIVE_BROWSER_TOOLS`]. An unknown
 /// version counts as older.
 pub fn server_has_live_tools(version: &str) -> bool {
@@ -670,5 +676,18 @@ mod tests {
         let tools = vec!["vault_list".to_owned(), "mystery_tool".to_owned()];
         assert_eq!(labels(&tools), vec!["Use your passwords & keys"]);
         assert_eq!(uncovered(&tools), vec!["mystery_tool".to_owned()]);
+    }
+
+    #[test]
+    fn known_tool_packs_cover_all_14_server_packs() {
+        assert_eq!(KNOWN_TOOL_PACKS.len(), 14);
+        let unique: std::collections::HashSet<_> = KNOWN_TOOL_PACKS.iter().copied().collect();
+        assert_eq!(unique.len(), 14);
+        for required in ["vault", "fleet", "python", "custom", "routines"] {
+            assert!(
+                KNOWN_TOOL_PACKS.contains(&required),
+                "missing pack {required}"
+            );
+        }
     }
 }
