@@ -1004,6 +1004,46 @@ class ApiClient {
     return DigestPreview.fromJson(json);
   }
 
+  /// Downloads the caller's signed workspace bundle ZIP
+  /// (`GET /v1/workspace/bundle`, 0.75.4). Secrets are never included.
+  Future<List<int>> workspaceBundleExport() async {
+    final response = await _send(
+      'GET',
+      _uri(['v1', 'workspace', 'bundle']),
+      accept: 'application/zip',
+      timeout: const Duration(minutes: 2),
+    );
+    _checkStatus(response);
+    if (response.bodyBytes.length > 64 * 1024 * 1024) {
+      throw ApiException(ApiErrorKind.tooLarge);
+    }
+    return response.bodyBytes;
+  }
+
+  /// Imports a workspace bundle ZIP (`POST /v1/workspace/import`, 0.75.4).
+  /// `mode` is 'skip', 'rename' or 'overwrite'. Returns the report JSON.
+  Future<Map<String, dynamic>> workspaceImport(String mode, List<int> zipBytes) async {
+    final uri = _uri(
+      ['v1', 'workspace', 'import'],
+      {'mode': mode},
+    );
+    final response = await _send(
+      'POST',
+      uri,
+      bodyBytes: zipBytes,
+      extraHeaders: {'Content-Type': 'application/zip'},
+      timeout: const Duration(minutes: 2),
+    );
+    _checkStatus(response);
+    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+  }
+
+  /// The caller's workspace export history (`GET /v1/workspace/exports`, 0.75.4).
+  Future<List<dynamic>> workspaceExports() async {
+    final json = await _request('GET', ['v1', 'workspace', 'exports']);
+    return (json['exports'] as List<dynamic>?) ?? const [];
+  }
+
   /// The caller's brief as text, or null when this server has no brief route
   /// (`POST /v1/brief/preview`, 0.70).
   Future<String?> briefPreview() async {

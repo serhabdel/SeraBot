@@ -1,5 +1,10 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
@@ -64,6 +69,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   UsageReport? _usage;
   String? _usageError;
   String _version = '';
+  bool _workspaceBusy = false;
+  String? _workspaceMessage;
+  bool _workspaceError = false;
 
   @override
   void initState() {
@@ -160,6 +168,112 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } catch (_) {
       // The version label is cosmetic.
+    }
+  }
+
+  void _workspaceFlash(String message, {bool isError = false}) {
+    if (!mounted) return;
+    setState(() {
+      _workspaceMessage = message;
+      _workspaceError = isError;
+    });
+  }
+
+  /// Export the workspace as a signed ZIP and share it through the OS sheet.
+  Future<void> _exportWorkspace() async {
+    setState(() {
+      _workspaceBusy = true;
+      _workspaceMessage = null;
+    });
+    try {
+      final bytes = await widget.app.client.workspaceBundleExport();
+      final dir = await getTemporaryDirectory();
+      final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(
+        RegExp(r'[:.]'),
+        '-',
+      );
+      final file = File('${dir.path}/serabot-workspace-$stamp.zip');
+      await file.writeAsBytes(bytes, flush: true);
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path, mimeType: 'application/zip')],
+          subject: 'SeraBot workspace bundle',
+        ),
+      );
+      _workspaceFlash(
+        'Exported ${(bytes.length / 1024).round()} KB signed bundle.',
+      );
+    } on ApiException catch (e) {
+      _workspaceFlash(e.messageForUser(), isError: true);
+    } catch (_) {
+      _workspaceFlash('Could not export the workspace.', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _workspaceBusy = false);
+      }
+    }
+  }
+
+  /// Pick a bundle ZIP, choose a conflict mode, and import it.
+  Future<void> _importWorkspace() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['zip'],
+      withData: true,
+    );
+    final bytes = picked?.files.firstOrNull?.bytes;
+    if (bytes == null || bytes.isEmpty) {
+      return;
+    }
+    if (!mounted) return;
+    final mode = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Import workspace'),
+        content: const Text(
+          'How should rows that already exist be handled?\n\n'
+          'Skip keeps your current rows. Rename imports copies with a '
+          '"(imported)" suffix. Overwrite replaces your current rows.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'skip'),
+            child: const Text('Skip'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'rename'),
+            child: const Text('Rename'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, 'overwrite'),
+            child: const Text('Overwrite'),
+          ),
+        ],
+      ),
+    );
+    if (mode == null || !mounted) return;
+    setState(() {
+      _workspaceBusy = true;
+      _workspaceMessage = null;
+    });
+    try {
+      final report = await widget.app.client.workspaceImport(mode, bytes);
+      final imported = report['imported'] ?? 0;
+      final skipped = report['skipped'] ?? 0;
+      final renamed = report['renamed'] ?? 0;
+      final overwritten = report['overwritten'] ?? 0;
+      _workspaceFlash(
+        'Imported $imported, skipped $skipped, renamed $renamed, '
+        'overwritten $overwritten.',
+      );
+    } on ApiException catch (e) {
+      _workspaceFlash(e.messageForUser(), isError: true);
+    } catch (_) {
+      _workspaceFlash('Could not import that bundle.', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _workspaceBusy = false);
+      }
     }
   }
 
@@ -421,6 +535,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ),
+          const Divider(),
+          _section(context, 'Workspace'),
+          ListTile(
+            key: const Key('workspace-export'),
+            leading: const Icon(Icons.download_outlined),
+            title: const Text('Export workspace'),
+            subtitle: _workspaceBusy
+                ? const Text('Preparing signed bundle\u2026')
+                : const Text(
+                    'Download a signed ZIP of your bots, prompts, skills, '
+                    'rules, routines and memories. Secrets are never included.',
+                  ),
+            trailing: _workspaceBusy
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.chevron_right),
+            onTap: _workspaceBusy ? null : _exportWorkspace,
+          ),
+          ListTile(
+            key: const Key('workspace-import'),
+            leading: const Icon(Icons.upload_outlined),
+            title: const Text('Import workspace'),
+            subtitle: const Text(
+              'Restore a workspace bundle ZIP. The manifest signature is '
+              'verified before anything is applied.',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _workspaceBusy ? null : _importWorkspace,
+          ),
+          if (_workspaceMessage != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Text(
+                _workspaceMessage!,
+                style: TextStyle(
+                  color: _workspaceError
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.primary,
+                  fontSize: 13,
+                ),
+              ),
+            ),
           const Divider(),
           _section(context, 'About'),
           ListTile(

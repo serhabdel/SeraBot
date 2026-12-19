@@ -55,6 +55,9 @@ pub fn coded_message(body: &[u8]) -> Option<(String, String)> {
 /// Server cap for one artifact download (100 MiB).
 const MAX_ARTIFACT_BYTES: u64 = 100 * 1024 * 1024;
 
+/// Server cap for one workspace bundle download (64 MiB, matches the server).
+const MAX_WORKSPACE_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Seconds from the most recent `Retry-After` header on a 429 (0 = none seen).
 static LAST_RETRY_AFTER_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -5577,6 +5580,82 @@ impl ApiClient {
         self.request(
             Method::POST,
             &["v1", "admin", "backups", "run"],
+            &[],
+            Some(&serde_json::json!({})),
+        )
+    }
+
+    /// `GET /v1/workspace/bundle` (0.75.4): download the signed workspace
+    /// bundle ZIP. Returns the server filename and the raw bytes.
+    pub fn workspace_bundle_export(&self) -> Result<(String, Vec<u8>), ApiError> {
+        self.fetch_file(
+            &["v1", "workspace", "bundle"],
+            "serabot-workspace.zip",
+            MAX_WORKSPACE_BUNDLE_BYTES,
+        )
+    }
+
+    /// `POST /v1/workspace/import?mode=…` (0.75.4): upload a workspace bundle
+    /// ZIP for import. `mode` is "skip", "rename" or "overwrite".
+    pub fn workspace_import(
+        &self,
+        mode: &str,
+        bytes: &[u8],
+    ) -> Result<serde_json::Value, ApiError> {
+        let mode = match mode {
+            "rename" | "overwrite" => mode,
+            _ => "skip",
+        };
+        let mut url = self.endpoint.clone();
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidResponse)?
+            .clear()
+            .extend(["v1", "workspace", "import"]);
+        url.query_pairs_mut().append_pair("mode", mode);
+        let response = self
+            .client
+            .post(url)
+            .bearer_auth(self.token.expose_secret())
+            .timeout(crate::net_policy::SLOW_TIMEOUT)
+            .header(reqwest::header::CONTENT_TYPE, "application/zip")
+            .body(bytes.to_vec())
+            .send()
+            .map_err(|_| ApiError::Transport)?;
+        let status = response.status();
+        let mut body = Zeroizing::new(Vec::new());
+        response
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| ApiError::Transport)?;
+        if !status.is_success() {
+            if matches!(status.as_u16(), 400 | 422)
+                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body)
+                && let Some(message) = value.get("error").and_then(|v| v.as_str())
+                && !message.is_empty()
+                && message.len() <= 512
+            {
+                return Err(ApiError::Rejected(message.to_owned()));
+            }
+            return Err(ApiError::Http(status.as_u16()));
+        }
+        serde_json::from_slice(&body).map_err(|_| ApiError::InvalidResponse)
+    }
+
+    /// `GET /v1/workspace/exports` (0.75.4): the caller's export history.
+    pub fn workspace_exports(&self) -> Result<serde_json::Value, ApiError> {
+        self.get(&["v1", "workspace", "exports"], &[])
+    }
+
+    /// `GET /v1/ops/storage` (0.75.4, owner only): storage health metrics.
+    pub fn ops_storage(&self) -> Result<serde_json::Value, ApiError> {
+        self.get(&["v1", "ops", "storage"], &[])
+    }
+
+    /// `POST /v1/ops/backup-now` (0.75.4, owner only): trigger a backup now.
+    pub fn ops_backup_now(&self) -> Result<serde_json::Value, ApiError> {
+        self.request(
+            Method::POST,
+            &["v1", "ops", "backup-now"],
             &[],
             Some(&serde_json::json!({})),
         )
