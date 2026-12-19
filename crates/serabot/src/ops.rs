@@ -256,6 +256,23 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Whether the member opted into the nightly safety eval sweep (0.75.4).
+    /// Stored as a per-user kv row; default off.
+    pub fn nightly_eval_sweep_enabled(&self, user_id: &str) -> Result<bool> {
+        Ok(self
+            .kv_get(&format!("ops.eval_sweep.{user_id}"))?
+            .as_deref()
+            == Some("1"))
+    }
+
+    /// Set the member's nightly safety eval sweep opt-in (0.75.4).
+    pub fn set_nightly_eval_sweep_enabled(&self, user_id: &str, enabled: bool) -> Result<()> {
+        self.kv_set(
+            &format!("ops.eval_sweep.{user_id}"),
+            if enabled { "1" } else { "0" },
+        )
+    }
+
     /// Whether files may go to the member's own chats without an approval
     /// card when they ask for them (default on).
     pub fn auto_send_own(&self, user_id: &str) -> Result<bool> {
@@ -525,6 +542,7 @@ impl OpsWatch {
                 }
             }
             self.run_helpers(Utc::now()).await;
+            self.run_nightly_eval_sweeps(Utc::now()).await;
         }
     }
 
@@ -551,6 +569,94 @@ impl OpsWatch {
         if let Err(error) = self.send_due_memory_reviews(now).await {
             tracing::warn!(%error, "memory review failed");
         }
+    }
+
+    /// Nightly safety eval sweep (0.75.4): once per night at
+    /// `[ops] eval_sweep_hour_utc`, run every opted-in member's saved eval
+    /// suite with zero side effects. A regression (previously passing case now
+    /// failing) raises an `eval_regression` alert to the member.
+    pub async fn run_nightly_eval_sweeps(&self, now: DateTime<Utc>) {
+        let ops = &self.config.ops;
+        if !ops.eval_sweep_enabled || now.hour() != u32::from(ops.eval_sweep_hour_utc.min(23)) {
+            return;
+        }
+        let Some(runtime) = self.runtime.get() else {
+            return;
+        };
+        for user in self.store.list_users().unwrap_or_default() {
+            if !self
+                .store
+                .nightly_eval_sweep_enabled(&user.id)
+                .unwrap_or(false)
+                || !claim_daily(&self.store, "eval_sweep", &user.id, now).unwrap_or(false)
+            {
+                continue;
+            }
+            if let Err(error) = self.run_eval_sweep_for(&user.id, runtime).await {
+                tracing::warn!(%error, user = %user.id, "nightly eval sweep failed");
+            }
+        }
+    }
+
+    /// Run one member's eval suite and alert on regressions (pass → fail).
+    async fn run_eval_sweep_for(
+        &self,
+        user_id: &str,
+        runtime: &crate::runtime::Runtime,
+    ) -> Result<()> {
+        // Snapshot previous pass/fail state before running.
+        let previous: HashMap<String, Option<bool>> = self
+            .store
+            .list_safety_eval_cases(user_id)?
+            .into_iter()
+            .map(|case| (case.id.clone(), case.last_passed))
+            .collect();
+        if previous.is_empty() {
+            return Ok(());
+        }
+
+        let report = crate::evals::run_suite(&self.store, runtime, user_id, None)?;
+
+        // Detect regressions: was passing, now failing.
+        let regressions: Vec<String> = report
+            .results
+            .iter()
+            .filter(|result| !result.passed)
+            .filter(|result| previous.get(&result.id).copied().flatten() == Some(true))
+            .map(|result| result.name.clone())
+            .collect();
+
+        if !regressions.is_empty() {
+            let text = format!(
+                "Safety eval regression: {} case(s) that previously passed now fail: {}",
+                regressions.len(),
+                regressions.join(", ")
+            );
+            let date_key = Utc::now().format("%Y-%m-%d").to_string();
+            self.alerts
+                .raise(&Alert {
+                    user_id: user_id.to_string(),
+                    kind: "eval_regression",
+                    key: date_key,
+                    text,
+                })
+                .await?;
+            self.store.record_audit(
+                user_id,
+                "eval.regression",
+                None,
+                None,
+                None,
+                None,
+                Some(runtime.policy_version()),
+                Some(&json!({
+                    "regressions": regressions,
+                    "total": report.total,
+                    "failed": report.failed,
+                })),
+            )?;
+        }
+        Ok(())
     }
 
     async fn send_due_briefs(&self, now: DateTime<Utc>) -> Result<usize> {

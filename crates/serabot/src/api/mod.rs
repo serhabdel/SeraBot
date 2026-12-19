@@ -89,6 +89,7 @@ mod prompts;
 mod provider_accounts;
 mod provider_quota;
 mod relay;
+mod routine_pipelines;
 mod routines;
 mod settings;
 mod skills;
@@ -1025,6 +1026,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(documents::routes())
         .merge(boundaries::routes())
         .merge(evals::routes())
+        .merge(routine_pipelines::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,
         ));

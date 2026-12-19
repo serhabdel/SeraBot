@@ -51,13 +51,39 @@ pub(super) async fn create_boundary(
 }
 
 /// `PUT /v1/boundaries/{id}`: update an existing boundary rule owned by the caller.
+/// With `?dry_run=true`, returns an impact summary (matching tools + recent
+/// audit hits + standing grants that would be superseded) without persisting.
 pub(super) async fn update_boundary(
     State(state): State<Arc<ApiState>>,
     Extension(user): Extension<ActingUser>,
     Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
     Json(body): Json<BoundaryRuleInput>,
 ) -> Result<Json<Value>> {
     crate::util::validate_id(&id)?;
+
+    // Pre-flight dry-run (0.75.4): compute the impact summary without saving.
+    if query.get("dry_run").is_some_and(|v| v == "true") {
+        let limit = query
+            .get("limit")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(200)
+            .clamp(1, 500);
+        let report = state.store.dry_run_boundary_rule(
+            &user.id,
+            &body,
+            state.runtime.policy(),
+            limit,
+        )?;
+        // Also count standing grants (approved actions) that the rule would supersede.
+        let standing_grants = count_superseded_grants(&state, &user.id, &body)?;
+        return Ok(Json(json!({
+            "dry_run": true,
+            "impact": report,
+            "standing_grants_superseded": standing_grants,
+        })));
+    }
+
     let rule = state
         .store
         .update_boundary_rule(&user.id, &id, &body, state.runtime.policy())?
@@ -78,6 +104,62 @@ pub(super) async fn update_boundary(
         })),
     )?;
     Ok(Json(json!({ "boundary": rule })))
+}
+
+/// Count standing approval grants that a proposed boundary rule would supersede.
+fn count_superseded_grants(
+    state: &Arc<ApiState>,
+    user_id: &str,
+    input: &BoundaryRuleInput,
+) -> Result<usize> {
+    let norm = crate::boundaries::validate_rule_input(input, state.runtime.policy())?;
+    let candidate = crate::boundaries::BoundaryRule {
+        id: "dry-run".into(),
+        user_id: user_id.to_owned(),
+        name: norm.name,
+        description: norm.description,
+        enabled: true,
+        bot_pattern: norm.bot_pattern,
+        tool_pattern: norm.tool_pattern,
+        arg_contains: norm.arg_contains,
+        host_pattern: norm.host_pattern,
+        action: norm.action.as_str().to_owned(),
+        hit_count: 0,
+        last_hit_at: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    let connection = state.store.connection()?;
+    let mut stmt = connection.prepare(
+        "SELECT sg.tool, a.canonical_args, sg.destination
+         FROM standing_grants sg
+         LEFT JOIN actions a ON a.id = sg.approval_id
+         WHERE sg.user_id = ?1 AND sg.revoked_at IS NULL
+         ORDER BY sg.created_at DESC
+         LIMIT 500",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![user_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut count = 0usize;
+    for item in rows {
+        let (tool, canonical_args, destination) = item?;
+        let args = canonical_args.unwrap_or_default();
+        if crate::boundaries::rule_matches(
+            &candidate,
+            "*",
+            &tool,
+            &args,
+            destination.as_deref(),
+        ) {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// `DELETE /v1/boundaries/{id}`: delete a boundary rule owned by the caller.

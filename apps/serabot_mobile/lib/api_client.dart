@@ -2212,6 +2212,43 @@ class ApiClient {
     return snapshot;
   }
 
+  /// `GET /v1/pipelines` (0.75.4): list the member's routine pipelines.
+  Future<List<PipelineInfo>> listPipelines() async {
+    final json = await _request('GET', ['v1', 'pipelines']);
+    final rows = parsePipelines(json);
+    if (rows == null) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows;
+  }
+
+  /// `POST /v1/pipelines/{id}/run` (0.75.4): trigger a pipeline run.
+  Future<Map<String, dynamic>> runPipeline(String id, {int? fromStep}) async {
+    _checkId(id);
+    return _request(
+      'POST',
+      ['v1', 'pipelines', id, 'run'],
+      body: fromStep != null ? {'from_step': fromStep} : const {},
+    );
+  }
+
+  /// `GET /v1/pipelines/{id}/runs` (0.75.4): list run history for a pipeline.
+  Future<List<PipelineRunInfo>> listPipelineRuns(String id) async {
+    _checkId(id);
+    final json = await _request('GET', ['v1', 'pipelines', id, 'runs']);
+    final rows = parsePipelineRuns(json);
+    if (rows == null) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows;
+  }
+
+  /// `DELETE /v1/pipelines/{id}` (0.75.4): delete a pipeline.
+  Future<void> deletePipeline(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'pipelines', id]);
+  }
+
   /// Redacted tool and approval timeline for one conversation (Wave A5).
   /// Returns null when the server does not expose `/v1/traces` yet.
   Future<ConversationTracePage?> conversationTraces(

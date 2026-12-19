@@ -99,6 +99,53 @@ pub struct WorkflowsSnapshot {
     pub active_supported: bool,
 }
 
+// ---------------------------------------------------------------------------
+// Routine pipelines (0.75.4)
+// ---------------------------------------------------------------------------
+
+/// One step definition inside a routine pipeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipelineStepDef {
+    pub kind: String,
+    pub summary: String,
+}
+
+/// One routine pipeline from `GET /v1/pipelines`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipelineInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub steps: Vec<PipelineStepDef>,
+    pub enabled: bool,
+    pub updated_at: String,
+}
+
+/// One step log entry inside a pipeline run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipelineStepLog {
+    pub index: usize,
+    pub kind: String,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    pub output_preview: Option<String>,
+}
+
+/// One pipeline run from `GET /v1/pipelines/{id}/runs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipelineRunInfo {
+    pub id: String,
+    pub pipeline_id: String,
+    pub status: String,
+    pub current_step: usize,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    pub steps: Vec<PipelineStepLog>,
+}
+
 fn clean(value: &Value, key: &str, max: usize) -> Option<String> {
     let text: String = value
         .get(key)?
@@ -262,6 +309,95 @@ pub fn parse_active_workflows(value: &Value) -> Option<Vec<ActiveWorkflow>> {
         return None;
     }
     Some(rows.iter().filter_map(parse_active).collect())
+}
+
+/// Parse the pipeline list from `GET /v1/pipelines` (0.75.4).
+pub fn parse_pipelines(value: &Value) -> Option<Vec<PipelineInfo>> {
+    let rows = value.get("pipelines")?.as_array()?;
+    if rows.len() > MAX_ROUTINES {
+        return None;
+    }
+    Some(rows.iter().filter_map(parse_pipeline).collect())
+}
+
+fn parse_pipeline(value: &Value) -> Option<PipelineInfo> {
+    let steps = value
+        .get("steps")?
+        .as_array()?
+        .iter()
+        .take(MAX_STEPS)
+        .map(|step| PipelineStepDef {
+            kind: clean(step, "kind", MAX_KIND).unwrap_or_default(),
+            summary: step_summary(step),
+        })
+        .collect();
+    Some(PipelineInfo {
+        id: clean(value, "id", MAX_LABEL)?,
+        name: clean(value, "name", MAX_NAME).unwrap_or_default(),
+        description: clean(value, "description", MAX_GOAL).unwrap_or_default(),
+        steps,
+        enabled: value.get("enabled")?.as_bool().unwrap_or(false),
+        updated_at: clean(value, "updated_at", MAX_TIME).unwrap_or_default(),
+    })
+}
+
+fn step_summary(step: &Value) -> String {
+    let kind = step.get("kind").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "fetch_source" => clean(step, "url", MAX_URL).unwrap_or_default(),
+        "rag_search" => clean(step, "query", MAX_PROMPT).unwrap_or_default(),
+        "sql_read" => clean(step, "target", MAX_KIND).unwrap_or_default(),
+        "extract" => {
+            let from = clean(step, "from", MAX_LABEL).unwrap_or_default();
+            let pattern = clean(step, "pattern", MAX_PROMPT).unwrap_or_default();
+            format!("{from} → {pattern}")
+        }
+        "deliver_brief" => clean(step, "title", MAX_LABEL).unwrap_or_else(|| "Brief".into()),
+        _ => String::new(),
+    }
+}
+
+/// Parse the run history from `GET /v1/pipelines/{id}/runs` (0.75.4).
+pub fn parse_pipeline_runs(value: &Value) -> Option<Vec<PipelineRunInfo>> {
+    let rows = value.get("runs")?.as_array()?;
+    if rows.len() > MAX_ACTIVE {
+        return None;
+    }
+    Some(rows.iter().filter_map(parse_pipeline_run).collect())
+}
+
+fn parse_pipeline_run(value: &Value) -> Option<PipelineRunInfo> {
+    let steps = value
+        .get("cursor")
+        .and_then(|c| c.get("steps"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(MAX_STEPS)
+                .filter_map(|step| {
+                    Some(PipelineStepLog {
+                        index: step.get("index")?.as_u64()? as usize,
+                        kind: clean(step, "kind", MAX_KIND).unwrap_or_default(),
+                        status: clean(step, "status", MAX_LABEL).unwrap_or_default(),
+                        started_at: clean(step, "started_at", MAX_TIME).unwrap_or_default(),
+                        finished_at: clean(step, "finished_at", MAX_TIME),
+                        error: clean(step, "error", MAX_ERROR),
+                        output_preview: clean(step, "output_preview", MAX_PROMPT),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(PipelineRunInfo {
+        id: clean(value, "id", MAX_LABEL)?,
+        pipeline_id: clean(value, "pipeline_id", MAX_LABEL).unwrap_or_default(),
+        status: clean(value, "status", MAX_LABEL).unwrap_or_default(),
+        current_step: value.get("current_step")?.as_u64().unwrap_or(0) as usize,
+        started_at: clean(value, "started_at", MAX_TIME),
+        finished_at: clean(value, "finished_at", MAX_TIME),
+        error: clean(value, "error", MAX_ERROR),
+        steps,
+    })
 }
 
 /// Morning brief row and `watch_{n}` rows for the merged schedule panel (B2).
