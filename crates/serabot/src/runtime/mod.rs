@@ -84,6 +84,10 @@ pub struct TurnPayload {
     pub ask_mode: bool,
     #[serde(default)]
     pub route: Option<PinnedRoute>,
+    /// The scheduled routine that queued this turn, when it did (0.75.4:
+    /// route ROI attribution). Routing metadata only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_name: Option<String>,
     #[serde(default)]
     pub handoff: Option<HandoffContext>,
     /// Present on turns created by `team_ask`, `team_reply`, or the room-mode
@@ -129,6 +133,11 @@ pub struct ScheduledPayload {
     /// Explicit routine name for custom recurring routines (v0.75.0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_name: Option<String>,
+    /// Budget circuit breaker (0.75.4): when the member is at 100% of their
+    /// monthly budget under `downgrade_routines`, the scheduler pins this
+    /// cheaper route for the routine's turn instead of the bot's normal one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_route: Option<crate::config::BotRoute>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

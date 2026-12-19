@@ -293,6 +293,7 @@ pub(super) async fn run_routine(
             conversation_id,
             user_id: user.id.clone(),
             routine_name: Some(name.clone()),
+            fallback_route: None,
         })?,
         5,
         chrono::Utc::now(),

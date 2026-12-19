@@ -618,6 +618,10 @@ fn ProviderCard(
     provider: ProviderStatus,
 ) -> Element {
     let mut confirm = use_signal(|| false);
+    let mut canary_busy = use_signal(|| false);
+    let mut canary_report = use_signal(
+        || Option::<Result<serabot_desktop::usage_insights::CanaryReport, String>>::None,
+    );
     let (can_write, is_admin, testing, test_outcome) = {
         let s = session.read();
         (
@@ -731,6 +735,38 @@ fn ProviderCard(
                     StatusChip { tone, text }
                 }
             }
+            if let Some(result) = canary_report() {
+                match result {
+                    Ok(report) => rsx! {
+                        div { class: "prov-note info", role: "status",
+                            div { class: "prov-card-name",
+                                if report.passed {
+                                    "Route canary passed"
+                                } else {
+                                    "Route canary found problems"
+                                }
+                                span { class: "tiny", " · {report.provider}/{report.model}" }
+                            }
+                            for check in report.checks.iter() {
+                                div { key: "{check.name}", class: "tiny",
+                                    if check.skipped {
+                                        "{check.name}: skipped — {check.detail}"
+                                    } else if check.passed {
+                                        "{check.name}: passed — {check.detail}"
+                                    } else {
+                                        "{check.name}: FAILED — {check.detail}"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    Err(message) => rsx! {
+                        div { class: "prov-note warn", role: "alert",
+                            "Route canary could not run: {message}"
+                        }
+                    },
+                }
+            }
             if provider.kind == "claude-agent-sdk" {
                 GatewayStatusStrip { session, provider_id: id.clone(), can_write }
             }
@@ -764,6 +800,38 @@ fn ProviderCard(
                         Icon { name: "refresh", size: 14 }
                         if testing { "Testing\u{2026}" } else { "Test" }
                     }
+                }
+                button {
+                    class: "btn ghost sm",
+                    r#type: "button",
+                    title: "Run the synthetic boundary, schema and prompt-adherence checks against this route before promoting it to a bot",
+                    disabled: canary_busy(),
+                    onclick: {
+                        let id = id.clone();
+                        move |_| {
+                            canary_busy.set(true);
+                            canary_report.set(None);
+                            let id = id.clone();
+                            spawn(async move {
+                                let result = crate::ui_usage_insights::load_with(
+                                    session,
+                                    "serabot-provider-canary",
+                                    move |credentials| {
+                                        serabot_desktop::usage_insights::run_provider_canary(
+                                            credentials,
+                                            &id,
+                                            None,
+                                        )
+                                    },
+                                )
+                                .await;
+                                canary_report.set(Some(result));
+                                canary_busy.set(false);
+                            });
+                        }
+                    },
+                    Icon { name: "shield", size: 14 }
+                    if canary_busy() { "Canary\u{2026}" } else { "Test route" }
                 }
                 if let Some(url) = key_url {
                     button {

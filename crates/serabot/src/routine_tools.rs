@@ -562,6 +562,7 @@ impl Tool for RoutineRunTool {
                 conversation_id,
                 user_id: context.user_id.clone(),
                 routine_name: Some(name.to_owned()),
+                fallback_route: None,
             })?,
             5,
             chrono::Utc::now(),

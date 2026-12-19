@@ -25,6 +25,18 @@ class _UsageInsightsScreenState extends State<UsageInsightsScreen> {
   UsageInsights? _insights;
   UsageReport? _report;
 
+  // Budget circuit breaker & route ROI (0.75.4).
+  BudgetView? _budget;
+  RouteRoiReport? _roi;
+  ToolFootprintReport? _footprint;
+  String _budgetMode = 'alert_only';
+  final _budgetDollars = TextEditingController();
+  final _fbProvider = TextEditingController();
+  final _fbModel = TextEditingController();
+  bool _savingBudget = false;
+  String? _budgetFormError;
+  bool _budgetFormDirty = false;
+
   /// Guards against an older response landing after a newer one.
   int _generation = 0;
 
@@ -32,6 +44,14 @@ class _UsageInsightsScreenState extends State<UsageInsightsScreen> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _budgetDollars.dispose();
+    _fbProvider.dispose();
+    _fbModel.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -45,14 +65,28 @@ class _UsageInsightsScreenState extends State<UsageInsightsScreen> {
       final client = widget.app.client;
       final insights = await client.usageInsights(days: days);
       final report = await client.usage(days: days);
+      // The pillar-4 endpoints are optional: an older server answers 404 and
+      // the rest of the screen must keep working.
+      final roiDays = days < 30 ? 30 : days;
+      final budget = await _optional(() => client.budget());
+      final roi = await _optional(() => client.routeRoi(days: roiDays));
+      final footprint = await _optional(
+        () => client.toolFootprint(days: roiDays),
+      );
       if (!mounted || generation != _generation) {
         return;
       }
       setState(() {
         _insights = insights;
         _report = report;
+        _budget = budget;
+        _roi = roi;
+        _footprint = footprint;
         _loading = false;
       });
+      if (budget != null) {
+        _hydrateBudgetForm(budget);
+      }
     } on ApiException catch (e) {
       if (!mounted || generation != _generation) {
         return;
@@ -64,12 +98,109 @@ class _UsageInsightsScreenState extends State<UsageInsightsScreen> {
     }
   }
 
+  /// Fill the policy form from the server view. Only runs while the form is
+  /// pristine so a refresh never eats an edit in progress.
+  void _hydrateBudgetForm(BudgetView budget) {
+    if (_budgetFormDirty || _budgetFormError != null || _savingBudget) {
+      return;
+    }
+    final policy = budget.policy;
+    final mode = policy?.mode ?? budget.mode;
+    final cents = policy?.monthlyBudgetCents ?? budget.budgetCents;
+    final route = policy?.fallbackRoute;
+    setState(() {
+      _budgetMode = budgetModes.contains(mode) ? mode : 'alert_only';
+      _budgetDollars.text = _dollarsText(cents);
+      _fbProvider.text = route?.provider ?? '';
+      _fbModel.text = route?.model ?? '';
+      _budgetFormError = null;
+    });
+  }
+
+  static String _dollarsText(int cents) {
+    if (cents <= 0) {
+      return '';
+    }
+    return (cents / 100).toStringAsFixed(2);
+  }
+
+  Future<void> _saveBudget() async {
+    final dollarsText = _budgetDollars.text.trim();
+    final int cents;
+    if (dollarsText.isEmpty) {
+      cents = 0;
+    } else {
+      final dollars = double.tryParse(dollarsText);
+      if (dollars == null || !dollars.isFinite || dollars < 0 || dollars > 1000000) {
+        setState(() {
+          _budgetFormError =
+              'Enter a monthly budget in dollars (0 or empty disables the breaker).';
+        });
+        return;
+      }
+      cents = (dollars * 100).round();
+    }
+    BudgetFallbackRoute? fallback;
+    if (_budgetMode == 'downgrade_routines') {
+      final provider = _fbProvider.text.trim();
+      final model = _fbModel.text.trim();
+      if (provider.isEmpty || model.isEmpty) {
+        setState(() {
+          _budgetFormError =
+              'Downgrade routines needs a fallback provider and model.';
+        });
+        return;
+      }
+      fallback = BudgetFallbackRoute(provider: provider, model: model);
+    }
+    setState(() {
+      _savingBudget = true;
+      _budgetFormError = null;
+    });
+    try {
+      final updated = await widget.app.client.saveBudget(
+        BudgetUpdate(
+          mode: _budgetMode,
+          monthlyBudgetCents: cents,
+          fallbackRoute: fallback,
+        ),
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _budget = updated;
+        _savingBudget = false;
+        _budgetFormDirty = false;
+      });
+      _hydrateBudgetForm(updated);
+    } on ApiException catch (e) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _savingBudget = false;
+        _budgetFormError = e.messageForUser();
+      });
+    }
+  }
+
   void _setDays(int days) {
     if (days == _days) {
       return;
     }
     setState(() => _days = days);
     _load();
+  }
+
+  /// Runs one optional endpoint call; an older server's 404 (or any API
+  /// error) degrades to null instead of breaking the screen.
+  Future<T?> _optional<T>(Future<T> Function() call) async {
+    try {
+      return await call();
+    } on ApiException {
+      return null;
+    }
   }
 
   @override
@@ -120,6 +251,10 @@ class _UsageInsightsScreenState extends State<UsageInsightsScreen> {
               _tunnelCard(context, insights),
               const SizedBox(height: 12),
               _modelsCard(context, insights),
+              const SizedBox(height: 12),
+              _budgetCard(context),
+              const SizedBox(height: 12),
+              _roiCard(context),
               if (insights.resources != null) ...[
                 const SizedBox(height: 12),
                 _loadCard(context, insights.resources!),
@@ -277,6 +412,223 @@ class _UsageInsightsScreenState extends State<UsageInsightsScreen> {
     );
   }
 
+  /// Budget policy card (0.75.4): status, mode switch, monthly budget and
+  /// the fallback route. Interactive chat always stays available; the
+  /// breaker only ever gates scheduled routines.
+  Widget _budgetCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final budget = _budget;
+    return _Card(
+      key: const Key('budget-card'),
+      title: 'Budget policy',
+      trailing: budget == null
+          ? null
+          : Chip(
+              label: Text(budgetStatusLabel(budget.status)),
+              backgroundColor: switch (budget.status) {
+                'critical' => scheme.errorContainer,
+                'warning' => scheme.tertiaryContainer,
+                _ => scheme.primaryContainer,
+              },
+            ),
+      child: budget == null
+          ? Text(
+              _loading
+                  ? 'Loading budget\u2026'
+                  : 'Budget endpoints are not available on this server.',
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  budget.budgetCents > 0
+                      ? '${formatCents(budget.spentCents)} of '
+                            '${formatCents(budget.budgetCents)} this month · '
+                            '${budgetPercent(budget.spentCents, budget.budgetCents)}%'
+                      : 'No monthly budget set — the breaker is off.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'At 100% of the budget',
+                  style: theme.textTheme.labelLarge,
+                ),
+                const SizedBox(height: 4),
+                SegmentedButton<String>(
+                  key: const Key('budget-mode'),
+                  segments: [
+                    for (final mode in budgetModes)
+                      ButtonSegment(
+                        value: mode,
+                        label: Text(budgetModeLabel(mode)),
+                      ),
+                  ],
+                  selected: {_budgetMode},
+                  onSelectionChanged: _savingBudget
+                      ? null
+                      : (selection) => setState(() {
+                          _budgetMode = selection.first;
+                          _budgetFormError = null;
+                          _budgetFormDirty = true;
+                        }),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const Key('budget-dollars'),
+                  controller: _budgetDollars,
+                  enabled: !_savingBudget,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Monthly budget (USD; empty disables)',
+                    hintText: '50.00',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (_) => setState(() {
+                    _budgetFormError = null;
+                    _budgetFormDirty = true;
+                  }),
+                ),
+                if (_budgetMode == 'downgrade_routines') ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const Key('budget-fallback-provider'),
+                    controller: _fbProvider,
+                    enabled: !_savingBudget,
+                    decoration: const InputDecoration(
+                      labelText: 'Fallback route provider',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (_) => setState(() {
+                      _budgetFormError = null;
+                      _budgetFormDirty = true;
+                    }),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const Key('budget-fallback-model'),
+                    controller: _fbModel,
+                    enabled: !_savingBudget,
+                    decoration: const InputDecoration(
+                      labelText: 'Fallback route model',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (_) => setState(() {
+                      _budgetFormError = null;
+                      _budgetFormDirty = true;
+                    }),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Text(
+                  'At 80% you get a warning; at 100% the mode above applies '
+                  'to scheduled routines. Interactive chat always stays '
+                  'available.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                if (_budgetFormError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _budgetFormError!,
+                    key: const Key('budget-form-error'),
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: scheme.error),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    key: const Key('budget-save'),
+                    onPressed: _savingBudget ? null : _saveBudget,
+                    icon: _savingBudget
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save, size: 18),
+                    label: Text(
+                      _savingBudget ? 'Saving\u2026' : 'Save policy',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  /// Cost / cache-hit leaderboard per bot and per routine, plus the
+  /// tool-pack footprint advisor (0.75.4).
+  Widget _roiCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final roi = _roi;
+    final footprint = _footprint;
+    return _Card(
+      key: const Key('roi-card'),
+      title: 'Cost & cache-hit leaderboard',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (roi == null)
+            Text(
+              _loading
+                  ? 'Loading route ROI\u2026'
+                  : 'Route ROI endpoints are not available on this server.',
+            )
+          else if (roi.isEmpty)
+            const Text('No route metrics in this period yet.')
+          else ...[
+            if (roi.perBot.isNotEmpty) ...[
+              Text('Per bot', style: theme.textTheme.labelLarge),
+              for (final entry in roi.perBot)
+                _RoiTile(entry: entry, key: Key('roi-bot-${entry.name}')),
+            ],
+            if (roi.perRoutine.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('Per routine', style: theme.textTheme.labelLarge),
+              for (final entry in roi.perRoutine)
+                _RoiTile(
+                  entry: entry,
+                  key: Key('roi-routine-${entry.name}'),
+                ),
+            ],
+          ],
+          if (footprint != null && footprint.bots.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('Tool-pack footprint', style: theme.textTheme.labelLarge),
+            for (final bot in footprint.bots)
+              ListTile(
+                key: Key('footprint-${bot.bot}'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(bot.bot, overflow: TextOverflow.ellipsis),
+                subtitle: Text(
+                  'packs: ${bot.packs.join(', ')} · '
+                  '~${formatCount(bot.estPackTokens)} tokens/turn · '
+                  '${formatCount(bot.preloadedTools)} tools',
+                ),
+                trailing: Text(
+                  bot.prunable
+                      ? '${bot.unusedTools.length} unused · strict_tools candidate'
+                      : bot.strictTools
+                      ? 'strict_tools on'
+                      : 'all pack tools used',
+                  style: theme.textTheme.bodySmall,
+                  textAlign: TextAlign.end,
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _loadCard(BuildContext context, List<InsightResourceSample> samples) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -315,7 +667,7 @@ class _UsageInsightsScreenState extends State<UsageInsightsScreen> {
 }
 
 class _Card extends StatelessWidget {
-  const _Card({required this.title, required this.child, this.trailing});
+  const _Card({required this.title, required this.child, this.trailing, super.key});
 
   final String title;
   final Widget child;
@@ -378,6 +730,39 @@ class _StatTile extends StatelessWidget {
             if (caption != null)
               Text(caption!, style: theme.textTheme.bodySmall),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One leaderboard row: name, cost, tokens, cache hit, latency, failovers.
+class _RoiTile extends StatelessWidget {
+  const _RoiTile({required this.entry, super.key});
+
+  final RouteRoiEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      title: Text(
+        entry.name.isEmpty ? 'Unnamed' : entry.name,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        '${formatCount(entry.totalTokens)} tokens · '
+        '${entry.cacheHitPercent}% cache hit · '
+        'p50 ${humanLatency(entry.latencyP50Ms)} · '
+        'p95 ${humanLatency(entry.latencyP95Ms)} · '
+        '${entry.failoverCount} failovers',
+      ),
+      trailing: Text(
+        formatCents(entry.costCents),
+        style: theme.textTheme.bodyMedium?.copyWith(
+          fontWeight: FontWeight.w600,
         ),
       ),
     );

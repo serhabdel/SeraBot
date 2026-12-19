@@ -987,6 +987,83 @@ class ApiClient {
     return UsageInsights.fromJson(json);
   }
 
+  /// Budget status and policy (`GET /v1/budget`, 0.75.4).
+  Future<BudgetView> budget() async {
+    final json = await _request('GET', ['v1', 'budget']);
+    return BudgetView.fromJson(json);
+  }
+
+  /// Saves the budget policy and returns the refreshed status
+  /// (`PUT /v1/budget`, 0.75.4).
+  Future<BudgetView> saveBudget(BudgetUpdate update) async {
+    if (!budgetModes.contains(update.mode)) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Unknown budget mode.',
+      );
+    }
+    if (update.monthlyBudgetCents < 0 || update.monthlyBudgetCents > 100000000) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'The monthly budget must be 0\u2013100000000 cents.',
+      );
+    }
+    final json = await _request(
+      'PUT',
+      ['v1', 'budget'],
+      body: update.toJson(),
+    );
+    return BudgetView.fromJson(json);
+  }
+
+  /// Cost / cache-hit leaderboard per bot and per routine
+  /// (`GET /v1/analytics/route-roi`, 0.75.4).
+  Future<RouteRoiReport> routeRoi({int days = 30}) async {
+    if (days < 1 || days > 365) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'ROI days must be 1\u2013365.',
+      );
+    }
+    final json = await _request(
+      'GET',
+      ['v1', 'analytics', 'route-roi'],
+      query: {'days': '$days'},
+    );
+    return RouteRoiReport.fromJson(json);
+  }
+
+  /// Preloaded tool-pack footprint per bot
+  /// (`GET /v1/analytics/tool-footprint`, 0.75.4).
+  Future<ToolFootprintReport> toolFootprint({int days = 30}) async {
+    if (days < 1 || days > 365) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Footprint days must be 1\u2013365.',
+      );
+    }
+    final json = await _request(
+      'GET',
+      ['v1', 'analytics', 'tool-footprint'],
+      query: {'days': '$days'},
+    );
+    return ToolFootprintReport.fromJson(json);
+  }
+
+  /// Runs the synthetic boundary, schema and prompt-adherence checks against
+  /// one provider route (`POST /v1/providers/{id}/canary`, 0.75.4).
+  Future<CanaryReport> providerCanary(String providerId, {String? model}) async {
+    if (!validId(providerId)) {
+      throw ApiException(ApiErrorKind.validation, detail: 'Invalid provider id.');
+    }
+    final json = await _request(
+      'POST',
+      ['v1', 'providers', providerId, 'canary'],
+      body: {if (model != null && model.trim().isNotEmpty) 'model': model.trim()},
+    );
+    return CanaryReport.fromJson(json);
+  }
+
   /// Alerts and delivery settings for the caller (`GET /v1/alerts`, 0.68).
   Future<AlertsView> alerts() async {
     final json = await _request('GET', ['v1', 'alerts']);
