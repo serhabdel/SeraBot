@@ -268,13 +268,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Pick a bundle ZIP, choose a conflict mode, and import it.
   Future<void> _importWorkspace() async {
-    final picked = await FilePicker.platform.pickFiles(
+    final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['zip'],
-      withData: true,
     );
-    final bytes = picked?.files.firstOrNull?.bytes;
-    if (bytes == null || bytes.isEmpty) {
+    if (picked.isEmpty) return;
+    final bytes = await picked.first.readAsBytes();
+    if (bytes.isEmpty) {
       return;
     }
     if (!mounted) return;

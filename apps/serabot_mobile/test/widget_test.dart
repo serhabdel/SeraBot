@@ -347,6 +347,10 @@ void main() {
     await tester.tap(find.text('Dark'));
     await tester.pumpAndSettle();
     expect(Theme.of(tester.element(find.byType(Scaffold).first)).brightness, Brightness.dark);
+    // 0.75.4 added a Workspace section above About; drag the ListView down to
+    // build and reveal the sign-out tile, then tap it.
+    await tester.drag(find.byType(ListView), const Offset(0, -800));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('sign-out')));
     await tester.pumpAndSettle();
     // Signing out asks first; nothing is sent until the user confirms.

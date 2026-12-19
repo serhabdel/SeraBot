@@ -8,6 +8,7 @@
 /// reconciled against the server: a draft whose conversation still accepts
 /// turns is submitted, otherwise it is flagged with a conflict badge for the
 /// member to resolve explicitly. Nothing is silently dropped or replayed.
+library;
 
 import 'dart:async';
 import 'dart:convert';
@@ -113,8 +114,8 @@ class OutboxReconcileResult {
 /// File-backed offline cache and outbox. All state lives under the app's
 /// documents directory; nothing leaves the device except explicit submits.
 class OfflineCache {
-  OfflineCache({Future<Directory>? documentsDir})
-      : _documentsDir = documentsDir ?? getApplicationDocumentsDirectory();
+  OfflineCache({Future<Directory> Function()? documentsDir})
+      : _documentsDir = documentsDir ?? getApplicationDocumentsDirectory;
 
   final Future<Directory> Function() _documentsDir;
 

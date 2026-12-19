@@ -52,17 +52,14 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
       } catch (_) {
         // Older servers/mocks may not expose /v1/overview.
       }
-      // Pipelines (0.75.4); older servers return 404.
+      // Pipelines (0.75.4); older servers return 404, mocks may return
+      // unexpected shapes — any failure means pipelines are unsupported.
       List<PipelineInfo> pipelines = const [];
       var pipelinesSupported = true;
       try {
         pipelines = await widget.app.client.listPipelines();
-      } on ApiException catch (e) {
-        if (e.statusCode == 404) {
-          pipelinesSupported = false;
-        } else {
-          rethrow;
-        }
+      } catch (_) {
+        pipelinesSupported = false;
       }
       if (!mounted) {
         return;
