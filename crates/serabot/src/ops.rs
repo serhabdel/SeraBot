@@ -1663,13 +1663,17 @@ pub fn collect_storage_health(store: &Store) -> Result<StorageHealth> {
         connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
 
     // PASSIVE checkpoint: reports the WAL backlog without blocking readers or
-    // writers and without waiting for locks.
+    // writers and without waiting for locks. Non-WAL journals (e.g. in-memory
+    // databases) report -1 for the frame counts; clamp those to 0.
     let (wal_busy, wal_frames, wal_checkpointed_frames): (i64, i64, i64) = connection
         .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
         .unwrap_or((0, 0, 0));
+    let wal_frames = wal_frames.max(0);
+    let wal_checkpointed_frames = wal_checkpointed_frames.max(0);
 
+    drop(connection);
     let backup = backup_status(store)?;
     Ok(StorageHealth {
         page_count,
@@ -1728,7 +1732,10 @@ mod tests {
             .kv_set(BACKUP_STATUS_KEY, &serde_json::to_string(&status).unwrap())
             .unwrap();
         let health = collect_storage_health(&store).unwrap();
-        assert_eq!(health.last_backup_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(
+            health.last_backup_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
         assert_eq!(health.last_backup_ok, Some(true));
         assert_eq!(health.last_restore_ok, Some(true));
         assert!(health.last_restore_detail.unwrap().contains("integrity ok"));

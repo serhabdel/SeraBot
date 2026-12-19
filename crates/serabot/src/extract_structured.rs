@@ -157,10 +157,10 @@ fn validate_value(schema: &Value, value: &Value, path: &str, errors: &mut Vec<St
         }
     }
 
-    if let Some(enum_values) = schema_obj.get("enum").and_then(Value::as_array) {
-        if !enum_values.contains(value) {
-            errors.push(format!("{path}: value is not in the allowed enum"));
-        }
+    if let Some(enum_values) = schema_obj.get("enum").and_then(Value::as_array)
+        && !enum_values.contains(value)
+    {
+        errors.push(format!("{path}: value is not in the allowed enum"));
     }
 
     match value {
@@ -206,21 +206,21 @@ fn validate_value(schema: &Value, value: &Value, path: &str, errors: &mut Vec<St
             }
         }
         Value::Array(items) => {
-            if let Some(min_items) = schema_obj.get("minItems").and_then(Value::as_u64) {
-                if (items.len() as u64) < min_items {
-                    errors.push(format!(
-                        "{path}: expected at least {min_items} items but got {}",
-                        items.len()
-                    ));
-                }
+            if let Some(min_items) = schema_obj.get("minItems").and_then(Value::as_u64)
+                && (items.len() as u64) < min_items
+            {
+                errors.push(format!(
+                    "{path}: expected at least {min_items} items but got {}",
+                    items.len()
+                ));
             }
-            if let Some(max_items) = schema_obj.get("maxItems").and_then(Value::as_u64) {
-                if (items.len() as u64) > max_items {
-                    errors.push(format!(
-                        "{path}: expected at most {max_items} items but got {}",
-                        items.len()
-                    ));
-                }
+            if let Some(max_items) = schema_obj.get("maxItems").and_then(Value::as_u64)
+                && (items.len() as u64) > max_items
+            {
+                errors.push(format!(
+                    "{path}: expected at most {max_items} items but got {}",
+                    items.len()
+                ));
             }
             if let Some(item_schema) = schema_obj.get("items") {
                 for (index, item) in items.iter().enumerate() {
@@ -230,34 +230,33 @@ fn validate_value(schema: &Value, value: &Value, path: &str, errors: &mut Vec<St
         }
         Value::String(s) => {
             let len = s.chars().count() as u64;
-            if let Some(min_len) = schema_obj.get("minLength").and_then(Value::as_u64) {
-                if len < min_len {
-                    errors.push(format!("{path}: string shorter than minLength {min_len}"));
-                }
+            if let Some(min_len) = schema_obj.get("minLength").and_then(Value::as_u64)
+                && len < min_len
+            {
+                errors.push(format!("{path}: string shorter than minLength {min_len}"));
             }
-            if let Some(max_len) = schema_obj.get("maxLength").and_then(Value::as_u64) {
-                if len > max_len {
-                    errors.push(format!("{path}: string longer than maxLength {max_len}"));
-                }
+            if let Some(max_len) = schema_obj.get("maxLength").and_then(Value::as_u64)
+                && len > max_len
+            {
+                errors.push(format!("{path}: string longer than maxLength {max_len}"));
             }
-            if let Some(pattern) = schema_obj.get("pattern").and_then(Value::as_str) {
-                if let Ok(re) = regex::Regex::new(pattern) {
-                    if !re.is_match(s) {
-                        errors.push(format!("{path}: string does not match pattern '{pattern}'"));
-                    }
-                }
+            if let Some(pattern) = schema_obj.get("pattern").and_then(Value::as_str)
+                && let Ok(re) = regex::Regex::new(pattern)
+                && !re.is_match(s)
+            {
+                errors.push(format!("{path}: string does not match pattern '{pattern}'"));
             }
         }
         Value::Number(n) => {
-            if let Some(minimum) = schema_obj.get("minimum").and_then(Value::as_f64) {
-                if n.as_f64().map(|v| v < minimum).unwrap_or(false) {
-                    errors.push(format!("{path}: number below minimum {minimum}"));
-                }
+            if let Some(minimum) = schema_obj.get("minimum").and_then(Value::as_f64)
+                && n.as_f64().map(|v| v < minimum).unwrap_or(false)
+            {
+                errors.push(format!("{path}: number below minimum {minimum}"));
             }
-            if let Some(maximum) = schema_obj.get("maximum").and_then(Value::as_f64) {
-                if n.as_f64().map(|v| v > maximum).unwrap_or(false) {
-                    errors.push(format!("{path}: number above maximum {maximum}"));
-                }
+            if let Some(maximum) = schema_obj.get("maximum").and_then(Value::as_f64)
+                && n.as_f64().map(|v| v > maximum).unwrap_or(false)
+            {
+                errors.push(format!("{path}: number above maximum {maximum}"));
             }
         }
         _ => {}
@@ -325,7 +324,11 @@ mod tests {
             "required": ["name", "amount"]
         });
         let errors = validate(schema.clone(), json!({"amount": -5}));
-        assert!(errors.iter().any(|e| e.contains("missing required property 'name'")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("missing required property 'name'"))
+        );
         assert!(errors.iter().any(|e| e.contains("below minimum")));
 
         let errors = validate(schema, json!({"name": 42, "amount": "x"}));
@@ -353,7 +356,11 @@ mod tests {
         assert!(validate(schema.clone(), json!([{"role": "a"}, {"role": "b"}])).is_empty());
         let errors = validate(schema, json!([{"role": "c"}, {}]));
         assert!(errors.iter().any(|e| e.contains("enum")));
-        assert!(errors.iter().any(|e| e.contains("missing required property 'role'")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("missing required property 'role'"))
+        );
     }
 
     #[test]
@@ -380,11 +387,29 @@ mod tests {
             }
         });
         assert!(
-            validate(schema.clone(), json!({"id": "abc", "address": {"city": "Rabat"}})).is_empty()
+            validate(
+                schema.clone(),
+                json!({"id": "abc", "address": {"city": "Rabat"}})
+            )
+            .is_empty()
         );
-        assert!(validate(schema.clone(), json!({"id": 42, "address": {"city": "Rabat"}})).is_empty());
+        assert!(
+            validate(
+                schema.clone(),
+                json!({"id": 42, "address": {"city": "Rabat"}})
+            )
+            .is_empty()
+        );
         let errors = validate(schema, json!({"id": 1.5, "address": {}}));
-        assert!(errors.iter().any(|e| e.contains("expected type string | integer")));
-        assert!(errors.iter().any(|e| e.contains("missing required property 'city'")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("expected type string | integer"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("missing required property 'city'"))
+        );
     }
 }

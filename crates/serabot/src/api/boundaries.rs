@@ -69,12 +69,10 @@ pub(super) async fn update_boundary(
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(200)
             .clamp(1, 500);
-        let report = state.store.dry_run_boundary_rule(
-            &user.id,
-            &body,
-            state.runtime.policy(),
-            limit,
-        )?;
+        let report =
+            state
+                .store
+                .dry_run_boundary_rule(&user.id, &body, state.runtime.policy(), limit)?;
         // Also count standing grants (approved actions) that the rule would supersede.
         let standing_grants = count_superseded_grants(&state, &user.id, &body)?;
         return Ok(Json(json!({
@@ -149,13 +147,7 @@ fn count_superseded_grants(
     for item in rows {
         let (tool, canonical_args, destination) = item?;
         let args = canonical_args.unwrap_or_default();
-        if crate::boundaries::rule_matches(
-            &candidate,
-            "*",
-            &tool,
-            &args,
-            destination.as_deref(),
-        ) {
+        if crate::boundaries::rule_matches(&candidate, "*", &tool, &args, destination.as_deref()) {
             count += 1;
         }
     }

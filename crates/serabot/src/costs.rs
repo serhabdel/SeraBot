@@ -875,19 +875,8 @@ mod tests {
         )
         .unwrap();
         // A plan call records zero cost.
-        record_turn_route_roi(
-            &store,
-            &admin,
-            "main",
-            "",
-            "p",
-            "m",
-            "p",
-            true,
-            &usage,
-            100,
-        )
-        .unwrap();
+        record_turn_route_roi(&store, &admin, "main", "", "p", "m", "p", true, &usage, 100)
+            .unwrap();
         let since = (Utc::now() - chrono::Duration::days(1)).to_rfc3339();
         let rows = store.route_roi_rows(&admin, &since).unwrap();
         assert_eq!(rows.len(), 2);
@@ -900,10 +889,7 @@ mod tests {
         assert_eq!(routine.total_tokens, 3_000_000);
         assert_eq!(routine.cost_cents, 1_830);
         assert_eq!(routine.latency_samples, vec![420]);
-        let interactive = rows
-            .iter()
-            .find(|row| row.routine_name.is_empty())
-            .unwrap();
+        let interactive = rows.iter().find(|row| row.routine_name.is_empty()).unwrap();
         assert_eq!(interactive.cost_cents, 0, "plan calls cost nothing");
         // Another member sees none of it.
         let member = store

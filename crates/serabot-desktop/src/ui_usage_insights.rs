@@ -323,7 +323,8 @@ pub fn BudgetPolicyCard(session: Signal<Session>) -> Element {
             match load_with(session, "serabot-budget", |credentials| {
                 fetch_budget(credentials)
             })
-            .await {
+            .await
+            {
                 Ok(value) => {
                     if let Some(policy) = &value.policy {
                         mode.set(policy.mode);
@@ -527,11 +528,10 @@ pub fn RouteRoiCard(session: Signal<Session>, days: u32) -> Element {
         loaded_for.set(days);
         spawn(async move {
             let window = days.clamp(1, 365);
-            let roi_result =
-                load_with(session, "serabot-route-roi", move |credentials| {
-                    fetch_route_roi(credentials, window)
-                })
-                .await;
+            let roi_result = load_with(session, "serabot-route-roi", move |credentials| {
+                fetch_route_roi(credentials, window)
+            })
+            .await;
             let footprint_result =
                 load_with(session, "serabot-tool-footprint", move |credentials| {
                     fetch_tool_footprint(credentials, window)

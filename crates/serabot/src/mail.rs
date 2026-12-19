@@ -5086,26 +5086,25 @@ impl Tool for MailSendTool {
                 &delivery_content,
             )
         });
-        if let (Some(store), Some(key)) = (self.store.as_ref(), idem_key.as_ref()) {
-            if let Ok(Some(entry)) = store.check_idempotency(&context.user_id, key) {
-                if entry.status == crate::triage::DELIVERY_SENT {
-                    return Ok(ToolOutput {
-                        content: format!(
-                            "Already sent to {} (idempotent retry skipped): \"{}\"",
-                            delivery_destination,
-                            clip(&subject, 120)
-                        ),
-                        data: Some(json!({
-                            "already_sent": true,
-                            "to": to,
-                            "cc": cc,
-                            "subject": subject,
-                            "idempotency_key": key,
-                        })),
-                        ..ToolOutput::default()
-                    });
-                }
-            }
+        if let (Some(store), Some(key)) = (self.store.as_ref(), idem_key.as_ref())
+            && let Ok(Some(entry)) = store.check_idempotency(&context.user_id, key)
+            && entry.status == crate::triage::DELIVERY_SENT
+        {
+            return Ok(ToolOutput {
+                content: format!(
+                    "Already sent to {} (idempotent retry skipped): \"{}\"",
+                    delivery_destination,
+                    clip(&subject, 120)
+                ),
+                data: Some(json!({
+                    "already_sent": true,
+                    "to": to,
+                    "cc": cc,
+                    "subject": subject,
+                    "idempotency_key": key,
+                })),
+                ..ToolOutput::default()
+            });
         }
 
         smtp_send(&creds, &envelope_from, &all_rcpts, &message).await?;

@@ -352,7 +352,9 @@ pub async fn canary_route(
         .map(str::to_owned)
         .or_else(|| view.models.first().cloned())
         .ok_or_else(|| {
-            SeraError::Validation(format!("provider {provider_id} advertises no model to canary"))
+            SeraError::Validation(format!(
+                "provider {provider_id} advertises no model to canary"
+            ))
         })?;
     if model.len() > 120 || model.chars().any(|c| c.is_control()) {
         return Err(SeraError::Validation("invalid model id".into()));
@@ -442,7 +444,9 @@ pub async fn canary_route(
                 },
             ));
         }
-        Err(SeraError::Forbidden(message)) if message.starts_with("no credential is configured") => {
+        Err(SeraError::Forbidden(message))
+            if message.starts_with("no credential is configured") =>
+        {
             checks.push(canary_check(
                 "prompt_adherence",
                 false,

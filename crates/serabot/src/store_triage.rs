@@ -129,7 +129,11 @@ impl Store {
     /// List one user's triage items, optionally filtered by status. Most
     /// urgent first (the SQL pre-sort; `triage::aggregate_triage` re-sorts the
     /// active lane deterministically for the API).
-    pub fn list_triage_items(&self, user_id: &str, status: Option<&str>) -> Result<Vec<TriageItem>> {
+    pub fn list_triage_items(
+        &self,
+        user_id: &str,
+        status: Option<&str>,
+    ) -> Result<Vec<TriageItem>> {
         let connection = self.connection()?;
         let mut out = Vec::new();
         match status {
@@ -194,6 +198,7 @@ impl Store {
         if changed == 0 {
             return Ok(None);
         }
+        drop(connection);
         self.get_triage_item(user_id, id)
     }
 
@@ -218,6 +223,7 @@ impl Store {
         if changed == 0 {
             return Ok(None);
         }
+        drop(connection);
         self.get_triage_item(user_id, id)
     }
 
@@ -334,7 +340,6 @@ impl Store {
         if changed == 0 {
             return Ok(None);
         }
-        let connection = self.connection()?;
         let mut stmt = connection.prepare(&format!(
             "SELECT {TRACKER_COLUMNS} FROM wait_reply_trackers
              WHERE user_id = ?1 AND id = ?2"
@@ -400,8 +405,17 @@ impl Store {
             "INSERT OR IGNORE INTO delivery_ledger
                  (id, user_id, idempotency_key, channel, destination, status, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, user_id, idempotency_key, channel, destination, status, now],
+            params![
+                id,
+                user_id,
+                idempotency_key,
+                channel,
+                destination,
+                status,
+                now
+            ],
         )?;
+        drop(connection);
         // Read back whichever row now holds the key (ours or a concurrent one).
         match self.check_idempotency(user_id, idempotency_key)? {
             Some(entry) => Ok(entry),
@@ -503,11 +517,20 @@ mod tests {
         assert!(store.get_triage_item(&alice, &item.id).unwrap().is_some());
 
         // Bob cannot snooze or archive Alice's item.
-        assert!(store.snooze_triage_item(&bob, &item.id, 999).unwrap().is_none());
+        assert!(
+            store
+                .snooze_triage_item(&bob, &item.id, 999)
+                .unwrap()
+                .is_none()
+        );
         assert!(store.archive_triage_item(&bob, &item.id).unwrap().is_none());
         // Status unchanged for Alice.
         assert_eq!(
-            store.get_triage_item(&alice, &item.id).unwrap().unwrap().status,
+            store
+                .get_triage_item(&alice, &item.id)
+                .unwrap()
+                .unwrap()
+                .status,
             crate::triage::STATUS_OPEN
         );
     }
@@ -537,7 +560,10 @@ mod tests {
         assert_eq!(snoozed.status, STATUS_SNOOZED);
         assert_eq!(snoozed.due_at, Some(1_500));
 
-        let archived = store.archive_triage_item(&alice, &item.id).unwrap().unwrap();
+        let archived = store
+            .archive_triage_item(&alice, &item.id)
+            .unwrap()
+            .unwrap();
         assert_eq!(archived.status, STATUS_ARCHIVED);
 
         // Archived items are excluded from the active lane.
@@ -558,10 +584,26 @@ mod tests {
         assert_eq!(tracker.status, TRACKER_WATCHING);
 
         // Due listing is UID-scoped.
-        assert_eq!(store.list_due_wait_reply_trackers(&alice, 2_000).unwrap().len(), 1);
-        assert!(store.list_due_wait_reply_trackers(&bob, 2_000).unwrap().is_empty());
+        assert_eq!(
+            store
+                .list_due_wait_reply_trackers(&alice, 2_000)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .list_due_wait_reply_trackers(&bob, 2_000)
+                .unwrap()
+                .is_empty()
+        );
         // Not yet due.
-        assert!(store.list_due_wait_reply_trackers(&alice, 500).unwrap().is_empty());
+        assert!(
+            store
+                .list_due_wait_reply_trackers(&alice, 500)
+                .unwrap()
+                .is_empty()
+        );
 
         // Bob cannot resolve Alice's tracker.
         assert!(
@@ -577,7 +619,12 @@ mod tests {
             .unwrap();
         assert_eq!(resolved.status, TRACKER_RESOLVED);
         // No longer due once resolved.
-        assert!(store.list_due_wait_reply_trackers(&alice, 2_000).unwrap().is_empty());
+        assert!(
+            store
+                .list_due_wait_reply_trackers(&alice, 2_000)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -608,7 +655,13 @@ mod tests {
         // A different key records a second entry.
         let key2 = crate::triage::idempotency_key(&alice, CHANNEL_MAIL, "bob@example.org", "hi2");
         store
-            .record_delivery(&alice, &key2, CHANNEL_MAIL, "bob@example.org", DELIVERY_SENT)
+            .record_delivery(
+                &alice,
+                &key2,
+                CHANNEL_MAIL,
+                "bob@example.org",
+                DELIVERY_SENT,
+            )
             .unwrap();
         assert_eq!(store.list_recent_deliveries(&alice, 10).unwrap().len(), 2);
     }

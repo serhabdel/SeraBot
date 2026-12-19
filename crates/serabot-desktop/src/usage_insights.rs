@@ -439,9 +439,7 @@ pub struct CanaryReport {
 }
 
 /// `GET /v1/budget` on a fresh client (blocking).
-pub fn fetch_budget(
-    credentials: &crate::worker::Credentials,
-) -> Result<BudgetEnvelope, String> {
+pub fn fetch_budget(credentials: &crate::worker::Credentials) -> Result<BudgetEnvelope, String> {
     ApiClient::new(credentials.endpoint.clone(), credentials.token.clone())
         .map_err(|error| error.to_string())?
         .budget()
@@ -614,7 +612,10 @@ mod tests {
             Some(BudgetMode::DowngradeRoutines)
         );
         assert_eq!(BudgetMode::parse("yolo"), None);
-        assert_eq!(BudgetStatus::parse("critical"), Some(BudgetStatus::Critical));
+        assert_eq!(
+            BudgetStatus::parse("critical"),
+            Some(BudgetStatus::Critical)
+        );
         assert_eq!(BudgetStatus::parse("nope"), None);
         assert_eq!(BudgetStatus::Ok.tone(), crate::theme::Tone::Ok);
         assert_eq!(BudgetStatus::Warning.tone(), crate::theme::Tone::Warn);

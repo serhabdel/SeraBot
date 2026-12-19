@@ -281,7 +281,12 @@ mod tests {
             .oneshot(request_with_token("GET", "/v1/pipelines", &bob_tok, None))
             .await
             .unwrap();
-        assert!(read_json(bob_list).await["pipelines"].as_array().unwrap().is_empty());
+        assert!(
+            read_json(bob_list).await["pipelines"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
 
         let bob_get = app
             .clone()
@@ -319,14 +324,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated.status(), StatusCode::OK);
-        assert_eq!(read_json(updated).await["pipeline"]["name"], "Daily Brief v2");
+        assert_eq!(
+            read_json(updated).await["pipeline"]["name"],
+            "Daily Brief v2"
+        );
 
         let alice_list = app
             .clone()
             .oneshot(request_with_token("GET", "/v1/pipelines", &alice_tok, None))
             .await
             .unwrap();
-        assert_eq!(read_json(alice_list).await["pipelines"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            read_json(alice_list).await["pipelines"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
 
         // Alice deletes.
         let del = app
@@ -493,7 +507,9 @@ mod tests {
             .to_owned();
 
         // Freeze automation.
-        store.freeze_automation(&alice.id, "Emergency stop").unwrap();
+        store
+            .freeze_automation(&alice.id, "Emergency stop")
+            .unwrap();
 
         // Run is blocked.
         let run = app

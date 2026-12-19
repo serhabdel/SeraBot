@@ -68,12 +68,12 @@ impl Store {
                 params![id, user_id, name, description, now],
             )
             .map_err(|e| {
-                if let rusqlite::Error::SqliteFailure(inner, _) = &e {
-                    if inner.code == rusqlite::ErrorCode::ConstraintViolation {
-                        return SeraError::Validation(format!(
-                            "a collection named '{name}' already exists"
-                        ));
-                    }
+                if let rusqlite::Error::SqliteFailure(inner, _) = &e
+                    && inner.code == rusqlite::ErrorCode::ConstraintViolation
+                {
+                    return SeraError::Validation(format!(
+                        "a collection named '{name}' already exists"
+                    ));
                 }
                 SeraError::from(e)
             })?;
@@ -91,14 +91,14 @@ impl Store {
     /// List the acting user's collections, most recently updated first.
     pub fn list_collections(&self, user_id: &str) -> Result<Vec<DocCollection>> {
         let connection = self.connection()?;
-        let mut stmt = connection.prepare(&format!(
+        let mut stmt = connection.prepare(
             "SELECT c.id, c.user_id, c.name, c.description, c.created_at, c.updated_at,
                     (SELECT COUNT(*) FROM doc_collection_members m
                      WHERE m.collection_id = c.id) AS document_count
              FROM doc_collections c
              WHERE c.user_id = ?1
-             ORDER BY c.updated_at DESC, c.id ASC"
-        ))?;
+             ORDER BY c.updated_at DESC, c.id ASC",
+        )?;
         let rows = stmt.query_map(params![user_id], |row| {
             Ok(DocCollection {
                 id: row.get(0)?,
@@ -114,15 +114,19 @@ impl Store {
     }
 
     /// Get one collection owned by the acting user.
-    pub fn get_collection(&self, user_id: &str, collection_id: &str) -> Result<Option<DocCollection>> {
+    pub fn get_collection(
+        &self,
+        user_id: &str,
+        collection_id: &str,
+    ) -> Result<Option<DocCollection>> {
         let connection = self.connection()?;
-        let mut stmt = connection.prepare(&format!(
+        let mut stmt = connection.prepare(
             "SELECT c.id, c.user_id, c.name, c.description, c.created_at, c.updated_at,
                     (SELECT COUNT(*) FROM doc_collection_members m
                      WHERE m.collection_id = c.id) AS document_count
              FROM doc_collections c
-             WHERE c.id = ?1 AND c.user_id = ?2"
-        ))?;
+             WHERE c.id = ?1 AND c.user_id = ?2",
+        )?;
         stmt.query_row(params![collection_id, user_id], |row| {
             Ok(DocCollection {
                 id: row.get(0)?,
@@ -159,6 +163,7 @@ impl Store {
         if changed == 0 {
             return Err(SeraError::NotFound(format!("collection {collection_id}")));
         }
+        drop(connection);
         self.get_collection(user_id, collection_id)?
             .ok_or_else(|| SeraError::NotFound(format!("collection {collection_id}")))
     }
@@ -311,7 +316,9 @@ impl Store {
              WHERE m.collection_id = ?1
              ORDER BY m.added_at ASC, m.document_id ASC",
         )?;
-        let rows = stmt.query_map(params![collection_id, user_id], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![collection_id, user_id], |row| {
+            row.get::<_, String>(0)
+        })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
@@ -619,9 +626,11 @@ mod tests {
         // Bob cannot see, update, or delete Alice's collection.
         assert!(store.list_collections(&bob).unwrap().is_empty());
         assert!(store.get_collection(&bob, &coll.id).unwrap().is_none());
-        assert!(store
-            .update_collection(&bob, &coll.id, "Evil", "nope")
-            .is_err());
+        assert!(
+            store
+                .update_collection(&bob, &coll.id, "Evil", "nope")
+                .is_err()
+        );
         assert!(!store.delete_collection(&bob, &coll.id).unwrap());
 
         // Duplicate names are rejected per user.
@@ -647,10 +656,16 @@ mod tests {
         let store = store();
         let alice = member(&store, "alice");
         assert!(store.create_collection(&alice, "", "").is_err());
-        assert!(store.create_collection(&alice, &"n".repeat(121), "").is_err());
-        assert!(store
-            .create_collection(&alice, "ok", &"d".repeat(2001))
-            .is_err());
+        assert!(
+            store
+                .create_collection(&alice, &"n".repeat(121), "")
+                .is_err()
+        );
+        assert!(
+            store
+                .create_collection(&alice, "ok", &"d".repeat(2001))
+                .is_err()
+        );
     }
 
     #[test]
@@ -664,13 +679,17 @@ mod tests {
         let coll = store.create_collection(&alice, "A", "").unwrap();
 
         // Alice can add her own document.
-        assert!(store
-            .add_document_to_collection(&alice, &coll.id, "doc-a")
-            .unwrap());
+        assert!(
+            store
+                .add_document_to_collection(&alice, &coll.id, "doc-a")
+                .unwrap()
+        );
         // Adding again is a no-op returning false.
-        assert!(!store
-            .add_document_to_collection(&alice, &coll.id, "doc-a")
-            .unwrap());
+        assert!(
+            !store
+                .add_document_to_collection(&alice, &coll.id, "doc-a")
+                .unwrap()
+        );
         assert_eq!(
             store
                 .get_collection(&alice, &coll.id)
@@ -681,13 +700,17 @@ mod tests {
         );
 
         // Alice cannot add Bob's document to her collection.
-        assert!(store
-            .add_document_to_collection(&alice, &coll.id, "doc-b")
-            .is_err());
+        assert!(
+            store
+                .add_document_to_collection(&alice, &coll.id, "doc-b")
+                .is_err()
+        );
         // Bob cannot add to Alice's collection.
-        assert!(store
-            .add_document_to_collection(&bob, &coll.id, "doc-b")
-            .is_err());
+        assert!(
+            store
+                .add_document_to_collection(&bob, &coll.id, "doc-b")
+                .is_err()
+        );
         // Bob cannot list Alice's collection documents.
         assert!(store.list_collection_documents(&bob, &coll.id).is_err());
 
@@ -700,15 +723,21 @@ mod tests {
         assert_eq!(ids, vec!["doc-a".to_owned()]);
 
         // Remove works for the owner only.
-        assert!(!store
-            .remove_document_from_collection(&bob, &coll.id, "doc-a")
-            .unwrap());
-        assert!(store
-            .remove_document_from_collection(&alice, &coll.id, "doc-a")
-            .unwrap());
-        assert!(!store
-            .remove_document_from_collection(&alice, &coll.id, "doc-a")
-            .unwrap());
+        assert!(
+            !store
+                .remove_document_from_collection(&bob, &coll.id, "doc-a")
+                .unwrap()
+        );
+        assert!(
+            store
+                .remove_document_from_collection(&alice, &coll.id, "doc-a")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .remove_document_from_collection(&alice, &coll.id, "doc-a")
+                .unwrap()
+        );
         assert_eq!(
             store
                 .get_collection(&alice, &coll.id)
@@ -747,25 +776,34 @@ mod tests {
 
         // Bob cannot see or remove Alice's assignment.
         assert!(store.list_bot_collections(&bob, "main").unwrap().is_empty());
-        assert!(!store
-            .remove_bot_collection(&bob, "main", &coll.id)
-            .unwrap());
+        assert!(!store.remove_bot_collection(&bob, "main", &coll.id).unwrap());
         // Bob cannot assign Alice's collection to his bot.
-        assert!(store
-            .assign_collection_to_bot(&bob, "main", &coll.id, false)
-            .is_err());
+        assert!(
+            store
+                .assign_collection_to_bot(&bob, "main", &coll.id, false)
+                .is_err()
+        );
         // Bob can assign his own collection.
-        assert!(store
-            .assign_collection_to_bot(&bob, "main", &bob_coll.id, true)
-            .is_ok());
+        assert!(
+            store
+                .assign_collection_to_bot(&bob, "main", &bob_coll.id, true)
+                .is_ok()
+        );
 
         assert!(!store.bot_has_strict_collections(&alice, "main").unwrap());
         assert!(store.bot_has_strict_collections(&bob, "main").unwrap());
 
-        assert!(store
-            .remove_bot_collection(&alice, "main", &coll.id)
-            .unwrap());
-        assert!(store.list_bot_collections(&alice, "main").unwrap().is_empty());
+        assert!(
+            store
+                .remove_bot_collection(&alice, "main", &coll.id)
+                .unwrap()
+        );
+        assert!(
+            store
+                .list_bot_collections(&alice, "main")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -782,7 +820,12 @@ mod tests {
             .unwrap();
 
         assert!(store.delete_collection(&alice, &coll.id).unwrap());
-        assert!(store.list_bot_collections(&alice, "main").unwrap().is_empty());
+        assert!(
+            store
+                .list_bot_collections(&alice, "main")
+                .unwrap()
+                .is_empty()
+        );
         assert!(store.list_collection_documents(&alice, &coll.id).is_err());
     }
 
@@ -815,7 +858,11 @@ mod tests {
         assert!(store.get_chunk_with_context(&alice, "doc-a", 99).is_err());
         assert!(store.get_chunk_with_context(&alice, "doc-a", -1).is_err());
         assert!(store.get_chunk_with_context(&bob, "doc-a", 0).is_err());
-        assert!(store.get_chunk_with_context(&alice, "doc-missing", 0).is_err());
+        assert!(
+            store
+                .get_chunk_with_context(&alice, "doc-missing", 0)
+                .is_err()
+        );
     }
 
     #[test]

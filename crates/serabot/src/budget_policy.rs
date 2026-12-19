@@ -294,10 +294,7 @@ pub fn compute_route_roi(
     let mut per_bot: BTreeMap<String, RouteRoiAccum> = BTreeMap::new();
     let mut per_routine: BTreeMap<String, RouteRoiAccum> = BTreeMap::new();
     for row in &rows {
-        per_bot
-            .entry(row.bot_name.clone())
-            .or_default()
-            .add(row);
+        per_bot.entry(row.bot_name.clone()).or_default().add(row);
         if !row.routine_name.is_empty() {
             per_routine
                 .entry(row.routine_name.clone())
@@ -471,7 +468,7 @@ pub fn tool_footprint_analysis(
             unused_tools,
         });
     }
-    bots.sort_by(|a, b| b.est_pack_tokens.cmp(&a.est_pack_tokens));
+    bots.sort_by_key(|b| std::cmp::Reverse(b.est_pack_tokens));
     Ok(ToolFootprintReport {
         lookback_days,
         bots,

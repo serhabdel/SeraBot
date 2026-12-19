@@ -67,7 +67,15 @@ impl Store {
             "INSERT INTO workspace_bundle_exports
                 (id, user_id, manifest_json, file_path, size_bytes, sha256, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, user_id, manifest_json, file_path, size_bytes, sha256, now],
+            params![
+                id,
+                user_id,
+                manifest_json,
+                file_path,
+                size_bytes,
+                sha256,
+                now
+            ],
         )?;
         let counts = manifest_counts(manifest_json);
         Ok(WorkspaceBundleExportRow {
@@ -522,16 +530,10 @@ fn exists_by(
     // Table and column names are internal constants at every call site, never
     // user input.
     let sql = format!("SELECT 1 FROM {table} WHERE user_id = ?1 AND {column} = ?2 LIMIT 1");
-    Ok(tx
-        .prepare(&sql)?
-        .exists(params![user_id, key])?)
+    Ok(tx.prepare(&sql)?.exists(params![user_id, key])?)
 }
 
-fn memory_exists_by_hash(
-    tx: &rusqlite::Transaction,
-    user_id: &str,
-    hash: &str,
-) -> Result<bool> {
+fn memory_exists_by_hash(tx: &rusqlite::Transaction, user_id: &str, hash: &str) -> Result<bool> {
     Ok(tx
         .prepare("SELECT 1 FROM memories WHERE user_id = ?1 AND content_hash = ?2 LIMIT 1")?
         .exists(params![user_id, hash])?)
@@ -629,10 +631,18 @@ fn insert_boundary_rule(
             name,
             row.get("description").and_then(Value::as_str).unwrap_or(""),
             row.get("enabled").and_then(Value::as_bool).unwrap_or(true) as i64,
-            row.get("bot_pattern").and_then(Value::as_str).unwrap_or("*"),
-            row.get("tool_pattern").and_then(Value::as_str).unwrap_or("*"),
-            row.get("arg_contains").and_then(Value::as_str).unwrap_or(""),
-            row.get("host_pattern").and_then(Value::as_str).unwrap_or(""),
+            row.get("bot_pattern")
+                .and_then(Value::as_str)
+                .unwrap_or("*"),
+            row.get("tool_pattern")
+                .and_then(Value::as_str)
+                .unwrap_or("*"),
+            row.get("arg_contains")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            row.get("host_pattern")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
             row.get("action").and_then(Value::as_str).unwrap_or("deny"),
             now,
         ],
@@ -657,10 +667,18 @@ fn update_boundary_rule(
             name,
             row.get("description").and_then(Value::as_str).unwrap_or(""),
             row.get("enabled").and_then(Value::as_bool).unwrap_or(true) as i64,
-            row.get("bot_pattern").and_then(Value::as_str).unwrap_or("*"),
-            row.get("tool_pattern").and_then(Value::as_str).unwrap_or("*"),
-            row.get("arg_contains").and_then(Value::as_str).unwrap_or(""),
-            row.get("host_pattern").and_then(Value::as_str).unwrap_or(""),
+            row.get("bot_pattern")
+                .and_then(Value::as_str)
+                .unwrap_or("*"),
+            row.get("tool_pattern")
+                .and_then(Value::as_str)
+                .unwrap_or("*"),
+            row.get("arg_contains")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            row.get("host_pattern")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
             row.get("action").and_then(Value::as_str).unwrap_or("deny"),
             now,
         ],
@@ -754,7 +772,9 @@ fn insert_routine(
         params![
             new_id(),
             name,
-            row.get("kind").and_then(Value::as_str).unwrap_or("interval"),
+            row.get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("interval"),
             row.get("enabled").and_then(Value::as_bool).unwrap_or(true) as i64,
             next_run_at,
             serde_json::to_string(row.get("config").unwrap_or(&json!({})))
@@ -781,7 +801,9 @@ fn update_routine(
         params![
             user_id,
             name,
-            row.get("kind").and_then(Value::as_str).unwrap_or("interval"),
+            row.get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("interval"),
             row.get("enabled").and_then(Value::as_bool).unwrap_or(true) as i64,
             serde_json::to_string(row.get("config").unwrap_or(&json!({})))
                 .unwrap_or_else(|_| "{}".into()),
@@ -811,15 +833,23 @@ fn insert_memory(
             new_id(),
             row.get("kind").and_then(Value::as_str).unwrap_or("fact"),
             content,
-            row.get("source").and_then(Value::as_str).unwrap_or("workspace_import"),
+            row.get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("workspace_import"),
             row.get("created_at").and_then(Value::as_str).unwrap_or(now),
             user_id,
             row.get("bot").and_then(Value::as_str),
-            row.get("origin").and_then(Value::as_str).unwrap_or("explicit"),
-            row.get("status").and_then(Value::as_str).unwrap_or("active"),
+            row.get("origin")
+                .and_then(Value::as_str)
+                .unwrap_or("explicit"),
+            row.get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("active"),
             row.get("importance").and_then(Value::as_f64).unwrap_or(0.5),
             hash,
-            row.get("scope").and_then(Value::as_str).unwrap_or("general"),
+            row.get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("general"),
             row.get("pinned").and_then(Value::as_bool).unwrap_or(false) as i64,
         ],
     )?;
@@ -841,7 +871,9 @@ fn update_memory_meta(
             user_id,
             hash,
             row.get("kind").and_then(Value::as_str).unwrap_or("fact"),
-            row.get("source").and_then(Value::as_str).unwrap_or("workspace_import"),
+            row.get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("workspace_import"),
             row.get("pinned").and_then(Value::as_bool).unwrap_or(false) as i64,
             now,
         ],

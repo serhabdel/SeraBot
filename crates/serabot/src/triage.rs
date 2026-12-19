@@ -26,7 +26,10 @@ pub const URGENCY_ELEVATED: &str = "elevated";
 pub const URGENCY_STANDARD: &str = "standard";
 
 pub fn is_valid_urgency(urgency: &str) -> bool {
-    matches!(urgency, URGENCY_CRITICAL | URGENCY_ELEVATED | URGENCY_STANDARD)
+    matches!(
+        urgency,
+        URGENCY_CRITICAL | URGENCY_ELEVATED | URGENCY_STANDARD
+    )
 }
 
 /// Lower rank = more urgent. Unknown values sort last (safest default).
@@ -54,7 +57,10 @@ pub const TRACKER_RESOLVED: &str = "resolved";
 pub const TRACKER_EXPIRED: &str = "expired";
 
 pub fn is_valid_tracker_status(status: &str) -> bool {
-    matches!(status, TRACKER_WATCHING | TRACKER_RESOLVED | TRACKER_EXPIRED)
+    matches!(
+        status,
+        TRACKER_WATCHING | TRACKER_RESOLVED | TRACKER_EXPIRED
+    )
 }
 
 // ------------------------------------------------------- delivery ledger status --
@@ -190,7 +196,8 @@ pub fn check_wait_reply_tracker(
     if tracker.status != TRACKER_WATCHING {
         return TrackerCheck::Watching;
     }
-    let answered = (!tracker.message_id.is_empty() && arrived_message_ids.contains(&tracker.message_id))
+    let answered = (!tracker.message_id.is_empty()
+        && arrived_message_ids.contains(&tracker.message_id))
         || arrived_message_ids.contains(&tracker.source_id);
     if answered {
         return TrackerCheck::Resolved;
@@ -289,7 +296,11 @@ pub fn extract_voice_actions(transcript: &str, now_unix: i64) -> Vec<VoiceAction
             .collect::<String>()
             .trim()
             .to_owned();
-        let detail = if detail.is_empty() { rest.clone() } else { detail };
+        let detail = if detail.is_empty() {
+            rest.clone()
+        } else {
+            detail
+        };
         actions.push(VoiceAction {
             kind: kind.to_owned(),
             title: detail.chars().take(120).collect(),
@@ -309,7 +320,13 @@ pub fn extract_voice_actions(transcript: &str, now_unix: i64) -> Vec<VoiceAction
 mod tests {
     use super::*;
 
-    fn item(id: &str, urgency: &str, status: &str, due_at: Option<i64>, created_at: i64) -> TriageItem {
+    fn item(
+        id: &str,
+        urgency: &str,
+        status: &str,
+        due_at: Option<i64>,
+        created_at: i64,
+    ) -> TriageItem {
         TriageItem {
             id: id.to_owned(),
             user_id: "u1".to_owned(),
@@ -350,8 +367,20 @@ mod tests {
             item("standard", URGENCY_STANDARD, STATUS_OPEN, None, 1),
             item("critical", URGENCY_CRITICAL, STATUS_OPEN, Some(500), 2),
             item("elevated", URGENCY_ELEVATED, STATUS_OPEN, Some(100), 3),
-            item("archived-critical", URGENCY_CRITICAL, STATUS_ARCHIVED, Some(1), 4),
-            item("critical-earlier", URGENCY_CRITICAL, STATUS_OPEN, Some(50), 5),
+            item(
+                "archived-critical",
+                URGENCY_CRITICAL,
+                STATUS_ARCHIVED,
+                Some(1),
+                4,
+            ),
+            item(
+                "critical-earlier",
+                URGENCY_CRITICAL,
+                STATUS_OPEN,
+                Some(50),
+                5,
+            ),
         ];
         let lane = aggregate_triage(&items, 1_000);
         let ids: Vec<&str> = lane.iter().map(|i| i.id.as_str()).collect();
@@ -366,8 +395,20 @@ mod tests {
     #[test]
     fn aggregate_hides_snoozed_until_wake() {
         let items = vec![
-            item("snoozed-future", URGENCY_CRITICAL, STATUS_SNOOZED, Some(2_000), 1),
-            item("snoozed-due", URGENCY_STANDARD, STATUS_SNOOZED, Some(500), 2),
+            item(
+                "snoozed-future",
+                URGENCY_CRITICAL,
+                STATUS_SNOOZED,
+                Some(2_000),
+                1,
+            ),
+            item(
+                "snoozed-due",
+                URGENCY_STANDARD,
+                STATUS_SNOOZED,
+                Some(500),
+                2,
+            ),
             item("open", URGENCY_STANDARD, STATUS_OPEN, None, 3),
         ];
         let lane = aggregate_triage(&items, 1_000);
@@ -407,7 +448,8 @@ mod tests {
             TrackerCheck::Resolved
         );
         // due_wait_reply_reminders only surfaces the due+unanswered ones.
-        let reminders = due_wait_reply_reminders(&[tracker.clone()], &no_arrivals, 2_000);
+        let reminders =
+            due_wait_reply_reminders(std::slice::from_ref(&tracker), &no_arrivals, 2_000);
         assert_eq!(reminders.len(), 1);
         let reminders = due_wait_reply_reminders(&[tracker], &arrivals, 2_000);
         assert!(reminders.is_empty());

@@ -513,13 +513,13 @@ impl Runtime {
             .unwrap_or(ORCHESTRATOR_BOT);
         match self
             .run_routine_prompt(
-                    &user,
-                    &payload.conversation_id,
-                    routine_name,
-                    bot,
-                    prompt,
-                    payload.fallback_route.as_ref(),
-                )
+                &user,
+                &payload.conversation_id,
+                routine_name,
+                bot,
+                prompt,
+                payload.fallback_route.as_ref(),
+            )
             .await
         {
             Ok(t) => {

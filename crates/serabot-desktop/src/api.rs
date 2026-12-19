@@ -4200,7 +4200,12 @@ impl ApiClient {
             Some(step) => serde_json::json!({ "from_step": step }),
             None => serde_json::json!({}),
         };
-        self.request(Method::POST, &["v1", "pipelines", id, "run"], &[], Some(&body))
+        self.request(
+            Method::POST,
+            &["v1", "pipelines", id, "run"],
+            &[],
+            Some(&body),
+        )
     }
 
     /// `GET /v1/pipelines/{id}/runs` (0.75.4): list run history for a pipeline.
@@ -5600,25 +5605,20 @@ impl ApiClient {
         &self,
         input: &crate::usage_insights::BudgetPolicyInput,
     ) -> Result<crate::usage_insights::BudgetEnvelope, ApiError> {
-        self.request(
-            Method::PUT,
-            &["v1", "budget"],
-            &[],
-            Some(input),
-        )
+        self.request(Method::PUT, &["v1", "budget"], &[], Some(input))
     }
 
     /// `GET /v1/analytics/route-roi?days=N` (0.75.4): cost / cache-hit
     /// leaderboard per bot and per routine.
-    pub fn route_roi(
-        &self,
-        days: u32,
-    ) -> Result<crate::usage_insights::RouteRoiReport, ApiError> {
+    pub fn route_roi(&self, days: u32) -> Result<crate::usage_insights::RouteRoiReport, ApiError> {
         if !(1..=365).contains(&days) {
             return Err(ApiError::Validation("ROI window must be 1–365 days."));
         }
         let days_value = days.to_string();
-        self.get(&["v1", "analytics", "route-roi"], &[("days", days_value.as_str())])
+        self.get(
+            &["v1", "analytics", "route-roi"],
+            &[("days", days_value.as_str())],
+        )
     }
 
     /// `GET /v1/analytics/tool-footprint?days=N` (0.75.4): preloaded pack
@@ -7050,7 +7050,7 @@ impl ApiClient {
     ) -> Result<DocumentChunk, ApiError> {
         check_scope_id(document_id)?;
         if chunk_idx < 0 {
-            return Err(ApiError::Validation("Invalid chunk index.".into()));
+            return Err(ApiError::Validation("Invalid chunk index."));
         }
         let idx = chunk_idx.to_string();
         let reply: DocumentChunkReply = self.get(
@@ -9365,7 +9365,7 @@ fn check_id(id: &str) -> Result<(), ApiError> {
 fn check_bot_name(name: &str) -> Result<(), ApiError> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 128 {
-        return Err(ApiError::Validation("Invalid bot name.".into()));
+        return Err(ApiError::Validation("Invalid bot name."));
     }
     Ok(())
 }
@@ -9381,7 +9381,7 @@ fn check_scope_id(id: &str) -> Result<(), ApiError> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
     {
-        return Err(ApiError::Validation("Invalid id.".into()));
+        return Err(ApiError::Validation("Invalid id."));
     }
     Ok(())
 }

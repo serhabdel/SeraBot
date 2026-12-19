@@ -506,7 +506,10 @@ pub fn StorageHealthCard(session: Signal<Session>) -> Element {
     let size_bytes = current["size_bytes"].as_i64().unwrap_or(0);
     let wal_frames = current["wal_frames"].as_i64().unwrap_or(0);
     let wal_busy = current["wal_busy"].as_bool().unwrap_or(false);
-    let journal_mode = current["journal_mode"].as_str().unwrap_or("unknown").to_string();
+    let journal_mode = current["journal_mode"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_string();
     let last_backup_at = current["last_backup_at"].as_str().map(short_time);
     let last_backup_ok = current["last_backup_ok"].as_bool();
     let last_restore_ok = current["last_restore_ok"].as_bool();
@@ -514,9 +517,7 @@ pub fn StorageHealthCard(session: Signal<Session>) -> Element {
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let wal_tone = if wal_busy {
-        Tone::Warn
-    } else if wal_frames > 10_000 {
+    let wal_tone = if wal_busy || wal_frames > 10_000 {
         Tone::Warn
     } else {
         Tone::Ok

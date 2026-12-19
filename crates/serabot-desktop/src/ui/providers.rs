@@ -619,9 +619,9 @@ fn ProviderCard(
 ) -> Element {
     let mut confirm = use_signal(|| false);
     let mut canary_busy = use_signal(|| false);
-    let mut canary_report = use_signal(
-        || Option::<Result<serabot_desktop::usage_insights::CanaryReport, String>>::None,
-    );
+    let mut canary_report = use_signal(|| {
+        Option::<Result<serabot_desktop::usage_insights::CanaryReport, String>>::None
+    });
     let (can_write, is_admin, testing, test_outcome) = {
         let s = session.read();
         (

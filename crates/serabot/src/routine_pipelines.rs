@@ -189,7 +189,9 @@ pub struct StepLog {
 // ---------------------------------------------------------------------------
 
 /// Validate and normalize a [`PipelineInput`].
-pub fn validate_pipeline_input(input: &PipelineInput) -> Result<(String, String, Vec<PipelineStep>, bool)> {
+pub fn validate_pipeline_input(
+    input: &PipelineInput,
+) -> Result<(String, String, Vec<PipelineStep>, bool)> {
     let name = input.name.trim().to_owned();
     if name.is_empty() {
         return Err(SeraError::Validation("pipeline name is required".into()));
@@ -485,14 +487,7 @@ pub async fn execute_pipeline(
     let run = match failed {
         Some((index, error)) => {
             record_failure(store, user_id, pipeline_id)?;
-            store.update_run_status(
-                user_id,
-                &run_id,
-                "failed",
-                index,
-                None,
-                Some(&finished),
-            )?;
+            store.update_run_status(user_id, &run_id, "failed", index, None, Some(&finished))?;
             store.set_run_error(user_id, &run_id, &error)?;
             store.record_audit(
                 user_id,
@@ -509,7 +504,8 @@ pub async fn execute_pipeline(
                     "error": truncate_chars(&error, 300),
                 })),
             )?;
-            store.get_run(user_id, &run_id)?
+            store
+                .get_run(user_id, &run_id)?
                 .ok_or_else(|| SeraError::Internal("run disappeared".into()))?
         }
         None => {
@@ -536,7 +532,8 @@ pub async fn execute_pipeline(
                     "steps": pipeline.steps.len(),
                 })),
             )?;
-            store.get_run(user_id, &run_id)?
+            store
+                .get_run(user_id, &run_id)?
                 .ok_or_else(|| SeraError::Internal("run disappeared".into()))?
         }
     };
@@ -603,20 +600,15 @@ async fn execute_step(
             Ok(json!({ "target": target, "rows": rows }))
         }
         PipelineStep::Extract { from, pattern, .. } => {
-            let source = cursor
-                .get(from.trim())
-                .cloned()
-                .ok_or_else(|| {
-                    SeraError::Validation(format!(
-                        "step {index}: cursor key '{from}' not found (did an earlier step fail?)"
-                    ))
-                })?;
+            let source = cursor.get(from.trim()).cloned().ok_or_else(|| {
+                SeraError::Validation(format!(
+                    "step {index}: cursor key '{from}' not found (did an earlier step fail?)"
+                ))
+            })?;
             let extracted = extract_from(&source, pattern.trim())?;
             Ok(json!({ "from": from, "pattern": pattern, "value": extracted }))
         }
-        PipelineStep::DeliverBrief {
-            sources, title, ..
-        } => {
+        PipelineStep::DeliverBrief { sources, title, .. } => {
             let mut parts = Vec::new();
             for key in sources {
                 let value = cursor.get(key.trim()).ok_or_else(|| {
@@ -813,7 +805,13 @@ pub fn record_artifact_lineage(
         "UPDATE conversation_artifacts
          SET parent_hash = ?4, produced_by_run_id = ?5
          WHERE user_id = ?1 AND hash = ?2 AND conversation_id = ?3",
-        rusqlite::params![user_id, hash, conversation_id, parent_hash, produced_by_run_id],
+        rusqlite::params![
+            user_id,
+            hash,
+            conversation_id,
+            parent_hash,
+            produced_by_run_id
+        ],
     )?;
     Ok(())
 }

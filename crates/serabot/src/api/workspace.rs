@@ -35,8 +35,7 @@ pub(super) async fn export_bundle(
         .map(|u| u.display_name)
         .unwrap_or_else(|| "member".to_string());
     let dir = workspace_bundle::export_dir(&state.config);
-    let outcome =
-        workspace_bundle::export_workspace(&state.store, &user.id, &display_name, &dir)?;
+    let outcome = workspace_bundle::export_workspace(&state.store, &user.id, &display_name, &dir)?;
     state.store.record_audit(
         &user.id,
         "workspace.exported",
@@ -152,9 +151,10 @@ pub(super) async fn backup_now(
     Extension(user): Extension<ActingUser>,
 ) -> Result<Json<Value>> {
     require_admin(&user)?;
-    let ops = state.ops.clone().ok_or_else(|| {
-        SeraError::Validation("backups are not running on this server".into())
-    })?;
+    let ops = state
+        .ops
+        .clone()
+        .ok_or_else(|| SeraError::Validation("backups are not running on this server".into()))?;
     if ops.backup_in_progress() {
         return Err(SeraError::InvalidState(
             "a backup is already running".into(),
@@ -224,7 +224,12 @@ mod tests {
         // Export: returns a ZIP download.
         let resp = app
             .clone()
-            .oneshot(request_with_token("GET", "/v1/workspace/bundle", &alice_tok, None))
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/workspace/bundle",
+                &alice_tok,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -247,7 +252,12 @@ mod tests {
         // History lists the export for Alice only.
         let resp = app
             .clone()
-            .oneshot(request_with_token("GET", "/v1/workspace/exports", &alice_tok, None))
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/workspace/exports",
+                &alice_tok,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -256,7 +266,12 @@ mod tests {
 
         let resp = app
             .clone()
-            .oneshot(request_with_token("GET", "/v1/workspace/exports", &bob_tok, None))
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/workspace/exports",
+                &bob_tok,
+                None,
+            ))
             .await
             .unwrap();
         let json = read_json(resp).await;
@@ -279,7 +294,12 @@ mod tests {
         // Alice exports.
         let resp = app
             .clone()
-            .oneshot(request_with_token("GET", "/v1/workspace/bundle", &alice_tok, None))
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/workspace/bundle",
+                &alice_tok,
+                None,
+            ))
             .await
             .unwrap();
         let zip_bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024)
@@ -330,7 +350,7 @@ mod tests {
             .body(Body::from(tampered))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
@@ -346,7 +366,12 @@ mod tests {
         // Member is forbidden.
         let resp = app
             .clone()
-            .oneshot(request_with_token("GET", "/v1/ops/storage", &member_tok, None))
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/ops/storage",
+                &member_tok,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -354,7 +379,12 @@ mod tests {
         // Admin gets storage health metrics.
         let resp = app
             .clone()
-            .oneshot(request_with_token("GET", "/v1/ops/storage", &admin_tok, None))
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/ops/storage",
+                &admin_tok,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -368,7 +398,12 @@ mod tests {
         // backup-now is also admin-gated.
         let resp = app
             .clone()
-            .oneshot(request_with_token("POST", "/v1/ops/backup-now", &member_tok, None))
+            .oneshot(request_with_token(
+                "POST",
+                "/v1/ops/backup-now",
+                &member_tok,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);

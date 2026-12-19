@@ -87,9 +87,7 @@ pub fn citation_handle(document_id: &str, chunk_idx: i64) -> String {
 /// is not exactly one well-formed handle.
 pub fn parse_citation_handle(text: &str) -> Option<CitationHandle> {
     let trimmed = text.trim();
-    let inner = trimmed
-        .strip_prefix("[cite:")?
-        .strip_suffix(']')?;
+    let inner = trimmed.strip_prefix("[cite:")?.strip_suffix(']')?;
     let (document_id, chunk_idx) = inner.rsplit_once(':')?;
     if document_id.is_empty()
         || document_id.len() > 128
@@ -175,9 +173,7 @@ pub async fn search_collections(
     // Oversample so filtering by collection membership still leaves up to `k`
     // results when the collection is a small slice of the corpus.
     let oversample = (k.max(1) * 4).clamp(1, 100);
-    let chunks = retriever
-        .retrieve(user_id, query, oversample)
-        .await?;
+    let chunks = retriever.retrieve(user_id, query, oversample).await?;
     let allowed: std::collections::HashSet<&str> =
         document_ids.iter().map(String::as_str).collect();
     let mut scoped: Vec<crate::retrieval::RetrievedChunk> = chunks
@@ -241,9 +237,9 @@ mod tests {
 
     #[tokio::test]
     async fn search_collections_scopes_results_to_member_documents() {
-        use std::sync::Arc;
         use crate::embeddings::{DeterministicTestEmbedder, Embedder};
         use crate::retrieval::SqliteRetriever;
+        use std::sync::Arc;
 
         let store = crate::store::Store::open_in_memory(384).expect("store");
         let user = store.admin_user_id().expect("admin");
@@ -255,9 +251,10 @@ mod tests {
         let vectors = embedder.embed(texts.clone()).await.expect("vectors");
         {
             let connection = store.connection().expect("connection");
-            for (doc_id, text, vector) in
-                [("doc-a", &texts[0], &vectors[0]), ("doc-b", &texts[1], &vectors[1])]
-            {
+            for (doc_id, text, vector) in [
+                ("doc-a", &texts[0], &vectors[0]),
+                ("doc-b", &texts[1], &vectors[1]),
+            ] {
                 connection
                     .execute(
                         "INSERT INTO documents(id, source_path, sha256, title, mime, pages, status, error, created_at, updated_at, user_id)
@@ -293,16 +290,9 @@ mod tests {
             .expect("add doc-a");
 
         let retriever = SqliteRetriever::new(store.clone(), Arc::new(embedder), 8);
-        let results = search_collections(
-            &store,
-            &retriever,
-            &user,
-            &collection.id,
-            "alpha",
-            8,
-        )
-        .await
-        .expect("search");
+        let results = search_collections(&store, &retriever, &user, &collection.id, "alpha", 8)
+            .await
+            .expect("search");
 
         // Only doc-a is in the collection, so doc-b never surfaces.
         assert!(!results.is_empty());

@@ -11,7 +11,10 @@ use crate::doc_collections::{validate_collection_description, validate_collectio
 
 pub(super) fn routes() -> Router<Arc<ApiState>> {
     Router::new()
-        .route("/v1/collections", get(list_collections).post(create_collection))
+        .route(
+            "/v1/collections",
+            get(list_collections).post(create_collection),
+        )
         .route(
             "/v1/collections/{id}",
             put(update_collection).delete(delete_collection),
@@ -72,10 +75,9 @@ async fn create_collection(
     Extension(user): Extension<ActingUser>,
     Json(body): Json<CollectionInput>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let collection =
-        state
-            .store
-            .create_collection(&user.id, &body.name, &body.description)?;
+    let collection = state
+        .store
+        .create_collection(&user.id, &body.name, &body.description)?;
     state.store.record_audit(
         &user.id,
         "collection.created",
@@ -89,7 +91,10 @@ async fn create_collection(
             "name": collection.name,
         })),
     )?;
-    Ok((StatusCode::CREATED, Json(json!({ "collection": collection }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "collection": collection })),
+    ))
 }
 
 /// `PUT /v1/collections/{id}` — update a collection's name/description.
@@ -102,10 +107,9 @@ async fn update_collection(
     crate::util::validate_id(&id)?;
     let name = validate_collection_name(&body.name)?;
     let description = validate_collection_description(&body.description)?;
-    let collection =
-        state
-            .store
-            .update_collection(&user.id, &id, &name, &description)?;
+    let collection = state
+        .store
+        .update_collection(&user.id, &id, &name, &description)?;
     state.store.record_audit(
         &user.id,
         "collection.updated",
@@ -168,10 +172,9 @@ async fn add_collection_document(
 ) -> Result<Json<Value>> {
     crate::util::validate_id(&id)?;
     crate::util::validate_id(&body.document_id)?;
-    let added =
-        state
-            .store
-            .add_document_to_collection(&user.id, &id, &body.document_id)?;
+    let added = state
+        .store
+        .add_document_to_collection(&user.id, &id, &body.document_id)?;
     state.store.record_audit(
         &user.id,
         "collection.document_added",
@@ -198,10 +201,9 @@ async fn remove_collection_document(
 ) -> Result<Json<Value>> {
     crate::util::validate_id(&id)?;
     crate::util::validate_id(&doc_id)?;
-    let removed =
-        state
-            .store
-            .remove_document_from_collection(&user.id, &id, &doc_id)?;
+    let removed = state
+        .store
+        .remove_document_from_collection(&user.id, &id, &doc_id)?;
     if !removed {
         return Err(SeraError::NotFound(format!(
             "document {doc_id} in collection {id}"
@@ -242,12 +244,9 @@ async fn assign_bot_collection(
     Json(body): Json<AssignBotInput>,
 ) -> Result<Json<Value>> {
     crate::util::validate_id(&id)?;
-    let assignment = state.store.assign_collection_to_bot(
-        &user.id,
-        &bot_name,
-        &id,
-        body.strict,
-    )?;
+    let assignment = state
+        .store
+        .assign_collection_to_bot(&user.id, &bot_name, &id, body.strict)?;
     state.store.record_audit(
         &user.id,
         "collection.bot_assigned",
@@ -272,10 +271,9 @@ async fn remove_bot_collection(
     Path((id, bot_name)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
     crate::util::validate_id(&id)?;
-    let removed =
-        state
-            .store
-            .remove_bot_collection(&user.id, &bot_name, &id)?;
+    let removed = state
+        .store
+        .remove_bot_collection(&user.id, &bot_name, &id)?;
     if !removed {
         return Err(SeraError::NotFound(format!(
             "collection {id} assigned to bot {bot_name}"
@@ -371,7 +369,8 @@ mod tests {
 
     #[tokio::test]
     async fn collections_crud_and_membership_are_uid_scoped() {
-        let (app, _config, store) = app_with_policy(true, crate::policy::Policy::from_text("TopSecret"));
+        let (app, _config, store) =
+            app_with_policy(true, crate::policy::Policy::from_text("TopSecret"));
         let alice = store
             .create_user("sub-coll-a", "colla@example.example", "Alice")
             .unwrap();
@@ -405,7 +404,12 @@ mod tests {
             .oneshot(request_with_token("GET", "/v1/collections", &bob_tok, None))
             .await
             .unwrap();
-        assert!(read_json(bob_list).await["collections"].as_array().unwrap().is_empty());
+        assert!(
+            read_json(bob_list).await["collections"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
 
         let bob_del = app
             .clone()
@@ -502,7 +506,8 @@ mod tests {
 
     #[tokio::test]
     async fn bot_assignment_and_chunk_context_routes() {
-        let (app, _config, store) = app_with_policy(true, crate::policy::Policy::from_text("TopSecret"));
+        let (app, _config, store) =
+            app_with_policy(true, crate::policy::Policy::from_text("TopSecret"));
         let alice = store
             .create_user("sub-coll-c", "collc@example.example", "Alice")
             .unwrap();
@@ -513,9 +518,7 @@ mod tests {
         let bob_tok = mint_for(&store, &bob.id, "coll-d");
         seed_document(&store, &alice.id, "doc-alice", 3);
 
-        let coll = store
-            .create_collection(&alice.id, "A", "")
-            .unwrap();
+        let coll = store.create_collection(&alice.id, "A", "").unwrap();
 
         // Assign to bot.
         let assign = app
@@ -557,7 +560,10 @@ mod tests {
             .unwrap();
         assert_eq!(list.status(), StatusCode::OK);
         assert_eq!(
-            read_json(list).await["assignments"].as_array().unwrap().len(),
+            read_json(list).await["assignments"]
+                .as_array()
+                .unwrap()
+                .len(),
             1
         );
 
@@ -577,7 +583,12 @@ mod tests {
         assert_eq!(chunk_json["chunk"]["chunk_idx"], 1);
         assert_eq!(chunk_json["chunk"]["document_sha256"], "sha-doc-alice");
         assert_eq!(chunk_json["chunk"]["total_chunks"], 3);
-        assert!(chunk_json["chunk"]["text"].as_str().unwrap().contains("chunk text 1"));
+        assert!(
+            chunk_json["chunk"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("chunk text 1")
+        );
 
         let bob_chunk = app
             .clone()

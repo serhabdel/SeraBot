@@ -1489,11 +1489,11 @@ fn mutate_collection_assignment(
 /// collections. Changes save immediately through the collections routes.
 #[component]
 pub fn CollectionAssignments(session: Signal<Session>, bot: String) -> Element {
-    let mut session = session;
-    let mut rows = use_signal(Vec::<CollectionRow>::new);
-    let mut loading = use_signal(|| true);
-    let mut busy = use_signal(|| Option::<String>::None);
-    let mut error = use_signal(|| Option::<String>::None);
+    let session = session;
+    let rows = use_signal(Vec::<CollectionRow>::new);
+    let loading = use_signal(|| true);
+    let busy = use_signal(|| Option::<String>::None);
+    let error = use_signal(|| Option::<String>::None);
 
     // Load on mount; the parent keys this section by bot id, so switching bots
     // remounts it and reloads.

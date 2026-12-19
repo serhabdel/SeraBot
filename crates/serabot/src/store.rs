@@ -1296,7 +1296,9 @@ impl Store {
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version < 63 {
             let has_triage: bool = connection
-                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'triage_items'")?
+                .prepare(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'triage_items'",
+                )?
                 .exists([])?;
             if !has_triage {
                 connection.execute_batch(MIGRATION_63)?;
@@ -6989,6 +6991,7 @@ impl Store {
                  updated_at = excluded.updated_at",
             params![id, user_id, slash, title.trim(), body, bot_name, now],
         )?;
+        drop(connection);
         self.get_prompt_template(user_id, &slash)?
             .ok_or_else(|| SeraError::Internal("upserted prompt template missing".into()))
     }
@@ -8928,6 +8931,7 @@ impl Store {
                 now
             ],
         )?;
+        drop(connection);
         self.get_safety_eval_case(user_id, &id)?
             .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
     }
@@ -8966,6 +8970,7 @@ impl Store {
         if affected == 0 {
             return Err(SeraError::NotFound(format!("safety eval case {id}")));
         }
+        drop(connection);
         self.get_safety_eval_case(user_id, id)?
             .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
     }
@@ -9000,6 +9005,7 @@ impl Store {
         if affected == 0 {
             return Err(SeraError::NotFound(format!("safety eval case {id}")));
         }
+        drop(connection);
         self.get_safety_eval_case(user_id, id)?
             .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
     }
@@ -9833,7 +9839,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -9898,7 +9904,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -9972,7 +9978,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -10061,7 +10067,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -10192,7 +10198,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -10347,7 +10353,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.
@@ -12828,7 +12834,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
 
         let alice = store
             .create_user("sub-59-a", "a59@example.example", "Alice")

@@ -101,8 +101,17 @@ impl Store {
             "INSERT INTO routine_pipelines(
                 id, user_id, name, description, steps_json, enabled, created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-            params![id, user_id, name, description, steps_json, enabled as i64, now],
+            params![
+                id,
+                user_id,
+                name,
+                description,
+                steps_json,
+                enabled as i64,
+                now
+            ],
         )?;
+        drop(connection);
         self.get_pipeline(user_id, &id)?
             .ok_or_else(|| SeraError::Internal("pipeline disappeared".into()))
     }
@@ -122,11 +131,20 @@ impl Store {
             "UPDATE routine_pipelines
              SET name = ?3, description = ?4, steps_json = ?5, enabled = ?6, updated_at = ?7
              WHERE user_id = ?1 AND id = ?2",
-            params![user_id, id, name, description, steps_json, enabled as i64, now],
+            params![
+                user_id,
+                id,
+                name,
+                description,
+                steps_json,
+                enabled as i64,
+                now
+            ],
         )?;
         if affected == 0 {
             return Err(SeraError::NotFound(format!("pipeline {id}")));
         }
+        drop(connection);
         self.get_pipeline(user_id, id)?
             .ok_or_else(|| SeraError::Internal("pipeline disappeared".into()))
     }
@@ -182,6 +200,7 @@ impl Store {
              ) VALUES (?1, ?2, ?3, 'pending', 0, '{}')",
             params![id, user_id, pipeline_id],
         )?;
+        drop(connection);
         self.get_run(user_id, &id)?
             .ok_or_else(|| SeraError::Internal("run disappeared".into()))
     }
@@ -235,7 +254,14 @@ impl Store {
                  started_at = COALESCE(?5, started_at),
                  finished_at = COALESCE(?6, finished_at)
              WHERE user_id = ?1 AND id = ?2",
-            params![user_id, id, status, current_step as i64, started_at, finished_at],
+            params![
+                user_id,
+                id,
+                status,
+                current_step as i64,
+                started_at,
+                finished_at
+            ],
         )?;
         Ok(())
     }

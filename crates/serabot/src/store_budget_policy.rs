@@ -144,12 +144,7 @@ impl Store {
                         cost_cents, latency_samples_json
                  FROM route_roi_metrics
                  WHERE user_id = ?1 AND bot_name = ?2 AND routine_name = ?3 AND date = ?4",
-                params![
-                    sample.user_id,
-                    sample.bot_name,
-                    sample.routine_name,
-                    date
-                ],
+                params![sample.user_id, sample.bot_name, sample.routine_name, date],
                 |row| {
                     Ok((
                         row.get(0)?,
@@ -164,8 +159,7 @@ impl Store {
             .optional()?;
         match existing {
             Some((id, cache_read, cache_write, total, cost, samples_json)) => {
-                let mut samples: Vec<i64> =
-                    serde_json::from_str(&samples_json).unwrap_or_default();
+                let mut samples: Vec<i64> = serde_json::from_str(&samples_json).unwrap_or_default();
                 if samples.len() < MAX_LATENCY_SAMPLES {
                     samples.push(sample.latency_ms.max(0));
                 }
@@ -293,7 +287,8 @@ impl Store {
                AND COALESCE(json_extract(details_json, '$.bot'), '') = ?2
                AND at >= ?3",
         )?;
-        let rows = statement.query_map(params![user_id, bot, since], |row| row.get::<_, String>(0))?;
+        let rows =
+            statement.query_map(params![user_id, bot, since], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<BTreeSet<_>>>()?)
     }
 
@@ -317,7 +312,13 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn sample(user_id: &str, bot: &str, routine: &str, latency_ms: i64, cost_cents: i64) -> RouteRoiSample {
+    fn sample(
+        user_id: &str,
+        bot: &str,
+        routine: &str,
+        latency_ms: i64,
+        cost_cents: i64,
+    ) -> RouteRoiSample {
         RouteRoiSample {
             user_id: user_id.to_owned(),
             bot_name: bot.to_owned(),
@@ -333,8 +334,14 @@ mod tests {
     #[test]
     fn budget_policy_crud_is_uid_scoped() {
         let store = Store::open_in_memory(8).unwrap();
-        let alice = store.create_user("bp-alice", "a@example.example", "A").unwrap().id;
-        let bob = store.create_user("bp-bob", "b@example.example", "B").unwrap().id;
+        let alice = store
+            .create_user("bp-alice", "a@example.example", "A")
+            .unwrap()
+            .id;
+        let bob = store
+            .create_user("bp-bob", "b@example.example", "B")
+            .unwrap()
+            .id;
 
         assert!(store.get_budget_policy(&alice).unwrap().is_none());
         let saved = store
@@ -373,7 +380,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.get_budget_policy(&alice).unwrap().unwrap().monthly_budget_cents,
+            store
+                .get_budget_policy(&alice)
+                .unwrap()
+                .unwrap()
+                .monthly_budget_cents,
             2_500
         );
         // Invalid input is rejected and changes nothing.
@@ -390,7 +401,11 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            store.get_budget_policy(&alice).unwrap().unwrap().monthly_budget_cents,
+            store
+                .get_budget_policy(&alice)
+                .unwrap()
+                .unwrap()
+                .monthly_budget_cents,
             2_500
         );
     }
@@ -398,8 +413,14 @@ mod tests {
     #[test]
     fn roi_samples_aggregate_per_day_and_isolate_users() {
         let store = Store::open_in_memory(8).unwrap();
-        let alice = store.create_user("roi-alice", "a@example.example", "A").unwrap().id;
-        let bob = store.create_user("roi-bob", "b@example.example", "B").unwrap().id;
+        let alice = store
+            .create_user("roi-alice", "a@example.example", "A")
+            .unwrap()
+            .id;
+        let bob = store
+            .create_user("roi-bob", "b@example.example", "B")
+            .unwrap()
+            .id;
 
         for latency in [100, 200, 300, 400] {
             store
@@ -448,8 +469,14 @@ mod tests {
     #[test]
     fn completed_tools_are_scoped_per_user_and_bot() {
         let store = Store::open_in_memory(8).unwrap();
-        let alice = store.create_user("tools-alice", "a@example.example", "A").unwrap().id;
-        let bob = store.create_user("tools-bob", "b@example.example", "B").unwrap().id;
+        let alice = store
+            .create_user("tools-alice", "a@example.example", "A")
+            .unwrap()
+            .id;
+        let bob = store
+            .create_user("tools-bob", "b@example.example", "B")
+            .unwrap()
+            .id;
         let since = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
         for (user, bot, tool) in [
             (alice.as_str(), "main", "pdf_read"),
@@ -470,11 +497,28 @@ mod tests {
                 )
                 .unwrap();
         }
-        let main_tools = store.completed_tools_for_bot(&alice, "main", &since).unwrap();
+        let main_tools = store
+            .completed_tools_for_bot(&alice, "main", &since)
+            .unwrap();
         assert_eq!(main_tools.len(), 1);
         assert!(main_tools.contains("pdf_read"));
-        assert!(store.completed_tools_for_bot(&alice, "other", &since).unwrap().contains("xlsx_read"));
-        assert!(store.completed_tools_for_bot(&bob, "main", &since).unwrap().contains("deck_build"));
-        assert!(store.completed_tools_for_bot(&bob, "other", &since).unwrap().is_empty());
+        assert!(
+            store
+                .completed_tools_for_bot(&alice, "other", &since)
+                .unwrap()
+                .contains("xlsx_read")
+        );
+        assert!(
+            store
+                .completed_tools_for_bot(&bob, "main", &since)
+                .unwrap()
+                .contains("deck_build")
+        );
+        assert!(
+            store
+                .completed_tools_for_bot(&bob, "other", &since)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

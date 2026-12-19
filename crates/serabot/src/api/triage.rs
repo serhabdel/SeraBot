@@ -6,9 +6,7 @@
 
 use super::*;
 use crate::store_triage::TriageItemInput;
-use crate::triage::{
-    self, CHANNEL_MAIL, STATUS_ARCHIVED, TRACKER_WATCHING, URGENCY_STANDARD,
-};
+use crate::triage::{self, CHANNEL_MAIL, STATUS_ARCHIVED, TRACKER_WATCHING, URGENCY_STANDARD};
 
 pub fn routes() -> Router<Arc<ApiState>> {
     Router::new()
@@ -266,7 +264,13 @@ mod tests {
         (app, store, alice.id, alice_tok, bob_tok)
     }
 
-    async fn stage_item(app: &Router, token: &str, channel: &str, urgency: &str, source: &str) -> String {
+    async fn stage_item(
+        app: &Router,
+        token: &str,
+        channel: &str,
+        urgency: &str,
+        source: &str,
+    ) -> String {
         let resp = app
             .clone()
             .oneshot(request_with_token(
@@ -411,7 +415,12 @@ mod tests {
         // Alice sees her tracker; Bob sees none.
         let alice_list = read_json(
             app.clone()
-                .oneshot(request_with_token("GET", "/v1/triage/trackers", &alice_tok, None))
+                .oneshot(request_with_token(
+                    "GET",
+                    "/v1/triage/trackers",
+                    &alice_tok,
+                    None,
+                ))
                 .await
                 .unwrap(),
         )
@@ -420,7 +429,12 @@ mod tests {
 
         let bob_list = read_json(
             app.clone()
-                .oneshot(request_with_token("GET", "/v1/triage/trackers", &bob_tok, None))
+                .oneshot(request_with_token(
+                    "GET",
+                    "/v1/triage/trackers",
+                    &bob_tok,
+                    None,
+                ))
                 .await
                 .unwrap(),
         )
@@ -442,6 +456,6 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

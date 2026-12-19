@@ -174,7 +174,11 @@ impl ImportReport {
 
 /// Build the manifest for one member from their own rows only. Every query is
 /// UID-scoped; the secrets/credential/vault tables are never touched.
-pub fn build_manifest(store: &Store, user_id: &str, display_name: &str) -> Result<WorkspaceManifest> {
+pub fn build_manifest(
+    store: &Store,
+    user_id: &str,
+    display_name: &str,
+) -> Result<WorkspaceManifest> {
     let data = store.workspace_bundle_export_data(user_id)?;
     Ok(WorkspaceManifest {
         version: BUNDLE_VERSION,
@@ -288,8 +292,8 @@ pub fn export_workspace(
     std::fs::write(&tmp_path, &zip_bytes)?;
     std::fs::rename(&tmp_path, &file_path)?;
 
-    let manifest_json = serde_json::to_string(&manifest)
-        .map_err(|e| SeraError::Internal(e.to_string()))?;
+    let manifest_json =
+        serde_json::to_string(&manifest).map_err(|e| SeraError::Internal(e.to_string()))?;
     store.record_workspace_bundle_export(
         user_id,
         &manifest_json,
@@ -363,7 +367,13 @@ mod tests {
             )
             .unwrap();
         store
-            .upsert_prompt_template(user_id, "summarize", "Summarize", "Summarize this: {text}", None)
+            .upsert_prompt_template(
+                user_id,
+                "summarize",
+                "Summarize",
+                "Summarize this: {text}",
+                None,
+            )
             .unwrap();
         store
             .insert_user_skill(user_id, "my-skill", "My Skill", "Does things", "# Body")
@@ -406,8 +416,7 @@ mod tests {
         seed_workspace(&store, &user_id);
         let dir = tempfile::tempdir().unwrap();
 
-        let outcome =
-            export_workspace(&store, &user_id, "Alice", dir.path()).unwrap();
+        let outcome = export_workspace(&store, &user_id, "Alice", dir.path()).unwrap();
 
         // ZIP round-trips: read_bundle_zip verifies the signature and parses.
         let manifest = read_bundle_zip(&outcome.zip_bytes).unwrap();
@@ -524,16 +533,15 @@ mod tests {
         assert!(err.to_string().contains("signature mismatch"));
 
         // Import also rejects it before touching any row.
-        let err = import_workspace(&store, &user_id, &tampered_zip, ConflictMode::Overwrite)
-            .unwrap_err();
+        let err =
+            import_workspace(&store, &user_id, &tampered_zip, ConflictMode::Overwrite).unwrap_err();
         assert!(err.to_string().contains("signature mismatch"));
     }
 
     #[test]
     fn import_rejects_non_zip_and_missing_members() {
         let (store, user_id) = store_with_user("Dan");
-        let err = import_workspace(&store, &user_id, b"not a zip", ConflictMode::Skip)
-            .unwrap_err();
+        let err = import_workspace(&store, &user_id, b"not a zip", ConflictMode::Skip).unwrap_err();
         assert!(err.to_string().contains("not a valid workspace bundle"));
 
         // A valid ZIP without the signature member is rejected.
@@ -601,8 +609,8 @@ mod tests {
         let bob = store
             .create_user("sub-bob-import", "bob@example.example", "Bob")
             .unwrap();
-        let report = import_workspace(&store, &bob.id, &outcome.zip_bytes, ConflictMode::Skip)
-            .unwrap();
+        let report =
+            import_workspace(&store, &bob.id, &outcome.zip_bytes, ConflictMode::Skip).unwrap();
         assert!(report.imported >= 5);
         assert_eq!(report.skipped, 0);
 
@@ -628,8 +636,19 @@ mod tests {
         let outcome = export_workspace(&store, &alice_id, "Alice", dir.path()).unwrap();
 
         // Bob's export history is empty; he cannot see Alice's exports.
-        assert!(store.list_workspace_bundle_exports(&bob.id, 10).unwrap().is_empty());
-        assert_eq!(store.list_workspace_bundle_exports(&alice_id, 10).unwrap().len(), 1);
+        assert!(
+            store
+                .list_workspace_bundle_exports(&bob.id, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .list_workspace_bundle_exports(&alice_id, 10)
+                .unwrap()
+                .len(),
+            1
+        );
 
         // Bob's own export contains only his (empty) workspace.
         let bob_outcome = export_workspace(&store, &bob.id, "Bob", dir.path()).unwrap();
@@ -671,7 +690,10 @@ mod tests {
         assert_eq!(ConflictMode::parse(None), ConflictMode::Skip);
         assert_eq!(ConflictMode::parse(Some("skip")), ConflictMode::Skip);
         assert_eq!(ConflictMode::parse(Some("rename")), ConflictMode::Rename);
-        assert_eq!(ConflictMode::parse(Some("overwrite")), ConflictMode::Overwrite);
+        assert_eq!(
+            ConflictMode::parse(Some("overwrite")),
+            ConflictMode::Overwrite
+        );
         assert_eq!(ConflictMode::parse(Some("bogus")), ConflictMode::Skip);
         assert_eq!(ConflictMode::parse(Some(" RENAME ")), ConflictMode::Rename);
     }

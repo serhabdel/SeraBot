@@ -58,9 +58,9 @@ mod bot_chats;
 mod bot_health_api;
 mod bots;
 mod boundaries;
-mod budget;
 mod browser;
 mod browser_live;
+mod budget;
 mod cards;
 mod collections;
 mod composio;
@@ -1031,7 +1031,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(boundaries::routes())
         .merge(budget::routes())
         .merge(evals::routes())
-.merge(routine_pipelines::routes())
+        .merge(routine_pipelines::routes())
         .merge(collections::routes())
         .merge(triage::routes())
         .merge(workspace::routes())

@@ -1413,7 +1413,7 @@ fn short_hash(sha: &str) -> String {
 /// tapped.
 #[component]
 pub fn CitationDrawer(session: Signal<Session>) -> Element {
-    let mut session = session;
+    let session = session;
     // The shared signal inside the context (Signal is Copy), used both to read
     // the tapped citation and to clear it when the drawer closes.
     let citation_signal = try_consume_context::<CitationOpen>().map(|c| c.0);

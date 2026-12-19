@@ -88,7 +88,10 @@ pub fn TriageCard(session: Signal<Session>) -> Element {
     let current = feed();
     let tracker_list = trackers();
     let counts = current.as_ref().map(|f| f.counts.clone());
-    let items = current.as_ref().map(|f| f.items.clone()).unwrap_or_default();
+    let items = current
+        .as_ref()
+        .map(|f| f.items.clone())
+        .unwrap_or_default();
 
     rsx! {
         div { class: "card boundary-card",

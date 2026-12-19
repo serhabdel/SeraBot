@@ -728,19 +728,20 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
                         "All"
                     }
                     for coll in collections() {
-                        // `coll` is owned (not Copy): clone the id into a
-                        // separate binding for the `move` handler so the card
-                        // text and attributes can still borrow `coll`.
-                        let active = collection_filter().as_deref() == Some(coll.id.as_str());
-                        let onclick_id = coll.id.clone();
-                        button {
-                            key: "{coll.id}",
-                            r#type: "button",
-                            class: if active { "chip-toggle on" } else { "chip-toggle" },
-                            "aria-pressed": if active { "true" } else { "false" },
-                            title: "{coll.description}",
-                            onclick: move |_| collection_filter.set(Some(onclick_id.clone())),
-                            "{coll.name}"
+                        {
+                            let is_active = collection_filter().as_deref() == Some(coll.id.as_str());
+                            let onclick_id = coll.id.clone();
+                            rsx! {
+                                button {
+                                    key: "{coll.id}",
+                                    r#type: "button",
+                                    class: if is_active { "chip-toggle on" } else { "chip-toggle" },
+                                    "aria-pressed": if is_active { "true" } else { "false" },
+                                    title: "{coll.description}",
+                                    onclick: move |_| collection_filter.set(Some(onclick_id.clone())),
+                                    "{coll.name}"
+                                }
+                            }
                         }
                     }
                 }
