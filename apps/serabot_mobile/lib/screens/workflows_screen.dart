@@ -26,6 +26,9 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
   bool _automationFrozen = false;
   String? _error;
   WorkflowsSnapshot _snapshot = const WorkflowsSnapshot();
+  List<PipelineInfo> _pipelines = const [];
+  bool _pipelinesSupported = true;
+  final Map<String, List<PipelineRunInfo>> _pipelineRuns = {};
 
   @override
   void initState() {
@@ -49,12 +52,26 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
       } catch (_) {
         // Older servers/mocks may not expose /v1/overview.
       }
+      // Pipelines (0.75.4); older servers return 404.
+      List<PipelineInfo> pipelines = const [];
+      var pipelinesSupported = true;
+      try {
+        pipelines = await widget.app.client.listPipelines();
+      } on ApiException catch (e) {
+        if (e.statusCode == 404) {
+          pipelinesSupported = false;
+        } else {
+          rethrow;
+        }
+      }
       if (!mounted) {
         return;
       }
       setState(() {
         _snapshot = snap;
         _automationFrozen = frozen;
+        _pipelines = pipelines;
+        _pipelinesSupported = pipelinesSupported;
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -94,6 +111,76 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
       client: widget.app.client,
       conversationId: conversationId,
     );
+  }
+
+  /// Run a pipeline and refresh its run history (0.75.4).
+  Future<void> _runPipeline(PipelineInfo pipeline, {int? fromStep}) async {
+    setState(() => _busy = true);
+    try {
+      await widget.app.client.runPipeline(pipeline.id, fromStep: fromStep);
+      final runs = await widget.app.client.listPipelineRuns(pipeline.id);
+      if (mounted) {
+        setState(() => _pipelineRuns[pipeline.id] = runs);
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Load run history for a pipeline (0.75.4).
+  Future<void> _loadPipelineRuns(PipelineInfo pipeline) async {
+    try {
+      final runs = await widget.app.client.listPipelineRuns(pipeline.id);
+      if (mounted) {
+        setState(() => _pipelineRuns[pipeline.id] = runs);
+      }
+    } on ApiException {
+      // History is best-effort; the pipeline list still works without it.
+    }
+  }
+
+  /// Delete a pipeline after confirmation (0.75.4).
+  Future<void> _deletePipeline(PipelineInfo pipeline) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete pipeline'),
+        content: Text('Delete "${pipeline.name}" and its run history?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() => _busy = true);
+    try {
+      await widget.app.client.deletePipeline(pipeline.id);
+      if (mounted) {
+        setState(() {
+          _pipelines = _pipelines.where((p) => p.id != pipeline.id).toList();
+          _pipelineRuns.remove(pipeline.id);
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _toggleRoutine(Routine r, bool enabled) async {
@@ -337,6 +424,15 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
         isEmpty: _snapshot.active.isEmpty,
         child: _activeList(_snapshot.active),
       ),
+      _section(
+        context,
+        title: 'Routine pipelines',
+        unsupported: !_pipelinesSupported,
+        unsupportedMessage: 'This server does not expose /v1/pipelines yet.',
+        emptyMessage: 'No pipelines configured.',
+        isEmpty: _pipelines.isEmpty,
+        child: _pipelineList(_pipelines),
+      ),
       const SizedBox(height: 80),
     ]);
     return ListView(
@@ -421,6 +517,257 @@ class _WorkflowsScreenState extends State<WorkflowsScreen> {
             onTraces: () => _openTraces(p.conversationId),
           ),
       ],
+    );
+  }
+
+  Widget _pipelineList(List<PipelineInfo> pipelines) {
+    return Column(
+      children: [
+        for (final p in pipelines)
+          _PipelineTile(
+            key: Key('pipeline-${p.id}'),
+            pipeline: p,
+            runs: _pipelineRuns[p.id] ?? const [],
+            busy: _busy,
+            onRun: () => _runPipeline(p),
+            onRerunFrom: (step) => _runPipeline(p, fromStep: step),
+            onDelete: () => _deletePipeline(p),
+            onExpand: () => _loadPipelineRuns(p),
+          ),
+      ],
+    );
+  }
+}
+
+/// Status pill for pipeline runs and steps (0.75.4).
+class _PipelineStatusPill extends StatelessWidget {
+  const _PipelineStatusPill({required this.status});
+
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final (icon, label, color) = switch (status) {
+      'ok' || 'completed' => (
+          Icons.check_circle_outline,
+          'Completed',
+          Theme.of(context).colorScheme.primary,
+        ),
+      'failed' => (
+          Icons.error_outline,
+          'Failed',
+          Theme.of(context).colorScheme.error,
+        ),
+      'running' => (
+          Icons.sync,
+          'Running',
+          Theme.of(context).colorScheme.tertiary,
+        ),
+      _ => (
+          Icons.schedule,
+          'Pending',
+          Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+    };
+    return Chip(
+      avatar: Icon(icon, size: 14, color: color),
+      label: Text(label, style: Theme.of(context).textTheme.labelSmall),
+      visualDensity: VisualDensity.compact,
+      side: BorderSide.none,
+    );
+  }
+}
+
+/// One pipeline card with step timeline and run history (0.75.4).
+class _PipelineTile extends StatefulWidget {
+  const _PipelineTile({
+    super.key,
+    required this.pipeline,
+    required this.runs,
+    required this.busy,
+    required this.onRun,
+    required this.onRerunFrom,
+    required this.onDelete,
+    required this.onExpand,
+  });
+
+  final PipelineInfo pipeline;
+  final List<PipelineRunInfo> runs;
+  final bool busy;
+  final VoidCallback onRun;
+  final ValueChanged<int> onRerunFrom;
+  final VoidCallback onDelete;
+  final VoidCallback onExpand;
+
+  @override
+  State<_PipelineTile> createState() => _PipelineTileState();
+}
+
+class _PipelineTileState extends State<_PipelineTile> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final pipeline = widget.pipeline;
+    final latestRun = widget.runs.isNotEmpty ? widget.runs.first : null;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Pipeline · ${pipeline.steps.length} steps',
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                      Text(
+                        pipeline.name,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      if (pipeline.description.isNotEmpty)
+                        Text(
+                          pipeline.description,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
+                ),
+                if (latestRun != null)
+                  _PipelineStatusPill(status: latestRun.status),
+              ],
+            ),
+            const SizedBox(height: 8),
+            // Step timeline pills.
+            for (var i = 0; i < pipeline.steps.length; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 10,
+                      child: Text(
+                        '${i + 1}',
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            pipeline.steps[i].kind,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          if (pipeline.steps[i].summary.isNotEmpty)
+                            Text(
+                              pipeline.steps[i].summary,
+                              style: Theme.of(context).textTheme.labelSmall,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                        ],
+                      ),
+                    ),
+                    _PipelineStatusPill(
+                      status: latestRun != null && i < latestRun.steps.length
+                          ? latestRun.steps[i].status
+                          : 'pending',
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  onPressed: widget.busy || !pipeline.enabled ? null : widget.onRun,
+                  icon: const Icon(Icons.play_arrow, size: 16),
+                  label: const Text('Run'),
+                ),
+                TextButton.icon(
+                  onPressed: () {
+                    setState(() => _expanded = !_expanded);
+                    if (_expanded) widget.onExpand();
+                  },
+                  icon: Icon(
+                    _expanded ? Icons.expand_less : Icons.expand_more,
+                    size: 16,
+                  ),
+                  label: Text(_expanded ? 'Hide' : 'Logs'),
+                ),
+                TextButton.icon(
+                  onPressed: widget.busy ? null : widget.onDelete,
+                  icon: const Icon(Icons.delete_outline, size: 16),
+                  label: const Text('Delete'),
+                ),
+              ],
+            ),
+            if (_expanded && latestRun != null) ...[
+              const Divider(),
+              for (final step in latestRun.steps)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Step ${step.index + 1} · ${step.kind}',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                          _PipelineStatusPill(status: step.status),
+                        ],
+                      ),
+                      if (step.outputPreview != null)
+                        Text(
+                          step.outputPreview!,
+                          style: Theme.of(context).textTheme.labelSmall,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      if (step.error != null)
+                        Text(
+                          step.error!,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                        ),
+                    ],
+                  ),
+                ),
+              if (latestRun.status == 'failed' &&
+                  latestRun.currentStep < pipeline.steps.length)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.tonalIcon(
+                    onPressed: widget.busy
+                        ? null
+                        : () => widget.onRerunFrom(latestRun.currentStep),
+                    icon: const Icon(Icons.replay, size: 16),
+                    label: Text('Re-run from step ${latestRun.currentStep + 1}'),
+                  ),
+                ),
+            ] else if (_expanded)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  'No runs yet.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

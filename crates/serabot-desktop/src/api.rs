@@ -4045,6 +4045,44 @@ impl ApiClient {
         Ok(snapshot)
     }
 
+    /// `GET /v1/pipelines` (0.75.4): list the member's routine pipelines.
+    pub fn list_pipelines(&self) -> Result<Vec<crate::workflows::PipelineInfo>, ApiError> {
+        let value = self.get::<serde_json::Value>(&["v1", "pipelines"], &[])?;
+        crate::workflows::parse_pipelines(&value).ok_or(ApiError::InvalidResponse)
+    }
+
+    /// `POST /v1/pipelines/{id}/run` (0.75.4): trigger a pipeline run.
+    pub fn run_pipeline(
+        &self,
+        id: &str,
+        from_step: Option<usize>,
+    ) -> Result<serde_json::Value, ApiError> {
+        check_id(id)?;
+        let body = match from_step {
+            Some(step) => serde_json::json!({ "from_step": step }),
+            None => serde_json::json!({}),
+        };
+        self.request(Method::POST, &["v1", "pipelines", id, "run"], &[], Some(&body))
+    }
+
+    /// `GET /v1/pipelines/{id}/runs` (0.75.4): list run history for a pipeline.
+    pub fn list_pipeline_runs(
+        &self,
+        id: &str,
+    ) -> Result<Vec<crate::workflows::PipelineRunInfo>, ApiError> {
+        check_id(id)?;
+        let value = self.get::<serde_json::Value>(&["v1", "pipelines", id, "runs"], &[])?;
+        crate::workflows::parse_pipeline_runs(&value).ok_or(ApiError::InvalidResponse)
+    }
+
+    /// `DELETE /v1/pipelines/{id}` (0.75.4): delete a pipeline.
+    pub fn delete_pipeline(&self, id: &str) -> Result<(), ApiError> {
+        check_id(id)?;
+        let _: serde_json::Value =
+            self.request(Method::DELETE, &["v1", "pipelines", id], &[], None::<&()>)?;
+        Ok(())
+    }
+
     /// `PUT /v1/routines/{name}` (0.30.0 Wave B1).
     pub fn put_routine(
         &self,

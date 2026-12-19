@@ -10,8 +10,8 @@ use crate::ui_files::{CONFIRM_RESET_JS, copy_script};
 use dioxus::prelude::*;
 use serabot_desktop::session::Session;
 use serabot_desktop::workflows::{
-    self, ActiveWorkflow, MonitoringSource, Routine, WorkflowGraph, WorkflowHistoryEntry,
-    WorkflowNodeKind, WorkflowPlanStep, WorkflowStatus, member_routine_slots,
+    self, ActiveWorkflow, MonitoringSource, PipelineInfo, PipelineRunInfo, Routine, WorkflowGraph,
+    WorkflowHistoryEntry, WorkflowNodeKind, WorkflowPlanStep, WorkflowStatus, member_routine_slots,
 };
 
 const TIMEZONE_PRESETS: &[&str] = &[
@@ -1660,6 +1660,166 @@ fn HistoryRow(entry: WorkflowHistoryEntry) -> Element {
             div { class: "wf-history-right",
                 span { class: "wf-meta mono", "{entry.when_label}" }
                 WfStatusPill { status: entry.status }
+            }
+        }
+    }
+}
+
+/// Pipeline status pill (0.75.4): ok / failed / running / pending.
+#[component]
+fn PipelineStatusPill(status: String) -> Element {
+    let (cls, icon, label) = match status.as_str() {
+        "ok" | "completed" => ("wf-pill wf-pill-ok", "check", "Completed"),
+        "failed" => ("wf-pill wf-pill-failed", "alert-circle", "Failed"),
+        "running" => ("wf-pill wf-pill-running", "workflows", "Running"),
+        _ => ("wf-pill wf-pill-idle", "chevron-right", "Pending"),
+    };
+    rsx! {
+        span { class: "{cls}", role: "status",
+            Icon { name: icon, size: 12 }
+            span { "{label}" }
+        }
+    }
+}
+
+/// One routine pipeline card with step timeline and run action (0.75.4).
+#[component]
+fn PipelineCard(
+    pipeline: PipelineInfo,
+    runs: Vec<PipelineRunInfo>,
+    on_run: EventHandler<String>,
+    on_delete: EventHandler<String>,
+) -> Element {
+    let mut expanded = use_signal(|| false);
+    let mut confirming_delete = use_signal(|| false);
+    let latest_run = runs.first().cloned();
+
+    let run_id = pipeline.id.clone();
+    let delete_id = pipeline.id.clone();
+    let step_count = pipeline.steps.len();
+
+    rsx! {
+        div { class: "wf-card wf-pipeline-card", role: "listitem",
+            div { class: "wf-card-head",
+                div { class: "wf-card-title-wrap",
+                    span { class: "wf-card-eyebrow", "Pipeline · {step_count} steps" }
+                    h3 { class: "wf-card-title", "{pipeline.name}" }
+                    if !pipeline.description.is_empty() {
+                        p { class: "wf-card-desc", "{pipeline.description}" }
+                    }
+                }
+                div { class: "wf-card-actions",
+                    if let Some(run) = &latest_run {
+                        PipelineStatusPill { status: run.status.clone() }
+                    }
+                    button {
+                        class: "wf-btn wf-btn-primary",
+                        disabled: !pipeline.enabled,
+                        onclick: move |_| on_run.call(run_id.clone()),
+                        "Run"
+                    }
+                    button {
+                        class: "wf-btn wf-btn-ghost",
+                        onclick: move |_| expanded.toggle(),
+                        if *expanded.read() { "Hide" } else { "Steps" }
+                    }
+                    button {
+                        class: "wf-btn wf-btn-danger",
+                        onclick: move |_| confirming_delete.set(true),
+                        "Delete"
+                    }
+                }
+            }
+
+            // Step timeline pills.
+            div { class: "wf-pipeline-steps", role: "list", "aria-label": "Pipeline steps",
+                for (index, step) in pipeline.steps.iter().enumerate() {
+                    {
+                        let step_status = latest_run
+                            .as_ref()
+                            .and_then(|r| r.steps.get(index))
+                            .map(|s| s.status.clone())
+                            .unwrap_or_else(|| "pending".into());
+                        rsx! {
+                            div { key: "{index}", class: "wf-pipeline-step", role: "listitem",
+                                span { class: "wf-pipeline-step-index", "{index + 1}" }
+                                div { class: "wf-pipeline-step-body",
+                                    span { class: "wf-pipeline-step-kind", "{step.kind}" }
+                                    if !step.summary.is_empty() {
+                                        span { class: "wf-pipeline-step-summary", "{step.summary}" }
+                                    }
+                                }
+                                PipelineStatusPill { status: step_status }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expanded: per-step logs from the latest run.
+            if *expanded.read() {
+                if let Some(run) = &latest_run {
+                    div { class: "wf-pipeline-logs",
+                        div { class: "wf-pipeline-logs-head",
+                            span { "Run {run.id}" }
+                            if let Some(err) = &run.error {
+                                span { class: "wf-pipeline-error", "{err}" }
+                            }
+                        }
+                        for step_log in &run.steps {
+                            div { key: "{step_log.index}", class: "wf-pipeline-log-row",
+                                span { class: "wf-pipeline-log-kind",
+                                    "Step {step_log.index + 1} · {step_log.kind}"
+                                }
+                                PipelineStatusPill { status: step_log.status.clone() }
+                                if let Some(preview) = &step_log.output_preview {
+                                    p { class: "wf-pipeline-log-preview", "{preview}" }
+                                }
+                                if let Some(err) = &step_log.error {
+                                    p { class: "wf-pipeline-log-error", "{err}" }
+                                }
+                            }
+                        }
+                        if run.status == "failed" && run.current_step < step_count {
+                            {
+                                let rid = pipeline.id.clone();
+                                let from = run.current_step;
+                                rsx! {
+                                    button {
+                                        class: "wf-btn wf-btn-primary",
+                                        onclick: move |_| {
+                                            let _ = from;
+                                            on_run.call(rid.clone());
+                                        },
+                                        "Re-run from step {run.current_step + 1}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    p { class: "wf-meta", "No runs yet." }
+                }
+            }
+
+            // Delete confirmation.
+            if *confirming_delete.read() {
+                div { class: "wf-confirm-bar",
+                    span { "Delete pipeline '{pipeline.name}' and its run history?" }
+                    button {
+                        class: "wf-btn wf-btn-danger",
+                        onclick: move |_| {
+                            confirming_delete.set(false);
+                            on_delete.call(delete_id.clone());
+                        },
+                        "Delete"
+                    }
+                    button {
+                        class: "wf-btn wf-btn-ghost",
+                        onclick: move |_| confirming_delete.set(false),
+                        "Cancel"
+                    }
+                }
             }
         }
     }

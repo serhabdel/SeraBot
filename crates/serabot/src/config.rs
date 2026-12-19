@@ -4589,6 +4589,12 @@ pub struct OpsConfig {
     pub memory_review_weekday: u8,
     #[serde(default = "default_ops_review_hour")]
     pub memory_review_hour_utc: u8,
+    /// Nightly safety eval sweep (0.75.4): run each opted-in member's saved
+    /// eval suite once per night; regressions raise an `eval_regression` alert.
+    #[serde(default)]
+    pub eval_sweep_enabled: bool,
+    #[serde(default = "default_ops_eval_sweep_hour")]
+    pub eval_sweep_hour_utc: u8,
 }
 
 impl Default for OpsConfig {
@@ -4615,6 +4621,8 @@ impl Default for OpsConfig {
             memory_review_enabled: true,
             memory_review_weekday: default_ops_review_weekday(),
             memory_review_hour_utc: default_ops_review_hour(),
+            eval_sweep_enabled: false,
+            eval_sweep_hour_utc: default_ops_eval_sweep_hour(),
         }
     }
 }
@@ -4669,6 +4677,10 @@ fn default_ops_review_weekday() -> u8 {
 
 fn default_ops_review_hour() -> u8 {
     17
+}
+
+fn default_ops_eval_sweep_hour() -> u8 {
+    3
 }
 
 fn default_ops_backup_folder() -> String {

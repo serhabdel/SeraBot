@@ -559,3 +559,182 @@ class ConversationTracePage {
   final String conversationId;
   final List<ConversationTrace> traces;
 }
+
+// ---------------------------------------------------------------------------
+// Routine pipelines (0.75.4)
+// ---------------------------------------------------------------------------
+
+class PipelineStepDef {
+  const PipelineStepDef({required this.kind, required this.summary});
+
+  final String kind;
+  final String summary;
+}
+
+class PipelineInfo {
+  const PipelineInfo({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.steps,
+    required this.enabled,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+  final List<PipelineStepDef> steps;
+  final bool enabled;
+  final String updatedAt;
+}
+
+class PipelineStepLog {
+  const PipelineStepLog({
+    required this.index,
+    required this.kind,
+    required this.status,
+    required this.startedAt,
+    this.finishedAt,
+    this.error,
+    this.outputPreview,
+  });
+
+  final int index;
+  final String kind;
+  final String status;
+  final String startedAt;
+  final String? finishedAt;
+  final String? error;
+  final String? outputPreview;
+}
+
+class PipelineRunInfo {
+  const PipelineRunInfo({
+    required this.id,
+    required this.pipelineId,
+    required this.status,
+    required this.currentStep,
+    required this.steps,
+    this.startedAt,
+    this.finishedAt,
+    this.error,
+  });
+
+  final String id;
+  final String pipelineId;
+  final String status;
+  final int currentStep;
+  final List<PipelineStepLog> steps;
+  final String? startedAt;
+  final String? finishedAt;
+  final String? error;
+}
+
+String _pipelineStepSummary(Map<String, dynamic> step) {
+  final kind = step['kind'] is String ? step['kind'] as String : '';
+  switch (kind) {
+    case 'fetch_source':
+      return _cleanOrEmpty(step, 'url', _maxUrl);
+    case 'rag_search':
+      return _cleanOrEmpty(step, 'query', 2000);
+    case 'sql_read':
+      return _cleanOrEmpty(step, 'target', _maxKind);
+    case 'extract':
+      final from = _cleanOrEmpty(step, 'from', _maxName);
+      final pattern = _cleanOrEmpty(step, 'pattern', 2000);
+      return '$from → $pattern';
+    case 'deliver_brief':
+      return _cleanOrEmpty(step, 'title', _maxName).isEmpty
+          ? 'Brief'
+          : _cleanOrEmpty(step, 'title', _maxName);
+    default:
+      return '';
+  }
+}
+
+List<PipelineInfo>? parsePipelines(Map<String, dynamic> value) {
+  final rows = value['pipelines'];
+  if (rows is! List || rows.length > _maxRoutines) {
+    return null;
+  }
+  final pipelines = <PipelineInfo>[];
+  for (final row in rows) {
+    if (row is! Map<String, dynamic>) {
+      continue;
+    }
+    final id = _clean(row, 'id', _maxName);
+    if (id == null) {
+      continue;
+    }
+    final rawSteps = row['steps'];
+    final steps = <PipelineStepDef>[];
+    if (rawSteps is List) {
+      for (final s in rawSteps.take(50)) {
+        if (s is Map<String, dynamic>) {
+          steps.add(PipelineStepDef(
+            kind: _cleanOrEmpty(s, 'kind', _maxKind),
+            summary: _pipelineStepSummary(s),
+          ));
+        }
+      }
+    }
+    pipelines.add(PipelineInfo(
+      id: id,
+      name: _cleanOrEmpty(row, 'name', _maxName),
+      description: _cleanOrEmpty(row, 'description', _maxGoal),
+      steps: steps,
+      enabled: row['enabled'] == true,
+      updatedAt: _cleanOrEmpty(row, 'updated_at', _maxTime),
+    ));
+  }
+  return pipelines;
+}
+
+List<PipelineRunInfo>? parsePipelineRuns(Map<String, dynamic> value) {
+  final rows = value['runs'];
+  if (rows is! List || rows.length > _maxActive) {
+    return null;
+  }
+  final runs = <PipelineRunInfo>[];
+  for (final row in rows) {
+    if (row is! Map<String, dynamic>) {
+      continue;
+    }
+    final id = _clean(row, 'id', _maxName);
+    if (id == null) {
+      continue;
+    }
+    final steps = <PipelineStepLog>[];
+    final cursor = row['cursor'];
+    if (cursor is Map<String, dynamic>) {
+      final rawSteps = cursor['steps'];
+      if (rawSteps is List) {
+        for (final s in rawSteps.take(50)) {
+          if (s is Map<String, dynamic>) {
+            steps.add(PipelineStepLog(
+              index: (s['index'] is num) ? (s['index'] as num).toInt() : 0,
+              kind: _cleanOrEmpty(s, 'kind', _maxKind),
+              status: _cleanOrEmpty(s, 'status', _maxName),
+              startedAt: _cleanOrEmpty(s, 'started_at', _maxTime),
+              finishedAt: _optStr(s, 'finished_at', _maxTime),
+              error: _optStr(s, 'error', _maxError),
+              outputPreview: _optStr(s, 'output_preview', 2000),
+            ));
+          }
+        }
+      }
+    }
+    runs.add(PipelineRunInfo(
+      id: id,
+      pipelineId: _cleanOrEmpty(row, 'pipeline_id', _maxName),
+      status: _cleanOrEmpty(row, 'status', _maxName),
+      currentStep: (row['current_step'] is num) ? (row['current_step'] as num).toInt() : 0,
+      steps: steps,
+      startedAt: _optStr(row, 'started_at', _maxTime),
+      finishedAt: _optStr(row, 'finished_at', _maxTime),
+      error: _optStr(row, 'error', _maxError),
+    ));
+  }
+  return runs;
+}
