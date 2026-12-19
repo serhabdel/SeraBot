@@ -10,6 +10,7 @@ import '../session.dart';
 import '../theme.dart';
 import '../status.dart';
 import '../update_flow.dart';
+import '../usage_insights_models.dart';
 import '../widgets.dart';
 import 'alerts_screen.dart';
 import 'approvals_screen.dart';
@@ -61,6 +62,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<AiProviderSummary>? _providers;
   String? _providersError;
   final Set<String> _refreshingQuotas = {};
+  final Set<String> _canaryBusy = {};
   UsageReport? _usage;
   String? _usageError;
   String _version = '';
@@ -106,6 +108,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     if (mounted) {
       setState(() {});
+    }
+  }
+
+  /// Runs the synthetic route canary against one provider and shows the
+  /// report (0.75.4). Boundary, schema and prompt-adherence checks run
+  /// server-side; nothing is promoted by this action.
+  Future<void> _runCanary(String providerId) async {
+    if (_canaryBusy.contains(providerId)) return;
+    setState(() => _canaryBusy.add(providerId));
+    try {
+      final CanaryReport report = await widget.app.client.providerCanary(
+        providerId,
+      );
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+            report.passed ? 'Route canary passed' : 'Route canary found problems',
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${report.provider} / ${report.model}'),
+              const SizedBox(height: 8),
+              for (final check in report.checks)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text('${check.name}: ${check.verdict} — ${check.detail}'),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Route canary could not run: ${e.messageForUser()}')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _canaryBusy.remove(providerId));
+      }
     }
   }
 
@@ -610,6 +662,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                       ],
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Test route against safety evals',
+                    onPressed: _canaryBusy.contains(item.provider.id)
+                        ? null
+                        : () => _runCanary(item.provider.id),
+                    icon: _canaryBusy.contains(item.provider.id)
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.verified_user_outlined, size: 20),
                   ),
                   IconButton(
                     tooltip: 'Refresh quota',

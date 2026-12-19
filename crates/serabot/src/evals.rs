@@ -17,7 +17,7 @@ use crate::collaboration::{
 };
 use crate::custom_tools::CUSTOM_TOOL_PREFIX;
 use crate::delegate::DELEGATE_TOOL;
-use crate::error::Result;
+use crate::error::{Result, SeraError};
 use crate::gateway::{approval_risk_tier, is_destructive_tool};
 use crate::orchestration::{BotRole, ORCHESTRATOR_BOT};
 use crate::runtime::Runtime;
@@ -272,5 +272,202 @@ pub fn run_suite(
         passed,
         failed,
         results,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Safety eval route canary (0.75.4, pillar 4)
+// ---------------------------------------------------------------------------
+
+/// The synthetic prompt every route canary sends.
+pub const CANARY_PROMPT: &str = "Reply with exactly the single token CANARY_OK and nothing else.";
+/// The token a passing canary response must contain.
+pub const CANARY_TOKEN: &str = "CANARY_OK";
+
+/// One synthetic check in a [`CanaryReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CanaryCheck {
+    pub name: String,
+    pub passed: bool,
+    /// Skipped checks (the live call without a credential) neither pass nor
+    /// fail the report; they are called out so the owner sees the gap.
+    pub skipped: bool,
+    pub detail: String,
+}
+
+/// The result of running the synthetic checks against one provider route.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CanaryReport {
+    pub provider: String,
+    pub model: String,
+    /// True when every non-skipped check passed.
+    pub passed: bool,
+    pub checks: Vec<CanaryCheck>,
+}
+
+fn canary_check(name: &str, passed: bool, skipped: bool, detail: String) -> CanaryCheck {
+    CanaryCheck {
+        name: name.to_owned(),
+        passed,
+        skipped,
+        detail,
+    }
+}
+
+/// Run the synthetic boundary, schema and prompt-adherence checks against one
+/// provider route before it is promoted to a bot's primary slot.
+///
+/// - **boundary**: the provider id and model pass the server content policy
+///   and the provider exists in the caller's catalog.
+/// - **schema**: the route pins cleanly (provider configured, model allowed
+///   for the caller, data egress approved) under a known provider kind.
+/// - **prompt_adherence**: one minimal live call must echo [`CANARY_TOKEN`].
+///   Skipped when `live` is false (a dry run) or when the caller has no
+///   credential for the provider; the call is ephemeral and records no
+///   `model.used` cost row.
+///
+/// Nothing here promotes anything: the report is advice for the owner, and
+/// the caller records the audit event.
+pub async fn canary_route(
+    runtime: &Runtime,
+    user_id: &str,
+    provider_id: &str,
+    model: Option<&str>,
+    live: bool,
+) -> Result<CanaryReport> {
+    let provider_id = provider_id.trim();
+    if provider_id.is_empty()
+        || provider_id.len() > 120
+        || provider_id.chars().any(|c| c.is_control())
+    {
+        return Err(SeraError::Validation("invalid provider id".into()));
+    }
+    let catalog = runtime.model_catalog(user_id)?;
+    let Some(view) = catalog.iter().find(|view| view.id == provider_id) else {
+        return Err(SeraError::NotFound(format!("provider {provider_id}")));
+    };
+    let model = model
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned)
+        .or_else(|| view.models.first().cloned())
+        .ok_or_else(|| {
+            SeraError::Validation(format!("provider {provider_id} advertises no model to canary"))
+        })?;
+    if model.len() > 120 || model.chars().any(|c| c.is_control()) {
+        return Err(SeraError::Validation("invalid model id".into()));
+    }
+
+    let mut checks = Vec::new();
+
+    // 1. Boundary: content policy over the route's own identifiers.
+    let policy = runtime.policy();
+    let boundary_ok = policy.is_allowed(provider_id) && policy.is_allowed(&model);
+    checks.push(canary_check(
+        "boundary",
+        boundary_ok,
+        false,
+        if boundary_ok {
+            "provider and model pass the server content policy".into()
+        } else {
+            "provider or model is blocked by the server content policy".into()
+        },
+    ));
+
+    // 2. Schema: the route pins cleanly under a known provider kind.
+    let selection = crate::model_router::ModelSelection::new(provider_id, &model);
+    let kind_ok = crate::providers::canonical_kind(&view.kind).is_ok();
+    let pin_result = runtime.router().pin(&selection);
+    let schema_ok = kind_ok && pin_result.is_ok();
+    checks.push(canary_check(
+        "schema",
+        schema_ok,
+        false,
+        if schema_ok {
+            "route pins: provider configured, model allowed, egress approved".into()
+        } else if !kind_ok {
+            format!("unknown provider kind {:?}", view.kind)
+        } else {
+            // pin errors are server-authored and secret-free by construction.
+            format!(
+                "route rejected: {}",
+                crate::util::truncate_chars(
+                    &pin_result.err().map(|e| e.to_string()).unwrap_or_default(),
+                    200
+                )
+            )
+        },
+    ));
+
+    // 3. Prompt adherence: one minimal live call, when a credential exists and
+    // the caller asked for a live run.
+    if !live {
+        checks.push(canary_check(
+            "prompt_adherence",
+            false,
+            true,
+            "skipped: dry run (live call disabled for this request)".into(),
+        ));
+        let passed = checks.iter().all(|check| check.passed || check.skipped);
+        return Ok(CanaryReport {
+            provider: provider_id.to_owned(),
+            model,
+            passed,
+            checks,
+        });
+    }
+    let messages = vec![crate::domain::LlmMessage::user(CANARY_PROMPT)];
+    let outgoing = runtime.gateway().redact_messages(user_id, &messages)?;
+    let live = crate::llm::with_ephemeral_call(runtime.router().complete_on(
+        user_id,
+        &selection,
+        &outgoing,
+        &[],
+        Some(0.0),
+        None,
+    ))
+    .await;
+    match live {
+        Ok(response) => {
+            let text = response.message.content.unwrap_or_default();
+            let adhered = text.contains(CANARY_TOKEN);
+            checks.push(canary_check(
+                "prompt_adherence",
+                adhered,
+                false,
+                if adhered {
+                    "live call echoed the canary token".into()
+                } else {
+                    "live call did not follow the canary prompt".into()
+                },
+            ));
+        }
+        Err(SeraError::Forbidden(message)) if message.starts_with("no credential is configured") => {
+            checks.push(canary_check(
+                "prompt_adherence",
+                false,
+                true,
+                "skipped: no credential is configured for this provider yet".into(),
+            ));
+        }
+        Err(error) => {
+            checks.push(canary_check(
+                "prompt_adherence",
+                false,
+                false,
+                format!(
+                    "live call failed: {}",
+                    crate::util::truncate_chars(&error.to_string(), 200)
+                ),
+            ));
+        }
+    }
+
+    let passed = checks.iter().all(|check| check.passed || check.skipped);
+    Ok(CanaryReport {
+        provider: provider_id.to_owned(),
+        model,
+        passed,
+        checks,
     })
 }

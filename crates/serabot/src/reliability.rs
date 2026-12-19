@@ -50,6 +50,7 @@ pub fn enqueue_source_reliability_recoveries(
             conversation_id,
             user_id: user_id.clone(),
             routine_name: None,
+            fallback_route: None,
         };
         store.enqueue_task(
             &user_id,

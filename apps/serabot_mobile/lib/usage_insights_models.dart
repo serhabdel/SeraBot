@@ -348,3 +348,351 @@ String formatCount(int value) {
   }
   return buffer.toString();
 }
+
+// ---------------------------------------------------------------------------
+// Budget circuit breakers & route ROI (0.75.4, pillar 4)
+// Mirrors crates/serabot-desktop/src/usage_insights.rs. Every field is
+// optional on the wire and falls back to its default.
+// ---------------------------------------------------------------------------
+
+/// The budget modes the server accepts, in switch order.
+const budgetModes = ['alert_only', 'downgrade_routines', 'pause_routines'];
+
+/// The label shown on the policy switch.
+String budgetModeLabel(String mode) {
+  return switch (mode) {
+    'alert_only' => 'Alert only',
+    'downgrade_routines' => 'Downgrade routines',
+    'pause_routines' => 'Pause routines',
+    _ => mode,
+  };
+}
+
+/// The status banner text.
+String budgetStatusLabel(String status) {
+  return switch (status) {
+    'ok' => 'Within budget',
+    'warning' => 'Near budget (80%)',
+    'critical' => 'Budget reached (100%)',
+    _ => status,
+  };
+}
+
+/// "$12.34"; negative amounts keep their sign.
+String formatCents(int cents) {
+  final sign = cents < 0 ? '-' : '';
+  final abs = cents.abs();
+  return '$sign\$${abs ~/ 100}.${(abs % 100).toString().padLeft(2, '0')}';
+}
+
+/// Whole-number percent of budget spent, 0 when there is no budget.
+int budgetPercent(int spentCents, int budgetCents) {
+  if (budgetCents <= 0 || spentCents <= 0) {
+    return 0;
+  }
+  final rounded = (spentCents * 100 / budgetCents).round();
+  return rounded > 999 ? 999 : rounded;
+}
+
+/// The cheaper route scheduled routines switch to under `downgrade_routines`.
+class BudgetFallbackRoute {
+  const BudgetFallbackRoute({
+    required this.provider,
+    required this.model,
+    this.account,
+  });
+
+  factory BudgetFallbackRoute.fromJson(Object? value) {
+    final json = _asMap(value);
+    return BudgetFallbackRoute(
+      provider: insightText(json['provider'], 120),
+      model: insightText(json['model'], 120),
+      account: insightOptText(json['account'], 120),
+    );
+  }
+
+  final String provider;
+  final String model;
+  final String? account;
+
+  Map<String, dynamic> toJson() => {
+    'provider': provider,
+    'model': model,
+    if (account != null) 'account': account,
+  };
+}
+
+/// The member's saved budget policy.
+class BudgetPolicy {
+  const BudgetPolicy({
+    this.mode = 'alert_only',
+    this.monthlyBudgetCents = 0,
+    this.fallbackRoute,
+    this.updatedAt = '',
+  });
+
+  factory BudgetPolicy.fromJson(Object? value) {
+    final json = _asMap(value);
+    return BudgetPolicy(
+      mode: insightText(json['mode'], 32),
+      monthlyBudgetCents: insightInt(json['monthly_budget_cents']),
+      fallbackRoute: json['fallback_route'] == null
+          ? null
+          : BudgetFallbackRoute.fromJson(json['fallback_route']),
+      updatedAt: insightText(json['updated_at'], 64),
+    );
+  }
+
+  final String mode;
+  final int monthlyBudgetCents;
+  final BudgetFallbackRoute? fallbackRoute;
+  final String updatedAt;
+}
+
+/// `GET /v1/budget` (and the `PUT /v1/budget` response).
+class BudgetView {
+  const BudgetView({
+    this.status = 'ok',
+    this.spentCents = 0,
+    this.budgetCents = 0,
+    this.percent = 0,
+    this.mode = 'alert_only',
+    this.policy,
+  });
+
+  factory BudgetView.fromJson(Map<String, dynamic> json) {
+    // Missing or wrong-typed status/mode fall back to the safe defaults,
+    // like the desktop serde defaults do.
+    final status = insightText(json['status'], 16);
+    final mode = insightText(json['mode'], 32);
+    return BudgetView(
+      status: status.isEmpty ? 'ok' : status,
+      spentCents: insightInt(json['spent_cents']),
+      budgetCents: insightInt(json['budget_cents']),
+      percent: insightDouble(json['percent']),
+      mode: budgetModes.contains(mode) ? mode : 'alert_only',
+      policy: json['policy'] == null
+          ? null
+          : BudgetPolicy.fromJson(json['policy']),
+    );
+  }
+
+  final String status;
+  final int spentCents;
+  final int budgetCents;
+  final double percent;
+  final String mode;
+  final BudgetPolicy? policy;
+}
+
+/// The body `PUT /v1/budget` accepts.
+class BudgetUpdate {
+  const BudgetUpdate({
+    required this.mode,
+    required this.monthlyBudgetCents,
+    this.fallbackRoute,
+  });
+
+  final String mode;
+  final int monthlyBudgetCents;
+  final BudgetFallbackRoute? fallbackRoute;
+
+  Map<String, dynamic> toJson() => {
+    'mode': mode,
+    'monthly_budget_cents': monthlyBudgetCents,
+    'fallback_route': fallbackRoute?.toJson(),
+  };
+}
+
+/// One leaderboard row: a bot or a routine over the report period.
+class RouteRoiEntry {
+  const RouteRoiEntry({
+    required this.name,
+    this.days = 0,
+    this.cacheReadTokens = 0,
+    this.cacheWriteTokens = 0,
+    this.totalTokens = 0,
+    this.latencyP50Ms = 0,
+    this.latencyP95Ms = 0,
+    this.failoverCount = 0,
+    this.costCents = 0,
+    this.cacheHitRatio = 0,
+  });
+
+  factory RouteRoiEntry.fromJson(Map<String, dynamic> json) {
+    return RouteRoiEntry(
+      name: insightText(json['name'], 128),
+      days: insightInt(json['days']),
+      cacheReadTokens: insightInt(json['cache_read_tokens']),
+      cacheWriteTokens: insightInt(json['cache_write_tokens']),
+      totalTokens: insightInt(json['total_tokens']),
+      latencyP50Ms: insightInt(json['latency_p50_ms']),
+      latencyP95Ms: insightInt(json['latency_p95_ms']),
+      failoverCount: insightInt(json['failover_count']),
+      costCents: insightInt(json['cost_cents']),
+      cacheHitRatio: insightDouble(
+        json['cache_hit_ratio'],
+      ).clamp(0.0, 1.0).toDouble(),
+    );
+  }
+
+  final String name;
+  final int days;
+  final int cacheReadTokens;
+  final int cacheWriteTokens;
+  final int totalTokens;
+  final int latencyP50Ms;
+  final int latencyP95Ms;
+  final int failoverCount;
+  final int costCents;
+  final double cacheHitRatio;
+
+  /// Cache-read share as a whole percent, 0 to 100.
+  int get cacheHitPercent {
+    final percent = (cacheHitRatio * 100).round();
+    if (percent < 0) {
+      return 0;
+    }
+    return percent > 100 ? 100 : percent;
+  }
+}
+
+/// `GET /v1/analytics/route-roi`.
+class RouteRoiReport {
+  const RouteRoiReport({
+    this.days = 30,
+    this.perBot = const [],
+    this.perRoutine = const [],
+  });
+
+  factory RouteRoiReport.fromJson(Map<String, dynamic> json) {
+    return RouteRoiReport(
+      days: insightInt(json['days']),
+      perBot: [
+        for (final row in insightRows(json['per_bot'])) RouteRoiEntry.fromJson(row),
+      ],
+      perRoutine: [
+        for (final row in insightRows(json['per_routine']))
+          RouteRoiEntry.fromJson(row),
+      ],
+    );
+  }
+
+  final int days;
+  final List<RouteRoiEntry> perBot;
+  final List<RouteRoiEntry> perRoutine;
+
+  bool get isEmpty => perBot.isEmpty && perRoutine.isEmpty;
+}
+
+/// One bot's preloaded tool-pack footprint.
+class BotFootprint {
+  const BotFootprint({
+    required this.bot,
+    this.strictTools = false,
+    this.packs = const [],
+    this.preloadedTools = 0,
+    this.estPackTokens = 0,
+    this.unusedTools = const [],
+    this.prunable = false,
+  });
+
+  factory BotFootprint.fromJson(Map<String, dynamic> json) {
+    final rawPacks = json['packs'];
+    final rawUnused = json['unused_tools'];
+    return BotFootprint(
+      bot: insightText(json['bot'], 128),
+      strictTools: json['strict_tools'] == true,
+      packs: rawPacks is List
+          ? [for (final p in rawPacks) insightText(p, 64)].where((p) => p.isNotEmpty).toList()
+          : const [],
+      preloadedTools: insightInt(json['preloaded_tools']),
+      estPackTokens: insightInt(json['est_pack_tokens']),
+      unusedTools: rawUnused is List
+          ? [for (final t in rawUnused) insightText(t, 128)].where((t) => t.isNotEmpty).toList()
+          : const [],
+      prunable: json['prunable'] == true,
+    );
+  }
+
+  final String bot;
+  final bool strictTools;
+  final List<String> packs;
+  final int preloadedTools;
+  final int estPackTokens;
+  final List<String> unusedTools;
+  final bool prunable;
+}
+
+/// `GET /v1/analytics/tool-footprint`.
+class ToolFootprintReport {
+  const ToolFootprintReport({this.lookbackDays = 30, this.bots = const []});
+
+  factory ToolFootprintReport.fromJson(Map<String, dynamic> json) {
+    return ToolFootprintReport(
+      lookbackDays: insightInt(json['lookback_days']),
+      bots: [
+        for (final row in insightRows(json['bots'])) BotFootprint.fromJson(row),
+      ],
+    );
+  }
+
+  final int lookbackDays;
+  final List<BotFootprint> bots;
+}
+
+/// One synthetic check in a route canary report.
+class CanaryCheck {
+  const CanaryCheck({
+    required this.name,
+    this.passed = false,
+    this.skipped = false,
+    this.detail = '',
+  });
+
+  factory CanaryCheck.fromJson(Map<String, dynamic> json) {
+    return CanaryCheck(
+      name: insightText(json['name'], 64),
+      passed: json['passed'] == true,
+      skipped: json['skipped'] == true,
+      detail: insightText(json['detail'], 300),
+    );
+  }
+
+  final String name;
+  final bool passed;
+  final bool skipped;
+  final String detail;
+
+  String get verdict => skipped
+      ? 'skipped'
+      : passed
+      ? 'passed'
+      : 'FAILED';
+}
+
+/// `POST /v1/providers/{id}/canary`.
+class CanaryReport {
+  const CanaryReport({
+    this.provider = '',
+    this.model = '',
+    this.passed = false,
+    this.checks = const [],
+  });
+
+  factory CanaryReport.fromJson(Map<String, dynamic> json) {
+    return CanaryReport(
+      provider: insightText(json['provider'], 120),
+      model: insightText(json['model'], 120),
+      passed: json['passed'] == true,
+      checks: [
+        for (final row in insightRows(json['checks'])) CanaryCheck.fromJson(row),
+      ],
+    );
+  }
+
+  final String provider;
+  final String model;
+  final bool passed;
+  final List<CanaryCheck> checks;
+}

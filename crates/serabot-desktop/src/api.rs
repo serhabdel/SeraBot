@@ -5414,6 +5414,74 @@ impl ApiClient {
         self.get(&["v1", "usage", "insights"], &query)
     }
 
+    /// `GET /v1/budget` (0.75.4): the member's budget status and policy.
+    pub fn budget(&self) -> Result<crate::usage_insights::BudgetEnvelope, ApiError> {
+        self.get(&["v1", "budget"], &[])
+    }
+
+    /// `PUT /v1/budget` (0.75.4): save the member's budget policy.
+    pub fn save_budget(
+        &self,
+        input: &crate::usage_insights::BudgetPolicyInput,
+    ) -> Result<crate::usage_insights::BudgetEnvelope, ApiError> {
+        self.request(
+            Method::PUT,
+            &["v1", "budget"],
+            &[],
+            Some(input),
+        )
+    }
+
+    /// `GET /v1/analytics/route-roi?days=N` (0.75.4): cost / cache-hit
+    /// leaderboard per bot and per routine.
+    pub fn route_roi(
+        &self,
+        days: u32,
+    ) -> Result<crate::usage_insights::RouteRoiReport, ApiError> {
+        if !(1..=365).contains(&days) {
+            return Err(ApiError::Validation("ROI window must be 1–365 days."));
+        }
+        let days_value = days.to_string();
+        self.get(&["v1", "analytics", "route-roi"], &[("days", days_value.as_str())])
+    }
+
+    /// `GET /v1/analytics/tool-footprint?days=N` (0.75.4): preloaded pack
+    /// overhead and unused tools per bot.
+    pub fn tool_footprint(
+        &self,
+        days: u32,
+    ) -> Result<crate::usage_insights::ToolFootprintReport, ApiError> {
+        if !(1..=365).contains(&days) {
+            return Err(ApiError::Validation("Footprint window must be 1–365 days."));
+        }
+        let days_value = days.to_string();
+        self.get(
+            &["v1", "analytics", "tool-footprint"],
+            &[("days", days_value.as_str())],
+        )
+    }
+
+    /// `POST /v1/providers/{id}/canary` (0.75.4): run the synthetic boundary,
+    /// schema and prompt-adherence checks against one provider route.
+    pub fn provider_canary(
+        &self,
+        provider_id: &str,
+        model: Option<&str>,
+    ) -> Result<crate::usage_insights::CanaryReport, ApiError> {
+        check_id(provider_id)?;
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            model: Option<&'a str>,
+        }
+        self.request(
+            Method::POST,
+            &["v1", "providers", provider_id, "canary"],
+            &[],
+            Some(&Body { model }),
+        )
+    }
+
     /// `GET /v1/bots/health?days=7|30` (0.70): per-bot success rate, turn
     /// times, failing tools and failovers.
     pub fn bot_health(

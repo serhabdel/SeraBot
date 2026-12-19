@@ -11,8 +11,10 @@ use crate::ui_widgets::StatusChip;
 use serabot_desktop::session::Session;
 use serabot_desktop::theme::Tone;
 use serabot_desktop::usage_insights::{
-    self as insights, Insights, channel_label, human_bytes, human_latency, share_percent,
-    sparkline_points, tunnel_bars,
+    self as insights, BudgetEnvelope, BudgetMode, BudgetPolicyInput, FallbackRouteBody, Insights,
+    RouteRoiReport, ToolFootprintReport, budget_percent, channel_label, fetch_budget,
+    fetch_route_roi, fetch_tool_footprint, format_cents, human_bytes, human_latency, save_budget,
+    share_percent, sparkline_points, tunnel_bars,
 };
 
 const SPARK_W: f32 = 280.0;
@@ -220,6 +222,8 @@ pub fn UsageInsights(session: Signal<Session>, days: u32) -> Element {
                     }
                 }
             }
+            BudgetPolicyCard { session }
+            RouteRoiCard { session, days }
             if let Some(samples) = resources {
                 ServerLoadCard { samples }
             }
@@ -264,6 +268,386 @@ fn ServerLoadCard(samples: Vec<insights::ResourceSample>) -> Element {
                         }
                         svg { class: "spark spark-mem", view_box: "0 0 {SPARK_W} {SPARK_H}", preserve_aspect_ratio: "none", role: "img", "aria-label": "Memory over time",
                             polyline { points: "{memory_points}", fill: "none" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Budget circuit breakers & route ROI (0.75.4, pillar 4)
+// ---------------------------------------------------------------------------
+
+/// Run one blocking fetch on a worker thread, like `load` above.
+pub(crate) async fn load_with<T: Send + 'static>(
+    session: Signal<Session>,
+    name: &'static str,
+    fetch: impl FnOnce(&serabot_desktop::worker::Credentials) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let Some(credentials) = session.read().credentials.clone() else {
+        return Err("Not connected to the server.".into());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _ = tx.send(fetch(&credentials));
+        });
+    if spawned.is_err() {
+        return Err("Could not start the request.".into());
+    }
+    rx.await
+        .unwrap_or_else(|_| Err("The request was interrupted.".into()))
+}
+
+/// The budget policy card: current status, the mode switch, the monthly
+/// budget and the fallback route. Interactive chat always stays available;
+/// the breaker only ever gates scheduled routines.
+#[component]
+pub fn BudgetPolicyCard(session: Signal<Session>) -> Element {
+    let mut envelope = use_signal(|| Option::<BudgetEnvelope>::None);
+    let mut load_error = use_signal(|| Option::<String>::None);
+    let mut loaded = use_signal(|| false);
+    let mut mode = use_signal(|| BudgetMode::AlertOnly);
+    let mut budget_dollars = use_signal(String::new);
+    let mut fb_provider = use_signal(String::new);
+    let mut fb_model = use_signal(String::new);
+    let mut form_error = use_signal(|| Option::<String>::None);
+    let mut saving = use_signal(|| false);
+
+    if !loaded() {
+        loaded.set(true);
+        spawn(async move {
+            match load_with(session, "serabot-budget", |credentials| {
+                fetch_budget(credentials)
+            })
+            .await {
+                Ok(value) => {
+                    if let Some(policy) = &value.policy {
+                        mode.set(policy.mode);
+                        budget_dollars.set(if policy.monthly_budget_cents > 0 {
+                            format!("{:.2}", policy.monthly_budget_cents as f64 / 100.0)
+                        } else {
+                            String::new()
+                        });
+                        if let Some(route) = &policy.fallback_route {
+                            fb_provider.set(route.provider.clone());
+                            fb_model.set(route.model.clone());
+                        }
+                    } else {
+                        mode.set(value.mode);
+                    }
+                    envelope.set(Some(value));
+                }
+                Err(message) => load_error.set(Some(message)),
+            }
+        });
+    }
+
+    let current = envelope();
+    let status = current.as_ref().map(|value| value.status);
+    let modes = [
+        BudgetMode::AlertOnly,
+        BudgetMode::DowngradeRoutines,
+        BudgetMode::PauseRoutines,
+    ];
+    let downgrade = mode() == BudgetMode::DowngradeRoutines;
+
+    rsx! {
+        div { class: "card usage-card insights-card",
+            div { class: "card-head",
+                h3 { class: "card-title", "Budget policy" }
+                if let Some(status) = status {
+                    StatusChip { tone: status.tone(), text: status.label().to_string() }
+                }
+            }
+            if let Some(message) = load_error() {
+                p { class: "tiny", role: "alert", "Budget could not be loaded: {message}" }
+            } else if let Some(value) = current {
+                if value.budget_cents > 0 {
+                    p { class: "tiny",
+                        "{format_cents(value.spent_cents)} of {format_cents(value.budget_cents)} this month · {budget_percent(value.spent_cents, value.budget_cents)}%"
+                    }
+                } else {
+                    p { class: "tiny", "No monthly budget set — the breaker is off." }
+                }
+                div { class: "field",
+                    span { class: "field-label", "At 100% of the budget" }
+                    div { class: "seg", role: "group", "aria-label": "Budget mode",
+                        for item in modes {
+                            button {
+                                key: "{item.as_str()}",
+                                r#type: "button",
+                                class: if mode() == item { "seg-btn active" } else { "seg-btn" },
+                                "aria-pressed": if mode() == item { "true" } else { "false" },
+                                disabled: saving(),
+                                onclick: move |_| {
+                                    form_error.set(None);
+                                    mode.set(item);
+                                },
+                                "{item.label()}"
+                            }
+                        }
+                    }
+                }
+                label { class: "field",
+                    span { class: "field-label", "Monthly budget (USD; empty disables)" }
+                    input {
+                        class: "input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "50.00",
+                        value: "{budget_dollars}",
+                        disabled: saving(),
+                        oninput: move |e| {
+                            form_error.set(None);
+                            budget_dollars.set(e.value());
+                        },
+                    }
+                }
+                if downgrade {
+                    label { class: "field",
+                        span { class: "field-label", "Fallback route provider" }
+                        input {
+                            class: "input mono",
+                            r#type: "text",
+                            maxlength: "120",
+                            placeholder: "provider id",
+                            value: "{fb_provider}",
+                            disabled: saving(),
+                            oninput: move |e| {
+                                form_error.set(None);
+                                fb_provider.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "field",
+                        span { class: "field-label", "Fallback route model" }
+                        input {
+                            class: "input mono",
+                            r#type: "text",
+                            maxlength: "120",
+                            placeholder: "model id",
+                            value: "{fb_model}",
+                            disabled: saving(),
+                            oninput: move |e| {
+                                form_error.set(None);
+                                fb_model.set(e.value());
+                            },
+                        }
+                    }
+                }
+                p { class: "tiny",
+                    "At 80% you get a warning; at 100% the mode above applies to scheduled routines. Interactive chat always stays available."
+                }
+                if let Some(message) = form_error() {
+                    p { class: "wf-inline-err", role: "alert", "{message}" }
+                }
+                div { class: "card-head",
+                    button {
+                        class: "btn primary sm",
+                        r#type: "button",
+                        disabled: saving(),
+                        onclick: move |_| {
+                            let dollars_text = budget_dollars.read().trim().to_owned();
+                            let cents = if dollars_text.is_empty() {
+                                0
+                            } else {
+                                match dollars_text.parse::<f64>() {
+                                    Ok(value) if value.is_finite() && (0.0..=1_000_000.0).contains(&value) => {
+                                        (value * 100.0).round() as i64
+                                    }
+                                    _ => {
+                                        form_error.set(Some(
+                                            "Enter a monthly budget in dollars (0 or empty disables the breaker).".into(),
+                                        ));
+                                        return;
+                                    }
+                                }
+                            };
+                            let mode_value = *mode.read();
+                            let fallback_route = if mode_value == BudgetMode::DowngradeRoutines {
+                                let provider = fb_provider.read().trim().to_owned();
+                                let model = fb_model.read().trim().to_owned();
+                                if provider.is_empty() || model.is_empty() {
+                                    form_error.set(Some(
+                                        "Downgrade routines needs a fallback provider and model.".into(),
+                                    ));
+                                    return;
+                                }
+                                Some(FallbackRouteBody {
+                                    provider,
+                                    model,
+                                    account: None,
+                                })
+                            } else {
+                                None
+                            };
+                            form_error.set(None);
+                            saving.set(true);
+                            let input = BudgetPolicyInput {
+                                mode: mode_value.as_str(),
+                                monthly_budget_cents: cents,
+                                fallback_route,
+                            };
+                            spawn(async move {
+                                let result = load_with(session, "serabot-budget-save", move |credentials| {
+                                    save_budget(credentials, &input)
+                                })
+                                .await;
+                                saving.set(false);
+                                match result {
+                                    Ok(value) => envelope.set(Some(value)),
+                                    Err(message) => form_error.set(Some(message)),
+                                }
+                            });
+                        },
+                        if saving() { "Saving…" } else { "Save policy" }
+                    }
+                }
+            } else {
+                p { class: "tiny", role: "status", "Loading budget…" }
+            }
+        }
+    }
+}
+
+/// The cost / cache-hit leaderboard per bot and per routine, plus the
+/// tool-pack footprint advisor.
+#[component]
+pub fn RouteRoiCard(session: Signal<Session>, days: u32) -> Element {
+    let mut roi = use_signal(|| Option::<RouteRoiReport>::None);
+    let mut footprint = use_signal(|| Option::<ToolFootprintReport>::None);
+    let mut load_error = use_signal(|| Option::<String>::None);
+    let mut loaded_for = use_signal(|| 0u32);
+
+    if loaded_for() != days {
+        loaded_for.set(days);
+        spawn(async move {
+            let window = days.clamp(1, 365);
+            let roi_result =
+                load_with(session, "serabot-route-roi", move |credentials| {
+                    fetch_route_roi(credentials, window)
+                })
+                .await;
+            let footprint_result =
+                load_with(session, "serabot-tool-footprint", move |credentials| {
+                    fetch_tool_footprint(credentials, window)
+                })
+                .await;
+            match (roi_result, footprint_result) {
+                (Ok(report), Ok(packs)) => {
+                    load_error.set(None);
+                    roi.set(Some(report));
+                    footprint.set(Some(packs));
+                }
+                (Err(message), _) | (_, Err(message)) => load_error.set(Some(message)),
+            }
+        });
+    }
+
+    let entry_row = |entry: insights::RouteRoiEntry| {
+        let cache_pct = (entry.cache_hit_ratio * 100.0).round() as i64;
+        rsx! {
+            tr { key: "{entry.name}",
+                td { "{entry.name}" }
+                td { class: "num", "{format_cents(entry.cost_cents)}" }
+                td { class: "num", title: "{group_digits(entry.total_tokens)} tokens", "{group_digits(entry.total_tokens)}" }
+                td { class: "num", "{cache_pct}%" }
+                td { class: "num", "{human_latency(entry.latency_p50_ms)}" }
+                td { class: "num", "{human_latency(entry.latency_p95_ms)}" }
+                td { class: if entry.failover_count > 0 { "num warn-text" } else { "num" }, "{group_digits(entry.failover_count)}" }
+            }
+        }
+    };
+
+    rsx! {
+        div { class: "card usage-card insights-card",
+            div { class: "card-head",
+                h3 { class: "card-title", "Cost & cache-hit leaderboard" }
+                span { class: "page-count", "last {days.clamp(1, 365)} days" }
+            }
+            if let Some(message) = load_error() {
+                p { class: "tiny", role: "alert", "Route ROI could not be loaded: {message}" }
+            } else if let Some(report) = roi() {
+                if report.per_bot.is_empty() && report.per_routine.is_empty() {
+                    p { class: "tiny", "No route metrics in this period yet." }
+                } else {
+                    if !report.per_bot.is_empty() {
+                        h4 { class: "card-title", "Per bot" }
+                        div { class: "usage-table-wrap",
+                            table { class: "usage-table insights-table",
+                                thead {
+                                    tr {
+                                        th { scope: "col", "Bot" }
+                                        th { scope: "col", class: "num", "Cost" }
+                                        th { scope: "col", class: "num", "Tokens" }
+                                        th { scope: "col", class: "num", "Cache hit" }
+                                        th { scope: "col", class: "num", "p50" }
+                                        th { scope: "col", class: "num", "p95" }
+                                        th { scope: "col", class: "num", "Failovers" }
+                                    }
+                                }
+                                tbody {
+                                    for entry in report.per_bot.iter().cloned() {
+                                        {entry_row(entry)}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !report.per_routine.is_empty() {
+                        h4 { class: "card-title", "Per routine" }
+                        div { class: "usage-table-wrap",
+                            table { class: "usage-table insights-table",
+                                thead {
+                                    tr {
+                                        th { scope: "col", "Routine" }
+                                        th { scope: "col", class: "num", "Cost" }
+                                        th { scope: "col", class: "num", "Tokens" }
+                                        th { scope: "col", class: "num", "Cache hit" }
+                                        th { scope: "col", class: "num", "p50" }
+                                        th { scope: "col", class: "num", "p95" }
+                                        th { scope: "col", class: "num", "Failovers" }
+                                    }
+                                }
+                                tbody {
+                                    for entry in report.per_routine.iter().cloned() {
+                                        {entry_row(entry)}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                p { class: "tiny", role: "status", "Loading route ROI…" }
+            }
+            if let Some(report) = footprint() {
+                if !report.bots.is_empty() {
+                    h4 { class: "card-title", "Tool-pack footprint" }
+                    div { class: "cat-list",
+                        for bot in report.bots.iter() {
+                            div { key: "{bot.bot}", class: "cat-row",
+                                span { class: "cat-label",
+                                    "{bot.bot}"
+                                    span { class: "tiny", " · packs: {bot.packs.join(\", \")}" }
+                                }
+                                span { class: "tiny",
+                                    "~{group_digits(bot.est_pack_tokens)} tokens/turn · {group_digits(bot.preloaded_tools)} tools"
+                                }
+                                span { class: "cat-size",
+                                    if bot.prunable {
+                                        "{bot.unused_tools.len()} unused — strict_tools candidate"
+                                    } else if bot.strict_tools {
+                                        "strict_tools on"
+                                    } else {
+                                        "all pack tools used"
+                                    }
+                                }
+                            }
                         }
                     }
                 }

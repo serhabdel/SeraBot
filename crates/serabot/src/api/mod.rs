@@ -58,6 +58,7 @@ mod bot_chats;
 mod bot_health_api;
 mod bots;
 mod boundaries;
+mod budget;
 mod browser;
 mod browser_live;
 mod cards;
@@ -1024,6 +1025,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/audio/speak", post(audio_speak))
         .merge(documents::routes())
         .merge(boundaries::routes())
+        .merge(budget::routes())
         .merge(evals::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,

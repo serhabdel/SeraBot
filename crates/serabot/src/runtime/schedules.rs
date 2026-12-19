@@ -28,7 +28,9 @@ impl Runtime {
     }
 
     /// Execute a routine's saved `prompt` by enqueuing a bot turn under the
-    /// routine's owning user.
+    /// routine's owning user. `fallback_route` (0.75.4 budget breaker) pins a
+    /// cheaper route for this turn when the member is over budget under
+    /// `downgrade_routines`; a rejected fallback never blocks the routine.
     pub async fn run_routine_prompt(
         &self,
         user_id: &str,
@@ -36,6 +38,7 @@ impl Runtime {
         routine_name: &str,
         bot_name: &str,
         prompt: &str,
+        fallback_route: Option<&crate::config::BotRoute>,
     ) -> Result<Task> {
         let fleet = self.fleet.load(user_id)?;
         let bot = if fleet.contains_key(bot_name) {
@@ -47,9 +50,31 @@ impl Runtime {
             .get(bot)
             .ok_or_else(|| SeraError::NotFound(format!("bot {bot}")))?;
         let selection = self.effective_model_selection(user_id, conversation_id, bot)?;
-        let route = self
-            .router()
-            .pin_for_bot(user_id, &selection, &bot_cfg.config)?;
+        let route = match fallback_route {
+            Some(fallback) => {
+                let fallback_selection = ModelSelection {
+                    provider: fallback.provider.clone(),
+                    model: fallback.model.clone(),
+                    account: fallback.account.clone(),
+                };
+                match self.router().pin(&fallback_selection) {
+                    Ok(pinned) => pinned,
+                    Err(error) => {
+                        warn!(
+                            %error,
+                            provider = %fallback.provider,
+                            model = %fallback.model,
+                            "budget fallback route rejected; using the bot's normal route"
+                        );
+                        self.router()
+                            .pin_for_bot(user_id, &selection, &bot_cfg.config)?
+                    }
+                }
+            }
+            None => self
+                .router()
+                .pin_for_bot(user_id, &selection, &bot_cfg.config)?,
+        };
         let payload = TurnPayload {
             conversation_id: conversation_id.to_owned(),
             text: prompt.to_owned(),
@@ -57,6 +82,7 @@ impl Runtime {
             source: "routine".into(),
             ask_mode: false,
             route: Some(route),
+            routine_name: Some(routine_name.to_owned()),
             handoff: None,
             team: None,
             mentions: Vec::new(),
@@ -111,7 +137,14 @@ impl Runtime {
                 .and_then(|v| v.as_str())
                 .unwrap_or(ORCHESTRATOR_BOT);
             match self
-                .run_routine_prompt(&user, &payload.conversation_id, routine_name, bot, prompt)
+                .run_routine_prompt(
+                    &user,
+                    &payload.conversation_id,
+                    routine_name,
+                    bot,
+                    prompt,
+                    payload.fallback_route.as_ref(),
+                )
                 .await
             {
                 Ok(t) => {
@@ -277,7 +310,14 @@ impl Runtime {
                 .and_then(|v| v.as_str())
                 .unwrap_or(ORCHESTRATOR_BOT);
             match self
-                .run_routine_prompt(&user, &payload.conversation_id, routine_name, bot, prompt)
+                .run_routine_prompt(
+                    &user,
+                    &payload.conversation_id,
+                    routine_name,
+                    bot,
+                    prompt,
+                    payload.fallback_route.as_ref(),
+                )
                 .await
             {
                 Ok(t) => {
@@ -472,7 +512,14 @@ impl Runtime {
             .filter(|s| !s.is_empty() && self.bot(&user, s).is_some())
             .unwrap_or(ORCHESTRATOR_BOT);
         match self
-            .run_routine_prompt(&user, &payload.conversation_id, routine_name, bot, prompt)
+            .run_routine_prompt(
+                    &user,
+                    &payload.conversation_id,
+                    routine_name,
+                    bot,
+                    prompt,
+                    payload.fallback_route.as_ref(),
+                )
             .await
         {
             Ok(t) => {
