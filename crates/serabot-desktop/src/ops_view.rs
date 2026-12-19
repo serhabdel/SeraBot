@@ -201,6 +201,47 @@ pub fn run_backup(credentials: &crate::worker::Credentials) -> Result<Value, Str
         .map_err(|error| error.to_string())
 }
 
+/// `GET /v1/ops/storage` (0.75.4, owner only): storage health metrics.
+pub fn get_storage_health(credentials: &crate::worker::Credentials) -> Result<Value, String> {
+    client(credentials)?
+        .ops_storage()
+        .map_err(|error| error.to_string())
+}
+
+/// `POST /v1/ops/backup-now` (0.75.4, owner only): trigger a backup now.
+pub fn run_backup_now(credentials: &crate::worker::Credentials) -> Result<Value, String> {
+    client(credentials)?
+        .ops_backup_now()
+        .map_err(|error| error.to_string())
+}
+
+/// `GET /v1/workspace/bundle` (0.75.4): download the signed workspace bundle.
+pub fn export_workspace_bundle(
+    credentials: &crate::worker::Credentials,
+) -> Result<(String, Vec<u8>), String> {
+    client(credentials)?
+        .workspace_bundle_export()
+        .map_err(|error| error.to_string())
+}
+
+/// `POST /v1/workspace/import` (0.75.4): import a workspace bundle ZIP.
+pub fn import_workspace_bundle(
+    credentials: &crate::worker::Credentials,
+    mode: &str,
+    bytes: &[u8],
+) -> Result<Value, String> {
+    client(credentials)?
+        .workspace_import(mode, bytes)
+        .map_err(|error| error.to_string())
+}
+
+/// `GET /v1/workspace/exports` (0.75.4): the caller's export history.
+pub fn get_workspace_exports(credentials: &crate::worker::Credentials) -> Result<Value, String> {
+    client(credentials)?
+        .workspace_exports()
+        .map_err(|error| error.to_string())
+}
+
 /// Readable label for an alert kind.
 pub fn alert_kind_label(kind: &str) -> &'static str {
     match kind {

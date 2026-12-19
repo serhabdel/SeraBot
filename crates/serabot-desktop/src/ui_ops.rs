@@ -457,6 +457,135 @@ pub fn BackupsCard(session: Signal<Session>) -> Element {
     }
 }
 
+/// Storage health card (0.75.4, owner only): SQLite page count, WAL backlog,
+/// and the last backup / test-restore status, with a "Back up now" action.
+#[component]
+pub fn StorageHealthCard(session: Signal<Session>) -> Element {
+    let mut view = use_signal(|| Option::<Value>::None);
+    let mut error = use_signal(|| Option::<String>::None);
+    let mut busy = use_signal(|| false);
+    let refresh = move || {
+        spawn(async move {
+            match call(session, ops::get_storage_health).await {
+                Ok(value) => {
+                    error.set(None);
+                    view.set(Some(value));
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    use_hook(refresh);
+    let backup_now = move |_| {
+        busy.set(true);
+        spawn(async move {
+            let result = call(session, ops::run_backup_now).await;
+            busy.set(false);
+            match result {
+                Ok(_) => {
+                    error.set(None);
+                    refresh();
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    let Some(current) = view() else {
+        return rsx! {
+            div { class: "card insights-card",
+                div { class: "card-head", h3 { class: "card-title", "Storage Health" } }
+                if let Some(message) = error() {
+                    p { class: "tiny", role: "alert", "{message}" }
+                } else {
+                    p { class: "tiny", "Loading\u{2026}" }
+                }
+            }
+        };
+    };
+    let page_count = current["page_count"].as_i64().unwrap_or(0);
+    let size_bytes = current["size_bytes"].as_i64().unwrap_or(0);
+    let wal_frames = current["wal_frames"].as_i64().unwrap_or(0);
+    let wal_busy = current["wal_busy"].as_bool().unwrap_or(false);
+    let journal_mode = current["journal_mode"].as_str().unwrap_or("unknown").to_string();
+    let last_backup_at = current["last_backup_at"].as_str().map(short_time);
+    let last_backup_ok = current["last_backup_ok"].as_bool();
+    let last_restore_ok = current["last_restore_ok"].as_bool();
+    let restore_detail = current["last_restore_detail"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let wal_tone = if wal_busy {
+        Tone::Warn
+    } else if wal_frames > 10_000 {
+        Tone::Warn
+    } else {
+        Tone::Ok
+    };
+    rsx! {
+        div { class: "card insights-card",
+            div { class: "card-head",
+                h3 { class: "card-title", "Storage Health" }
+                StatusChip { tone: wal_tone, text: if wal_busy { "WAL busy".to_string() } else { "OK".to_string() } }
+            }
+            p { class: "tiny",
+                "Single SQLite database in {journal_mode} mode. A passive checkpoint reports the WAL backlog without blocking writers."
+            }
+            div { class: "insights-kpis",
+                div { class: "insights-kpi",
+                    span { class: "stat-tile-label", "Database size" }
+                    span { class: "stat-tile-value", "{human_bytes(size_bytes)}" }
+                    span { class: "stat-tile-sub", "{page_count} pages" }
+                }
+                div { class: "insights-kpi",
+                    span { class: "stat-tile-label", "WAL backlog" }
+                    span { class: if wal_frames > 10_000 { "stat-tile-value warn-text" } else { "stat-tile-value" },
+                        "{wal_frames} frames"
+                    }
+                    span { class: "stat-tile-sub",
+                        if wal_busy { "checkpoint blocked by a reader" } else { "checkpoint passing" }
+                    }
+                }
+                div { class: "insights-kpi",
+                    span { class: "stat-tile-label", "Last backup" }
+                    span { class: "stat-tile-value",
+                        if let Some(at) = last_backup_at { "{at}" } else { "None yet" }
+                    }
+                    span { class: "stat-tile-sub",
+                        match (last_backup_ok, last_restore_ok) {
+                            (Some(true), Some(true)) => "backup ok, test restore passed",
+                            (Some(true), Some(false)) => "backup ok, test restore FAILED",
+                            (Some(false), _) => "last backup failed",
+                            _ => "no backup recorded",
+                        }
+                    }
+                }
+            }
+            if !restore_detail.is_empty() {
+                p { class: "tiny", "{restore_detail}" }
+            }
+            if let Some(message) = error() {
+                p { class: "tiny", role: "alert", "{message}" }
+            }
+            div {
+                button {
+                    class: "btn sm",
+                    r#type: "button",
+                    disabled: busy(),
+                    onclick: backup_now,
+                    Icon { name: "refresh", size: 14 }
+                    if busy() { "Starting\u{2026}" } else { "Back up now" }
+                }
+                button {
+                    class: "btn sm ghost",
+                    r#type: "button",
+                    onclick: move |_| refresh(),
+                    "Refresh"
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn CostsCard(session: Signal<Session>, is_admin: bool) -> Element {
     let mut view = use_signal(|| Option::<Value>::None);

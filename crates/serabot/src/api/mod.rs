@@ -105,6 +105,7 @@ mod triage;
 mod vault;
 mod whatsapp_link;
 mod workflows;
+mod workspace;
 
 use accounts::*;
 use admin::*;
@@ -1033,6 +1034,7 @@ pub fn router(state: ApiState) -> Router {
 .merge(routine_pipelines::routes())
         .merge(collections::routes())
         .merge(triage::routes())
+        .merge(workspace::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,
         ));
