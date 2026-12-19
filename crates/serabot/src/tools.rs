@@ -1196,6 +1196,7 @@ pub fn known_tool_names() -> Vec<&'static str> {
     let mut names = vec![
         // Always registered.
         "rag_search",
+        "extract_structured",
         "project_list",
         "project_create",
         "project_file",

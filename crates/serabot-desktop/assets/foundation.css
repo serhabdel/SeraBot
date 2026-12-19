@@ -1087,6 +1087,46 @@ button.md-image-chip:hover {
   white-space: nowrap;
 }
 
+/* A `[cite:<doc>:<chunk>]` handle, rendered as a tappable citation chip that
+   opens the source-quote drawer (0.75.4). Distinct from links and image chips. */
+.md-citation {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0 1px;
+  padding: 0 7px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--label-1);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: baseline;
+  cursor: pointer;
+}
+
+button.md-citation:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--surface);
+}
+
+button.md-citation:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.md-citation-mark {
+  font-size: var(--fs-caption);
+  line-height: 1;
+}
+
+.md-citation-num {
+  font-variant-numeric: tabular-nums;
+}
+
 /* Long code is capped at 360 px with a Show all button (PR-P). */
 .md-code-block.capped pre {
   max-height: 360px;

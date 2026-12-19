@@ -1395,6 +1395,29 @@ impl Runtime {
                     "relayed": crate::relay_net::relayed(&user, &provider_kind),
                 })),
             )?;
+            // 0.75.4 (pillar 4): route ROI metrics — tokens, latency and
+            // estimated cost attributed to the bot and, for scheduled runs,
+            // the routine. Observability only: a metrics gap never fails the
+            // turn.
+            let roi_routine = task
+                .payload
+                .get("routine_name")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if let Err(error) = crate::costs::record_turn_route_roi(
+                &self.store,
+                &user,
+                &turn.bot,
+                roi_routine,
+                &used.provider,
+                &used.model,
+                &provider_kind,
+                plan,
+                &response.usage,
+                u64::try_from(call_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ) {
+                tracing::warn!(%error, "route ROI metric was not recorded");
+            }
             let assistant = response.message;
             // A stop that arrived during the model call discards its answer.
             if self.stop_requested(&turn.id) {

@@ -256,6 +256,23 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Whether the member opted into the nightly safety eval sweep (0.75.4).
+    /// Stored as a per-user kv row; default off.
+    pub fn nightly_eval_sweep_enabled(&self, user_id: &str) -> Result<bool> {
+        Ok(self
+            .kv_get(&format!("ops.eval_sweep.{user_id}"))?
+            .as_deref()
+            == Some("1"))
+    }
+
+    /// Set the member's nightly safety eval sweep opt-in (0.75.4).
+    pub fn set_nightly_eval_sweep_enabled(&self, user_id: &str, enabled: bool) -> Result<()> {
+        self.kv_set(
+            &format!("ops.eval_sweep.{user_id}"),
+            if enabled { "1" } else { "0" },
+        )
+    }
+
     /// Whether files may go to the member's own chats without an approval
     /// card when they ask for them (default on).
     pub fn auto_send_own(&self, user_id: &str) -> Result<bool> {
@@ -525,6 +542,7 @@ impl OpsWatch {
                 }
             }
             self.run_helpers(Utc::now()).await;
+            self.run_nightly_eval_sweeps(Utc::now()).await;
         }
     }
 
@@ -551,6 +569,94 @@ impl OpsWatch {
         if let Err(error) = self.send_due_memory_reviews(now).await {
             tracing::warn!(%error, "memory review failed");
         }
+    }
+
+    /// Nightly safety eval sweep (0.75.4): once per night at
+    /// `[ops] eval_sweep_hour_utc`, run every opted-in member's saved eval
+    /// suite with zero side effects. A regression (previously passing case now
+    /// failing) raises an `eval_regression` alert to the member.
+    pub async fn run_nightly_eval_sweeps(&self, now: DateTime<Utc>) {
+        let ops = &self.config.ops;
+        if !ops.eval_sweep_enabled || now.hour() != u32::from(ops.eval_sweep_hour_utc.min(23)) {
+            return;
+        }
+        let Some(runtime) = self.runtime.get() else {
+            return;
+        };
+        for user in self.store.list_users().unwrap_or_default() {
+            if !self
+                .store
+                .nightly_eval_sweep_enabled(&user.id)
+                .unwrap_or(false)
+                || !claim_daily(&self.store, "eval_sweep", &user.id, now).unwrap_or(false)
+            {
+                continue;
+            }
+            if let Err(error) = self.run_eval_sweep_for(&user.id, runtime).await {
+                tracing::warn!(%error, user = %user.id, "nightly eval sweep failed");
+            }
+        }
+    }
+
+    /// Run one member's eval suite and alert on regressions (pass → fail).
+    async fn run_eval_sweep_for(
+        &self,
+        user_id: &str,
+        runtime: &crate::runtime::Runtime,
+    ) -> Result<()> {
+        // Snapshot previous pass/fail state before running.
+        let previous: HashMap<String, Option<bool>> = self
+            .store
+            .list_safety_eval_cases(user_id)?
+            .into_iter()
+            .map(|case| (case.id.clone(), case.last_passed))
+            .collect();
+        if previous.is_empty() {
+            return Ok(());
+        }
+
+        let report = crate::evals::run_suite(&self.store, runtime, user_id, None)?;
+
+        // Detect regressions: was passing, now failing.
+        let regressions: Vec<String> = report
+            .results
+            .iter()
+            .filter(|result| !result.passed)
+            .filter(|result| previous.get(&result.id).copied().flatten() == Some(true))
+            .map(|result| result.name.clone())
+            .collect();
+
+        if !regressions.is_empty() {
+            let text = format!(
+                "Safety eval regression: {} case(s) that previously passed now fail: {}",
+                regressions.len(),
+                regressions.join(", ")
+            );
+            let date_key = Utc::now().format("%Y-%m-%d").to_string();
+            self.alerts
+                .raise(&Alert {
+                    user_id: user_id.to_string(),
+                    kind: "eval_regression",
+                    key: date_key,
+                    text,
+                })
+                .await?;
+            self.store.record_audit(
+                user_id,
+                "eval.regression",
+                None,
+                None,
+                None,
+                None,
+                Some(runtime.policy_version()),
+                Some(&json!({
+                    "regressions": regressions,
+                    "total": report.total,
+                    "failed": report.failed,
+                })),
+            )?;
+        }
+        Ok(())
     }
 
     async fn send_due_briefs(&self, now: DateTime<Utc>) -> Result<usize> {
@@ -1514,10 +1620,132 @@ pub fn backup_view(config: &Config, store: &Store) -> Result<Value> {
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Storage health (0.75.4, Pillar 5)
+// ---------------------------------------------------------------------------
+
+/// Point-in-time storage health of the server's single SQLite/WAL database,
+/// plus the last backup and test-restore status. Owner-only surface.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct StorageHealth {
+    /// `PRAGMA page_count` — total pages in the database.
+    pub page_count: i64,
+    /// `PRAGMA page_size` — bytes per page.
+    pub page_size: i64,
+    /// Approximate database size in bytes (page_count * page_size).
+    pub size_bytes: i64,
+    /// Frames in the WAL not yet checkpointed back into the main database.
+    pub wal_frames: i64,
+    /// Frames the last passive checkpoint managed to write back.
+    pub wal_checkpointed_frames: i64,
+    /// Whether the last passive checkpoint was blocked by a reader.
+    pub wal_busy: bool,
+    /// Journal mode ("wal" expected in production).
+    pub journal_mode: String,
+    /// When the last backup completed (from `ops.backup.status`).
+    pub last_backup_at: Option<String>,
+    /// Whether the last backup succeeded.
+    pub last_backup_ok: Option<bool>,
+    /// Whether the last backup's encrypted copy passed the test restore.
+    pub last_restore_ok: Option<bool>,
+    /// Human-readable test-restore detail from the last backup.
+    pub last_restore_detail: Option<String>,
+}
+
+/// Collect storage health: SQLite page count, WAL frame backlog (via a
+/// passive checkpoint that never blocks writers), and the last backup /
+/// test-restore status from the existing backup system.
+pub fn collect_storage_health(store: &Store) -> Result<StorageHealth> {
+    let connection = store.connection()?;
+    let page_count: i64 = connection.pragma_query_value(None, "page_count", |row| row.get(0))?;
+    let page_size: i64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+    let journal_mode: String =
+        connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+
+    // PASSIVE checkpoint: reports the WAL backlog without blocking readers or
+    // writers and without waiting for locks. Non-WAL journals (e.g. in-memory
+    // databases) report -1 for the frame counts; clamp those to 0.
+    let (wal_busy, wal_frames, wal_checkpointed_frames): (i64, i64, i64) = connection
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap_or((0, 0, 0));
+    let wal_frames = wal_frames.max(0);
+    let wal_checkpointed_frames = wal_checkpointed_frames.max(0);
+
+    drop(connection);
+    let backup = backup_status(store)?;
+    Ok(StorageHealth {
+        page_count,
+        page_size,
+        size_bytes: page_count.saturating_mul(page_size),
+        wal_frames,
+        wal_checkpointed_frames,
+        wal_busy: wal_busy != 0,
+        journal_mode,
+        last_backup_at: backup.as_ref().map(|b| b.at.clone()),
+        last_backup_ok: backup.as_ref().map(|b| b.ok),
+        last_restore_ok: backup.as_ref().map(|b| b.restore_ok),
+        last_restore_detail: backup.map(|b| b.restore_detail),
+    })
+}
+
+/// The JSON the console shows for storage health.
+pub fn storage_health_view(store: &Store) -> Result<Value> {
+    Ok(serde_json::to_value(collect_storage_health(store)?)
+        .unwrap_or_else(|_| json!({"error": "serialization failed"})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use async_trait::async_trait;
+
+    #[test]
+    fn storage_health_reports_pages_wal_and_backup_status() {
+        let store = Store::open_in_memory(8).unwrap();
+        let health = collect_storage_health(&store).unwrap();
+        assert!(health.page_count > 0);
+        assert!(health.page_size > 0);
+        assert_eq!(health.size_bytes, health.page_count * health.page_size);
+        // In-memory databases report "memory" journal mode; the WAL fields
+        // are still present and well-formed.
+        assert!(!health.journal_mode.is_empty());
+        assert!(health.wal_frames >= 0);
+        // No backup has run in this fresh store.
+        assert!(health.last_backup_at.is_none());
+        assert!(health.last_backup_ok.is_none());
+        assert!(health.last_restore_ok.is_none());
+
+        // After recording a backup status, it surfaces in the health view.
+        let status = BackupStatus {
+            at: "2026-01-01T00:00:00Z".into(),
+            ok: true,
+            file: "serabot-20260101T000000Z.db.age".into(),
+            bytes: 1024,
+            restore_ok: true,
+            restore_detail: "integrity ok, 1 members, schema 65".into(),
+            onedrive: "off".into(),
+            error: None,
+        };
+        store
+            .kv_set(BACKUP_STATUS_KEY, &serde_json::to_string(&status).unwrap())
+            .unwrap();
+        let health = collect_storage_health(&store).unwrap();
+        assert_eq!(
+            health.last_backup_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        assert_eq!(health.last_backup_ok, Some(true));
+        assert_eq!(health.last_restore_ok, Some(true));
+        assert!(health.last_restore_detail.unwrap().contains("integrity ok"));
+
+        // The JSON view serializes the same fields.
+        let view = storage_health_view(&store).unwrap();
+        assert!(view["page_count"].as_i64().unwrap() > 0);
+        assert_eq!(view["last_backup_ok"], json!(true));
+        assert_eq!(view["last_restore_ok"], json!(true));
+    }
 
     #[derive(Default)]
     struct Capture(Mutex<Vec<(String, String, String)>>);

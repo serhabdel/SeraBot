@@ -73,6 +73,8 @@ mod ui_skill_proposals;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_tasks;
 #[cfg(any(windows, feature = "ui-check"))]
+mod ui_triage;
+#[cfg(any(windows, feature = "ui-check"))]
 mod ui_usage;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_usage_insights;

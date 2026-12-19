@@ -55,6 +55,9 @@ pub fn coded_message(body: &[u8]) -> Option<(String, String)> {
 /// Server cap for one artifact download (100 MiB).
 const MAX_ARTIFACT_BYTES: u64 = 100 * 1024 * 1024;
 
+/// Server cap for one workspace bundle download (64 MiB, matches the server).
+const MAX_WORKSPACE_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Seconds from the most recent `Retry-After` header on a 429 (0 = none seen).
 static LAST_RETRY_AFTER_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2328,6 +2331,141 @@ pub struct LibraryUploadReply {
     pub onedrive: String,
 }
 
+// ------------------------------------------------------- collections (0.75.4) --
+// Document collections & verifiable inline citations (Pillar 2). Every route is
+// scoped to the acting user on the server; these types mirror the JSON the
+// server sends. All strings arrive bounded by the server, and are only ever
+// rendered as plain text nodes, never as HTML.
+
+/// One document collection (`GET /v1/collections`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct DocCollection {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub document_count: i64,
+}
+
+/// One document membership row inside a collection
+/// (`GET /v1/collections/{id}/documents`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct CollectionMember {
+    #[serde(default)]
+    pub collection_id: String,
+    #[serde(default)]
+    pub document_id: String,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub document_title: String,
+}
+
+/// One bot-to-collection assignment (`GET /v1/collections/{id}/bots/{bot}`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct BotCollectionAssignment {
+    #[serde(default)]
+    pub bot_name: String,
+    #[serde(default)]
+    pub collection_id: String,
+    #[serde(default)]
+    pub strict: bool,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub collection_name: String,
+}
+
+/// One indexed RAG document (`GET /v1/documents`). Its `sha256` is the content
+/// hash of the source file — the same hash a Library item carries as its `id`,
+/// which is how a library file is matched to its indexed document.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct IndexedDocument {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub pages: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub chunk_count: i64,
+}
+
+/// One chunk resolved for a citation (`GET /v1/documents/{id}/chunks/{idx}`),
+/// with its surrounding context, page number and the document's source hash so
+/// the quote can be verified against the original.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct DocumentChunk {
+    #[serde(default)]
+    pub document_id: String,
+    #[serde(default)]
+    pub document_title: String,
+    #[serde(default)]
+    pub document_sha256: String,
+    #[serde(default)]
+    pub chunk_id: String,
+    #[serde(default)]
+    pub chunk_idx: i64,
+    #[serde(default)]
+    pub page: i64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub preceding_text: String,
+    #[serde(default)]
+    pub following_text: String,
+    #[serde(default)]
+    pub total_chunks: i64,
+}
+
+/// `GET /v1/collections` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CollectionsReply {
+    #[serde(default)]
+    collections: Vec<DocCollection>,
+}
+
+/// `GET /v1/documents` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct IndexedDocumentsReply {
+    #[serde(default)]
+    documents: Vec<IndexedDocument>,
+}
+
+/// `GET /v1/collections/{id}/documents` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CollectionDocumentsReply {
+    #[serde(default)]
+    documents: Vec<CollectionMember>,
+}
+
+/// `GET /v1/collections/{id}/bots/{bot}` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct BotCollectionsReply {
+    #[serde(default)]
+    assignments: Vec<BotCollectionAssignment>,
+}
+
+/// `GET /v1/documents/{id}/chunks/{idx}` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct DocumentChunkReply {
+    #[serde(default)]
+    chunk: DocumentChunk,
+}
+
 /// One slide from `GET /v1/library/preview-doc` (0.74.9).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct LibraryDocSlide {
@@ -4045,6 +4183,49 @@ impl ApiClient {
         Ok(snapshot)
     }
 
+    /// `GET /v1/pipelines` (0.75.4): list the member's routine pipelines.
+    pub fn list_pipelines(&self) -> Result<Vec<crate::workflows::PipelineInfo>, ApiError> {
+        let value = self.get::<serde_json::Value>(&["v1", "pipelines"], &[])?;
+        crate::workflows::parse_pipelines(&value).ok_or(ApiError::InvalidResponse)
+    }
+
+    /// `POST /v1/pipelines/{id}/run` (0.75.4): trigger a pipeline run.
+    pub fn run_pipeline(
+        &self,
+        id: &str,
+        from_step: Option<usize>,
+    ) -> Result<serde_json::Value, ApiError> {
+        check_id(id)?;
+        let body = match from_step {
+            Some(step) => serde_json::json!({ "from_step": step }),
+            None => serde_json::json!({}),
+        };
+        self.request(
+            Method::POST,
+            &["v1", "pipelines", id, "run"],
+            &[],
+            Some(&body),
+        )
+    }
+
+    /// `GET /v1/pipelines/{id}/runs` (0.75.4): list run history for a pipeline.
+    pub fn list_pipeline_runs(
+        &self,
+        id: &str,
+    ) -> Result<Vec<crate::workflows::PipelineRunInfo>, ApiError> {
+        check_id(id)?;
+        let value = self.get::<serde_json::Value>(&["v1", "pipelines", id, "runs"], &[])?;
+        crate::workflows::parse_pipeline_runs(&value).ok_or(ApiError::InvalidResponse)
+    }
+
+    /// `DELETE /v1/pipelines/{id}` (0.75.4): delete a pipeline.
+    pub fn delete_pipeline(&self, id: &str) -> Result<(), ApiError> {
+        check_id(id)?;
+        let _: serde_json::Value =
+            self.request(Method::DELETE, &["v1", "pipelines", id], &[], None::<&()>)?;
+        Ok(())
+    }
+
     /// `PUT /v1/routines/{name}` (0.30.0 Wave B1).
     pub fn put_routine(
         &self,
@@ -5414,6 +5595,69 @@ impl ApiClient {
         self.get(&["v1", "usage", "insights"], &query)
     }
 
+    /// `GET /v1/budget` (0.75.4): the member's budget status and policy.
+    pub fn budget(&self) -> Result<crate::usage_insights::BudgetEnvelope, ApiError> {
+        self.get(&["v1", "budget"], &[])
+    }
+
+    /// `PUT /v1/budget` (0.75.4): save the member's budget policy.
+    pub fn save_budget(
+        &self,
+        input: &crate::usage_insights::BudgetPolicyInput,
+    ) -> Result<crate::usage_insights::BudgetEnvelope, ApiError> {
+        self.request(Method::PUT, &["v1", "budget"], &[], Some(input))
+    }
+
+    /// `GET /v1/analytics/route-roi?days=N` (0.75.4): cost / cache-hit
+    /// leaderboard per bot and per routine.
+    pub fn route_roi(&self, days: u32) -> Result<crate::usage_insights::RouteRoiReport, ApiError> {
+        if !(1..=365).contains(&days) {
+            return Err(ApiError::Validation("ROI window must be 1–365 days."));
+        }
+        let days_value = days.to_string();
+        self.get(
+            &["v1", "analytics", "route-roi"],
+            &[("days", days_value.as_str())],
+        )
+    }
+
+    /// `GET /v1/analytics/tool-footprint?days=N` (0.75.4): preloaded pack
+    /// overhead and unused tools per bot.
+    pub fn tool_footprint(
+        &self,
+        days: u32,
+    ) -> Result<crate::usage_insights::ToolFootprintReport, ApiError> {
+        if !(1..=365).contains(&days) {
+            return Err(ApiError::Validation("Footprint window must be 1–365 days."));
+        }
+        let days_value = days.to_string();
+        self.get(
+            &["v1", "analytics", "tool-footprint"],
+            &[("days", days_value.as_str())],
+        )
+    }
+
+    /// `POST /v1/providers/{id}/canary` (0.75.4): run the synthetic boundary,
+    /// schema and prompt-adherence checks against one provider route.
+    pub fn provider_canary(
+        &self,
+        provider_id: &str,
+        model: Option<&str>,
+    ) -> Result<crate::usage_insights::CanaryReport, ApiError> {
+        check_id(provider_id)?;
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            model: Option<&'a str>,
+        }
+        self.request(
+            Method::POST,
+            &["v1", "providers", provider_id, "canary"],
+            &[],
+            Some(&Body { model }),
+        )
+    }
+
     /// `GET /v1/bots/health?days=7|30` (0.70): per-bot success rate, turn
     /// times, failing tools and failovers.
     pub fn bot_health(
@@ -5577,6 +5821,82 @@ impl ApiClient {
         self.request(
             Method::POST,
             &["v1", "admin", "backups", "run"],
+            &[],
+            Some(&serde_json::json!({})),
+        )
+    }
+
+    /// `GET /v1/workspace/bundle` (0.75.4): download the signed workspace
+    /// bundle ZIP. Returns the server filename and the raw bytes.
+    pub fn workspace_bundle_export(&self) -> Result<(String, Vec<u8>), ApiError> {
+        self.fetch_file(
+            &["v1", "workspace", "bundle"],
+            "serabot-workspace.zip",
+            MAX_WORKSPACE_BUNDLE_BYTES,
+        )
+    }
+
+    /// `POST /v1/workspace/import?mode=…` (0.75.4): upload a workspace bundle
+    /// ZIP for import. `mode` is "skip", "rename" or "overwrite".
+    pub fn workspace_import(
+        &self,
+        mode: &str,
+        bytes: &[u8],
+    ) -> Result<serde_json::Value, ApiError> {
+        let mode = match mode {
+            "rename" | "overwrite" => mode,
+            _ => "skip",
+        };
+        let mut url = self.endpoint.clone();
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidResponse)?
+            .clear()
+            .extend(["v1", "workspace", "import"]);
+        url.query_pairs_mut().append_pair("mode", mode);
+        let response = self
+            .client
+            .post(url)
+            .bearer_auth(self.token.expose_secret())
+            .timeout(crate::net_policy::SLOW_TIMEOUT)
+            .header(reqwest::header::CONTENT_TYPE, "application/zip")
+            .body(bytes.to_vec())
+            .send()
+            .map_err(|_| ApiError::Transport)?;
+        let status = response.status();
+        let mut body = Zeroizing::new(Vec::new());
+        response
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| ApiError::Transport)?;
+        if !status.is_success() {
+            if matches!(status.as_u16(), 400 | 422)
+                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body)
+                && let Some(message) = value.get("error").and_then(|v| v.as_str())
+                && !message.is_empty()
+                && message.len() <= 512
+            {
+                return Err(ApiError::Rejected(message.to_owned()));
+            }
+            return Err(ApiError::Http(status.as_u16()));
+        }
+        serde_json::from_slice(&body).map_err(|_| ApiError::InvalidResponse)
+    }
+
+    /// `GET /v1/workspace/exports` (0.75.4): the caller's export history.
+    pub fn workspace_exports(&self) -> Result<serde_json::Value, ApiError> {
+        self.get(&["v1", "workspace", "exports"], &[])
+    }
+
+    /// `GET /v1/ops/storage` (0.75.4, owner only): storage health metrics.
+    pub fn ops_storage(&self) -> Result<serde_json::Value, ApiError> {
+        self.get(&["v1", "ops", "storage"], &[])
+    }
+
+    /// `POST /v1/ops/backup-now` (0.75.4, owner only): trigger a backup now.
+    pub fn ops_backup_now(&self) -> Result<serde_json::Value, ApiError> {
+        self.request(
+            Method::POST,
+            &["v1", "ops", "backup-now"],
             &[],
             Some(&serde_json::json!({})),
         )
@@ -6629,6 +6949,115 @@ impl ApiClient {
     /// (0.74.8). Distinct from the per-conversation [`Self::library`].
     pub fn global_library(&self) -> Result<LibraryStatus, ApiError> {
         self.get(&["v1", "library"], &[])
+    }
+
+    /// `GET /v1/collections`: the member's document collections (0.75.4).
+    pub fn list_collections(&self) -> Result<Vec<DocCollection>, ApiError> {
+        let reply: CollectionsReply = self.get(&["v1", "collections"], &[])?;
+        Ok(reply.collections)
+    }
+
+    /// `GET /v1/documents`: the member's indexed RAG documents (0.75.4). Used
+    /// to match a Library item (content hash) to its indexed document.
+    pub fn list_indexed_documents(&self) -> Result<Vec<IndexedDocument>, ApiError> {
+        let reply: IndexedDocumentsReply = self.get(&["v1", "documents"], &[])?;
+        Ok(reply.documents)
+    }
+
+    /// `GET /v1/collections/{id}/documents`: the documents in one collection.
+    pub fn list_collection_documents(
+        &self,
+        collection_id: &str,
+    ) -> Result<Vec<CollectionMember>, ApiError> {
+        check_scope_id(collection_id)?;
+        let reply: CollectionDocumentsReply =
+            self.get(&["v1", "collections", collection_id, "documents"], &[])?;
+        Ok(reply.documents)
+    }
+
+    /// `GET /v1/collections/{id}/bots/{bot}`: the bot's collection assignments
+    /// (0.75.4). The server answers with every assignment of the bot — the
+    /// collection id in the path is not used to filter — so one call lists them
+    /// all; `collection_id` only has to be a well-formed id.
+    pub fn list_bot_collections(
+        &self,
+        collection_id: &str,
+        bot_name: &str,
+    ) -> Result<Vec<BotCollectionAssignment>, ApiError> {
+        check_scope_id(collection_id)?;
+        check_bot_name(bot_name)?;
+        let reply: BotCollectionsReply =
+            self.get(&["v1", "collections", collection_id, "bots", bot_name], &[])?;
+        Ok(reply.assignments)
+    }
+
+    /// `PUT /v1/collections/{id}/bots/{bot}` body `{"strict": bool}`: assign a
+    /// collection to a bot, or flip its `strict` flag (0.75.4).
+    pub fn assign_bot_collection(
+        &self,
+        collection_id: &str,
+        bot_name: &str,
+        strict: bool,
+    ) -> Result<(), ApiError> {
+        check_scope_id(collection_id)?;
+        check_bot_name(bot_name)?;
+        #[derive(Serialize)]
+        struct Body {
+            strict: bool,
+        }
+        let _: serde_json::Value = self.request(
+            Method::PUT,
+            &["v1", "collections", collection_id, "bots", bot_name],
+            &[],
+            Some(&Body { strict }),
+        )?;
+        Ok(())
+    }
+
+    /// `POST /v1/collections/{id}/bots/{bot}/remove`: remove a bot's collection
+    /// assignment (0.75.4).
+    pub fn remove_bot_collection(
+        &self,
+        collection_id: &str,
+        bot_name: &str,
+    ) -> Result<(), ApiError> {
+        check_scope_id(collection_id)?;
+        check_bot_name(bot_name)?;
+        let _: serde_json::Value = self.request(
+            Method::POST,
+            &[
+                "v1",
+                "collections",
+                collection_id,
+                "bots",
+                bot_name,
+                "remove",
+            ],
+            &[],
+            None::<&()>,
+        )?;
+        Ok(())
+    }
+
+    /// `GET /v1/documents/{id}/chunks/{idx}`: one chunk with its preceding and
+    /// following context, page number and the document's SHA-256 source hash —
+    /// the verification endpoint behind `[cite:<doc_id>:<chunk_idx>]` handles
+    /// (0.75.4).
+    pub fn get_document_chunk(
+        &self,
+        document_id: &str,
+        chunk_idx: i64,
+    ) -> Result<DocumentChunk, ApiError> {
+        check_scope_id(document_id)?;
+        if chunk_idx < 0 {
+            return Err(ApiError::Validation("Invalid chunk index."));
+        }
+        let idx = chunk_idx.to_string();
+        let reply: DocumentChunkReply = self.get(
+            &["v1", "documents", document_id, "chunks", idx.as_str()],
+            &[],
+        )?;
+        Ok(reply.chunk)
     }
 
     /// `POST /v1/library/upload`: one library file (raw body, `X-Filename`).
@@ -8928,6 +9357,33 @@ fn check_id(id: &str) -> Result<(), ApiError> {
             "IDs must be 1–128 ASCII letters, digits, underscores, colons or hyphens.",
         ))
     }
+}
+
+/// A bot name for the collection-assignment routes: the server only requires a
+/// non-empty name of at most 128 characters (it is a path segment, so the
+/// client percent-encodes it).
+fn check_bot_name(name: &str) -> Result<(), ApiError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 128 {
+        return Err(ApiError::Validation("Invalid bot name."));
+    }
+    Ok(())
+}
+
+/// A document/collection id for the Pillar 2 routes (0.75.4). Mirrors the
+/// server's `validate_id`, which — unlike the older [`valid_id`] — also allows
+/// `.`; citation handles are parsed with the same alphabet, so the client must
+/// not reject an id the server would accept.
+fn check_scope_id(id: &str) -> Result<(), ApiError> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    {
+        return Err(ApiError::Validation("Invalid id."));
+    }
+    Ok(())
 }
 
 /// The browser leg must be a plain HTTPS page. The console opens it in the

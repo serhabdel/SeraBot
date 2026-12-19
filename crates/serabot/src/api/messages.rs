@@ -229,10 +229,18 @@ pub(super) async fn transcribe_audio(
             if let Err(error) = state.runtime.scan_owner_output(&user.id, &text) {
                 return error.into_response();
             }
+            // Pillar 3 (0.75.4): voice-note -> structured action pipeline.
+            // Deterministically extract tasks / deadlines / draft replies from
+            // the transcript and return them as STAGED drafts for the member to
+            // confirm. Nothing is persisted or sent here — every action still
+            // routes through the normal approval/task paths.
+            let suggested_actions =
+                crate::triage::extract_voice_actions(&text, chrono::Utc::now().timestamp());
             Json(json!({
                 "text": text,
                 "filename": filename,
                 "bytes": body.len(),
+                "suggested_actions": suggested_actions,
             }))
             .into_response()
         }

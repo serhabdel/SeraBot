@@ -688,6 +688,9 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
     let brand = Arc::new(Brand::load(config.path(&config.render.brand_file))?);
     let mut registry = ToolRegistry::default();
     registry.register(RagSearchTool::new(retriever, 20))?;
+    registry.register(serabot::extract_structured::ExtractStructuredTool::new(
+        store.clone(),
+    ))?;
     registry.register(DeckBuildTool::new(
         brand,
         artifacts.clone(),
@@ -1372,6 +1375,70 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
                             }
                         };
                         for routine in due {
+                            // 0.75.4 (pillar 4): budget circuit breaker. This
+                            // gate only ever sees scheduled routines —
+                            // interactive owner chat never passes through it,
+                            // so a tripped breaker cannot lock a member out
+                            // of their own conversations.
+                            let budget_action = match serabot::scheduler::budget_action_for_routine(
+                                &store,
+                                &routine.user_id,
+                                &routine.config,
+                            ) {
+                                Ok(action) => action,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        %error,
+                                        user_id = %routine.user_id,
+                                        routine = %routine.name,
+                                        "budget gate failed; running the routine"
+                                    );
+                                    serabot::scheduler::RoutineBudgetAction::Run
+                                }
+                            };
+                            let fallback_route = match budget_action {
+                                serabot::scheduler::RoutineBudgetAction::Run => None,
+                                serabot::scheduler::RoutineBudgetAction::Skip => {
+                                    let _ = store.record_audit(
+                                        &routine.user_id,
+                                        "budget.routine_skipped",
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        Some(&serde_json::json!({ "routine": routine.name })),
+                                    );
+                                    tracing::info!(
+                                        routine = %routine.name,
+                                        user_id = %routine.user_id,
+                                        "routine skipped by the budget breaker"
+                                    );
+                                    continue;
+                                }
+                                serabot::scheduler::RoutineBudgetAction::Downgrade(route) => {
+                                    let _ = store.record_audit(
+                                        &routine.user_id,
+                                        "budget.routine_downgraded",
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        Some(&serde_json::json!({
+                                            "routine": routine.name,
+                                            "provider": route.provider,
+                                            "model": route.model,
+                                        })),
+                                    );
+                                    Some(serabot::config::BotRoute {
+                                        provider: route.provider,
+                                        model: route.model,
+                                        thinking: None,
+                                        account: route.account,
+                                    })
+                                }
+                            };
                             let kind = serabot::config::task_kind_for_routine(&routine.name);
                             let target_bot = if kind == "custom_routine" {
                                 routine
@@ -1402,6 +1469,7 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
                                 conversation_id,
                                 user_id: routine.user_id.clone(),
                                 routine_name: Some(routine.name.clone()),
+                                fallback_route,
                             }) {
                                 Ok(payload) => payload,
                                 Err(error) => {

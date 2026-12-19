@@ -137,6 +137,7 @@ pub(super) async fn run_all_sources(
             conversation_id: conversation_id.clone(),
             user_id: user.id.clone(),
             routine_name: None,
+            fallback_route: None,
         })?,
         5,
         chrono::Utc::now(),

@@ -27,6 +27,55 @@ use crate::domain::new_id;
 use crate::error::{Result, SeraError};
 use crate::store::Store;
 
+/// What the budget circuit breaker does with one due routine (0.75.4,
+/// pillar 4). See [`budget_action_for_routine`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoutineBudgetAction {
+    /// Run the routine normally.
+    Run,
+    /// Run it on the policy's cheaper fallback route.
+    Downgrade(crate::budget_policy::FallbackRoute),
+    /// Skip this occurrence; the routine stays enabled and resumes when the
+    /// budget resets or the mode changes.
+    Skip,
+}
+
+/// The budget gate for one scheduled routine, checked by the scheduler
+/// before it enqueues the occurrence. Interactive owner chat never passes
+/// through this gate, so a tripped breaker cannot block it.
+///
+/// - Below 100% of the monthly budget (or with no budget): run.
+/// - At 100% with `alert_only`: run — the warning is surfaced by
+///   `GET /v1/budget` and the ops alert sweep, never by blocking work.
+/// - At 100% with `downgrade_routines`: run on the policy's fallback route
+///   when one is configured.
+/// - At 100% with `pause_routines`: skip, unless the routine's config marks
+///   it `"critical": true` — critical routines always run.
+pub fn budget_action_for_routine(
+    store: &Store,
+    user_id: &str,
+    routine_config: &Value,
+) -> Result<RoutineBudgetAction> {
+    let check = crate::budget_policy::check_budget(store, user_id, Utc::now())?;
+    if check.status != crate::budget_policy::BudgetStatus::Critical {
+        return Ok(RoutineBudgetAction::Run);
+    }
+    let policy = store.get_budget_policy(user_id)?;
+    let critical = routine_config
+        .get("critical")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(
+        match crate::budget_policy::apply_budget_action(&check, policy.as_ref(), critical) {
+            crate::budget_policy::BudgetAction::Run => RoutineBudgetAction::Run,
+            crate::budget_policy::BudgetAction::Downgrade { route } => {
+                RoutineBudgetAction::Downgrade(route)
+            }
+            crate::budget_policy::BudgetAction::Skip => RoutineBudgetAction::Skip,
+        },
+    )
+}
+
 /// A routine occurrence claimed by [`due_routines`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DueRoutine {
@@ -1417,5 +1466,125 @@ mod tests {
         let due_after = due_routines(&store, Utc::now(), rome()).unwrap();
         assert_eq!(due_after.len(), 1);
         assert_eq!(due_after[0].name, "custom_healthy");
+    }
+
+    /// Push a member over their monthly budget: $2 per model.used row at the
+    /// test price (1M input + 1M output tokens at 1 USD/M each).
+    fn spend(store: &Store, user_id: &str, usd: f64) {
+        store
+            .set_model_prices(&[crate::costs::ModelPrice {
+                provider: "p".into(),
+                model: "m".into(),
+                input_per_m: 1.0,
+                output_per_m: 1.0,
+                cached_per_m: None,
+            }])
+            .unwrap();
+        for _ in 0..(usd / 2.0).round() as i64 {
+            store
+                .record_audit(
+                    user_id,
+                    "model.used",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&json!({"provider": "p", "model": "m",
+                        "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 1_000_000,
+                                  "total_tokens": 2_000_000}})),
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn budget_gate_skips_downgrades_or_runs_per_policy_mode() {
+        let store = store();
+        let admin = admin(&store);
+        let route = crate::budget_policy::FallbackRoute {
+            provider: "cheap".into(),
+            model: "small".into(),
+            account: None,
+        };
+        let config = json!({"time": "09:00"});
+        let critical_config = json!({"time": "09:00", "critical": true});
+
+        // No budget at all: everything runs.
+        assert_eq!(
+            budget_action_for_routine(&store, &admin, &config).unwrap(),
+            RoutineBudgetAction::Run
+        );
+
+        // Under budget: everything runs, whatever the mode.
+        store
+            .set_budget_policy(
+                &admin,
+                &crate::budget_policy::BudgetPolicyInput {
+                    mode: crate::budget_policy::BudgetMode::PauseRoutines,
+                    monthly_budget_cents: 1_000,
+                    fallback_route: Some(route.clone()),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            budget_action_for_routine(&store, &admin, &config).unwrap(),
+            RoutineBudgetAction::Run
+        );
+
+        // Over budget (spend $12 against a $10 budget):
+        spend(&store, &admin, 12.0);
+
+        // pause_routines skips non-critical routines but never critical ones.
+        assert_eq!(
+            budget_action_for_routine(&store, &admin, &config).unwrap(),
+            RoutineBudgetAction::Skip
+        );
+        assert_eq!(
+            budget_action_for_routine(&store, &admin, &critical_config).unwrap(),
+            RoutineBudgetAction::Run
+        );
+
+        // downgrade_routines runs on the fallback route.
+        store
+            .set_budget_policy(
+                &admin,
+                &crate::budget_policy::BudgetPolicyInput {
+                    mode: crate::budget_policy::BudgetMode::DowngradeRoutines,
+                    monthly_budget_cents: 1_000,
+                    fallback_route: Some(route.clone()),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            budget_action_for_routine(&store, &admin, &config).unwrap(),
+            RoutineBudgetAction::Downgrade(route.clone())
+        );
+
+        // alert_only keeps running everything.
+        store
+            .set_budget_policy(
+                &admin,
+                &crate::budget_policy::BudgetPolicyInput {
+                    mode: crate::budget_policy::BudgetMode::AlertOnly,
+                    monthly_budget_cents: 1_000,
+                    fallback_route: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            budget_action_for_routine(&store, &admin, &config).unwrap(),
+            RoutineBudgetAction::Run
+        );
+
+        // Another member is unaffected by the admin's breaker.
+        let member = store
+            .create_user("sched-budget-member", "m@example.example", "M")
+            .unwrap()
+            .id;
+        assert_eq!(
+            budget_action_for_routine(&store, &member, &config).unwrap(),
+            RoutineBudgetAction::Run
+        );
     }
 }

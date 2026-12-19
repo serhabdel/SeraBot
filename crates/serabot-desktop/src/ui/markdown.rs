@@ -175,6 +175,49 @@ pub enum InlineSpan {
         alt: String,
         url: String,
     },
+    /// `[cite:<doc_id>:<chunk_idx>]` (0.75.4): a tappable citation chip that
+    /// opens the source quote for verification.
+    Citation {
+        doc_id: String,
+        chunk_idx: i64,
+    },
+}
+
+/// A parsed `[cite:<doc_id>:<chunk_idx>]` handle (0.75.4): which document
+/// chunk the citation points at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CitationTarget {
+    pub doc_id: String,
+    pub chunk_idx: i64,
+}
+
+/// Context signal holding the citation the member tapped, if any (0.75.4).
+/// Provided at the shell; the [`CitationDrawer`] reads it and the citation
+/// chip sets it.
+#[derive(Clone, Copy)]
+pub struct CitationOpen(pub Signal<Option<CitationTarget>>);
+
+/// Parse the inner `doc_id:chunk_idx` of a `[cite:...]` handle. The document
+/// id may itself contain colons, so the split is on the last colon; the chunk
+/// index is a non-negative integer. Mirrors the server's handle parser.
+fn parse_citation_inner(inner: &str) -> Option<CitationTarget> {
+    let (doc_id, idx) = inner.rsplit_once(':')?;
+    if doc_id.is_empty()
+        || doc_id.len() > 128
+        || !doc_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    {
+        return None;
+    }
+    let chunk_idx: i64 = idx.parse().ok()?;
+    if chunk_idx < 0 {
+        return None;
+    }
+    Some(CitationTarget {
+        doc_id: doc_id.to_owned(),
+        chunk_idx,
+    })
 }
 
 pub(super) const MD_CACHE_MAX: usize = 384;
@@ -784,6 +827,23 @@ fn parse_inline_with_opts(text: &str, allow_italic: bool, allow_links: bool) -> 
             continue;
         }
 
+        // 3b. Citation handle: [cite:<doc_id>:<chunk_idx>] (0.75.4). Checked
+        // before links so a handle is never read as a bracketed label. An
+        // invalid handle falls through and renders as literal text.
+        if rest.starts_with("[cite:")
+            && let Some(close) = rest.find(']')
+        {
+            let inner = &rest["[cite:".len()..close];
+            if let Some(target) = parse_citation_inner(inner) {
+                spans.push(InlineSpan::Citation {
+                    doc_id: target.doc_id,
+                    chunk_idx: target.chunk_idx,
+                });
+                rest = &rest[close + 1..];
+                continue;
+            }
+        }
+
         // 4a. Image: ![alt](url). Kept as a chip; the app never fetches it.
         if rest.starts_with("![")
             && let Some(close_bracket) = rest.find(']')
@@ -1280,6 +1340,190 @@ pub(super) fn RenderSpan(span: InlineSpan) -> Element {
                 None => rsx! {
                     span { class: "md-image-chip blocked", title: "Image not shown", Icon { name: "image", size: 13 } span { "{name}" } }
                 },
+            }
+        }
+        InlineSpan::Citation { doc_id, chunk_idx } => {
+            // 0.75.4: a tappable chip that opens the source-quote drawer.
+            let citation = try_consume_context::<CitationOpen>();
+            rsx! {
+                button {
+                    class: "md-citation",
+                    r#type: "button",
+                    title: "Show the cited source",
+                    "aria-label": "Show the cited source, chunk {chunk_idx}",
+                    onclick: move |_| {
+                        if let Some(open) = citation {
+                            let mut sig = open.0;
+                            sig.set(Some(CitationTarget {
+                                doc_id: doc_id.clone(),
+                                chunk_idx,
+                            }));
+                        }
+                    },
+                    span { class: "md-citation-mark", "aria-hidden": "true", "\u{201D}" }
+                    span { class: "md-citation-num", "{chunk_idx + 1}" }
+                }
+            }
+        }
+    }
+}
+
+/// Fetch one citation chunk on a dedicated thread (0.75.4), like the library
+/// window's jobs, so a slow request never blocks the UI.
+async fn fetch_citation_chunk(
+    session: Signal<Session>,
+    doc_id: String,
+    chunk_idx: i64,
+) -> Result<serabot_desktop::DocumentChunk, String> {
+    let Some(creds) = session.read().credentials.clone() else {
+        return Err("Not signed in.".to_owned());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Err(err) = std::thread::Builder::new()
+        .name("serabot-citation".into())
+        .spawn(move || {
+            let res = serabot_desktop::ApiClient::new(creds.endpoint.clone(), creds.token.clone())
+                .and_then(|client| client.get_document_chunk(&doc_id, chunk_idx))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        })
+    {
+        return Err(format!("Could not start request thread: {err}"));
+    }
+    rx.await
+        .map_err(|_| "Request thread exited unexpectedly.".to_owned())?
+}
+
+/// Truncate a SHA-256 hex for display; the full hash stays in the tooltip so
+/// the quote can still be verified against the original file.
+fn short_hash(sha: &str) -> String {
+    let trimmed = sha.trim();
+    if trimmed.len() > 16 {
+        format!("{}\u{2026}", &trimmed[..16])
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// The source-quote drawer for a tapped citation chip (0.75.4). It reads the
+/// [`CitationOpen`] context, fetches the chunk with its surrounding context,
+/// and shows the quote, the preceding/following passages, the page number, the
+/// document title and the document's SHA-256 so the quote can be verified
+/// against the original. Rendered once at the shell; hidden until a chip is
+/// tapped.
+#[component]
+pub fn CitationDrawer(session: Signal<Session>) -> Element {
+    let session = session;
+    // The shared signal inside the context (Signal is Copy), used both to read
+    // the tapped citation and to clear it when the drawer closes.
+    let citation_signal = try_consume_context::<CitationOpen>().map(|c| c.0);
+    let mut chunk = use_signal(|| Option::<serabot_desktop::DocumentChunk>::None);
+    let mut loading = use_signal(|| false);
+    let mut error = use_signal(|| Option::<String>::None);
+
+    // The tapped citation, if any (a reactive read).
+    let target: Option<CitationTarget> = citation_signal.and_then(|s| s());
+
+    // Fetch the chunk whenever the tapped citation changes.
+    use_effect(move || {
+        let t = citation_signal.and_then(|s| s());
+        match t {
+            Some(t) => {
+                loading.set(true);
+                error.set(None);
+                chunk.set(None);
+                spawn(async move {
+                    let res = fetch_citation_chunk(session, t.doc_id, t.chunk_idx).await;
+                    loading.set(false);
+                    match res {
+                        Ok(c) => chunk.set(Some(c)),
+                        Err(msg) => error.set(Some(msg)),
+                    }
+                });
+            }
+            None => {
+                chunk.set(None);
+                error.set(None);
+                loading.set(false);
+            }
+        }
+    });
+
+    if target.is_none() {
+        return rsx! {};
+    }
+
+    // Precompute the display strings from the fetched chunk so the rsx! only
+    // ever formats simple fields and locals.
+    let chunk_data = chunk();
+    let (meta_line, hash_short) = match &chunk_data {
+        Some(c) => (
+            format!(
+                "Page {} \u{b7} Chunk {} of {}",
+                c.page,
+                c.chunk_idx + 1,
+                c.total_chunks
+            ),
+            short_hash(&c.document_sha256),
+        ),
+        None => (String::new(), String::new()),
+    };
+
+    rsx! {
+        div {
+            class: "scrim open citation-scrim",
+            onclick: move |_| {
+                if let Some(mut s) = citation_signal {
+                    s.set(None);
+                }
+            },
+        }
+        aside {
+            class: "citation-drawer",
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-label": "Citation source",
+            div { class: "citation-head",
+                h2 { class: "citation-title", "Source" }
+                button {
+                    class: "icon-btn",
+                    r#type: "button",
+                    title: "Close",
+                    "aria-label": "Close citation source",
+                    onclick: move |_| {
+                        if let Some(mut s) = citation_signal {
+                            s.set(None);
+                        }
+                    },
+                    Icon { name: "x", size: 16 }
+                }
+            }
+            div { class: "citation-body",
+                if loading() {
+                    p { class: "hint", role: "status", "Loading the source\u{2026}" }
+                } else if let Some(msg) = error() {
+                    div { class: "banner err", role: "alert", span { class: "grow", "{msg}" } }
+                } else if let Some(c) = chunk_data {
+                    div { class: "citation-doc",
+                        span { class: "citation-doc-title", "{c.document_title}" }
+                        span { class: "citation-doc-meta", "{meta_line}" }
+                    }
+                    if !c.preceding_text.trim().is_empty() {
+                        p { class: "citation-context preceding", "{c.preceding_text}" }
+                    }
+                    blockquote { class: "citation-quote", "{c.text}" }
+                    if !c.following_text.trim().is_empty() {
+                        p { class: "citation-context following", "{c.following_text}" }
+                    }
+                    div { class: "citation-hash",
+                        span { class: "citation-hash-label", "SHA-256" }
+                        code {
+                            class: "citation-hash-value",
+                            title: "{c.document_sha256}",
+                            "{hash_short}"
+                        }
+                    }
+                }
             }
         }
     }

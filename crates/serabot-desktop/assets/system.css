@@ -1334,6 +1334,36 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   outline-offset: 1px;
 }
 
+/* Collection filter row and per-item collection tags (0.75.4). The filter row
+   reuses .library-chips / .chip-toggle; these add the tag pills on cards. */
+.library-collection-chips {
+  padding-top: 2px;
+}
+
+.library-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.collection-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--label-2);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .library-list {
   display: flex;
   flex-direction: column;

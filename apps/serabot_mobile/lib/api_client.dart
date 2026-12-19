@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'alerts_models.dart';
 import 'bot_library_models.dart';
 import 'chat_models.dart';
+import 'collections_models.dart';
 import 'costs_models.dart';
 import 'governance_models.dart';
 import 'jobs_models.dart';
@@ -986,6 +987,83 @@ class ApiClient {
     return UsageInsights.fromJson(json);
   }
 
+  /// Budget status and policy (`GET /v1/budget`, 0.75.4).
+  Future<BudgetView> budget() async {
+    final json = await _request('GET', ['v1', 'budget']);
+    return BudgetView.fromJson(json);
+  }
+
+  /// Saves the budget policy and returns the refreshed status
+  /// (`PUT /v1/budget`, 0.75.4).
+  Future<BudgetView> saveBudget(BudgetUpdate update) async {
+    if (!budgetModes.contains(update.mode)) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Unknown budget mode.',
+      );
+    }
+    if (update.monthlyBudgetCents < 0 || update.monthlyBudgetCents > 100000000) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'The monthly budget must be 0\u2013100000000 cents.',
+      );
+    }
+    final json = await _request(
+      'PUT',
+      ['v1', 'budget'],
+      body: update.toJson(),
+    );
+    return BudgetView.fromJson(json);
+  }
+
+  /// Cost / cache-hit leaderboard per bot and per routine
+  /// (`GET /v1/analytics/route-roi`, 0.75.4).
+  Future<RouteRoiReport> routeRoi({int days = 30}) async {
+    if (days < 1 || days > 365) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'ROI days must be 1\u2013365.',
+      );
+    }
+    final json = await _request(
+      'GET',
+      ['v1', 'analytics', 'route-roi'],
+      query: {'days': '$days'},
+    );
+    return RouteRoiReport.fromJson(json);
+  }
+
+  /// Preloaded tool-pack footprint per bot
+  /// (`GET /v1/analytics/tool-footprint`, 0.75.4).
+  Future<ToolFootprintReport> toolFootprint({int days = 30}) async {
+    if (days < 1 || days > 365) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Footprint days must be 1\u2013365.',
+      );
+    }
+    final json = await _request(
+      'GET',
+      ['v1', 'analytics', 'tool-footprint'],
+      query: {'days': '$days'},
+    );
+    return ToolFootprintReport.fromJson(json);
+  }
+
+  /// Runs the synthetic boundary, schema and prompt-adherence checks against
+  /// one provider route (`POST /v1/providers/{id}/canary`, 0.75.4).
+  Future<CanaryReport> providerCanary(String providerId, {String? model}) async {
+    if (!validId(providerId)) {
+      throw ApiException(ApiErrorKind.validation, detail: 'Invalid provider id.');
+    }
+    final json = await _request(
+      'POST',
+      ['v1', 'providers', providerId, 'canary'],
+      body: {if (model != null && model.trim().isNotEmpty) 'model': model.trim()},
+    );
+    return CanaryReport.fromJson(json);
+  }
+
   /// Alerts and delivery settings for the caller (`GET /v1/alerts`, 0.68).
   Future<AlertsView> alerts() async {
     final json = await _request('GET', ['v1', 'alerts']);
@@ -1002,6 +1080,46 @@ class ApiClient {
   Future<DigestPreview> sendDigestNow() async {
     final json = await _request('POST', ['v1', 'alerts', 'digest']);
     return DigestPreview.fromJson(json);
+  }
+
+  /// Downloads the caller's signed workspace bundle ZIP
+  /// (`GET /v1/workspace/bundle`, 0.75.4). Secrets are never included.
+  Future<List<int>> workspaceBundleExport() async {
+    final response = await _send(
+      'GET',
+      _uri(['v1', 'workspace', 'bundle']),
+      accept: 'application/zip',
+      timeout: const Duration(minutes: 2),
+    );
+    _checkStatus(response);
+    if (response.bodyBytes.length > 64 * 1024 * 1024) {
+      throw ApiException(ApiErrorKind.tooLarge);
+    }
+    return response.bodyBytes;
+  }
+
+  /// Imports a workspace bundle ZIP (`POST /v1/workspace/import`, 0.75.4).
+  /// `mode` is 'skip', 'rename' or 'overwrite'. Returns the report JSON.
+  Future<Map<String, dynamic>> workspaceImport(String mode, List<int> zipBytes) async {
+    final uri = _uri(
+      ['v1', 'workspace', 'import'],
+      {'mode': mode},
+    );
+    final response = await _send(
+      'POST',
+      uri,
+      bodyBytes: zipBytes,
+      extraHeaders: {'Content-Type': 'application/zip'},
+      timeout: const Duration(minutes: 2),
+    );
+    _checkStatus(response);
+    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+  }
+
+  /// The caller's workspace export history (`GET /v1/workspace/exports`, 0.75.4).
+  Future<List<dynamic>> workspaceExports() async {
+    final json = await _request('GET', ['v1', 'workspace', 'exports']);
+    return (json['exports'] as List<dynamic>?) ?? const [];
   }
 
   /// The caller's brief as text, or null when this server has no brief route
@@ -2212,6 +2330,43 @@ class ApiClient {
     return snapshot;
   }
 
+  /// `GET /v1/pipelines` (0.75.4): list the member's routine pipelines.
+  Future<List<PipelineInfo>> listPipelines() async {
+    final json = await _request('GET', ['v1', 'pipelines']);
+    final rows = parsePipelines(json);
+    if (rows == null) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows;
+  }
+
+  /// `POST /v1/pipelines/{id}/run` (0.75.4): trigger a pipeline run.
+  Future<Map<String, dynamic>> runPipeline(String id, {int? fromStep}) async {
+    _checkId(id);
+    return _request(
+      'POST',
+      ['v1', 'pipelines', id, 'run'],
+      body: fromStep != null ? {'from_step': fromStep} : const {},
+    );
+  }
+
+  /// `GET /v1/pipelines/{id}/runs` (0.75.4): list run history for a pipeline.
+  Future<List<PipelineRunInfo>> listPipelineRuns(String id) async {
+    _checkId(id);
+    final json = await _request('GET', ['v1', 'pipelines', id, 'runs']);
+    final rows = parsePipelineRuns(json);
+    if (rows == null) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows;
+  }
+
+  /// `DELETE /v1/pipelines/{id}` (0.75.4): delete a pipeline.
+  Future<void> deletePipeline(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'pipelines', id]);
+  }
+
   /// Redacted tool and approval timeline for one conversation (Wave A5).
   /// Returns null when the server does not expose `/v1/traces` yet.
   Future<ConversationTracePage?> conversationTraces(
@@ -3095,6 +3250,62 @@ class ApiClient {
     return SafetyEvalSuiteReport.fromJson(json);
   }
 
+  /// `GET /v1/triage` (Pillar 3, `0.75.4`): unified cross-channel triage feed,
+  /// sorted by urgency then deadline.
+  Future<TriageFeed> listTriage() async {
+    final json = await _request('GET', ['v1', 'triage']);
+    return TriageFeed.fromJson(json);
+  }
+
+  /// `POST /v1/triage/{id}/snooze` (Pillar 3, `0.75.4`): hide an item until it
+  /// wakes. Returns the updated item.
+  Future<TriageItem> snoozeTriageItem(
+    String id, {
+    int durationSeconds = 3600,
+  }) async {
+    _checkId(id);
+    final json = await _request(
+      'POST',
+      ['v1', 'triage', id, 'snooze'],
+      body: {'duration_seconds': durationSeconds},
+    );
+    final raw = json['item'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return TriageItem.fromJson(raw);
+  }
+
+  /// `POST /v1/triage/{id}/archive` (Pillar 3, `0.75.4`): remove an item from
+  /// the active lane. Returns the updated item.
+  Future<TriageItem> archiveTriageItem(String id) async {
+    _checkId(id);
+    final json = await _request(
+      'POST',
+      ['v1', 'triage', id, 'archive'],
+      body: const {},
+    );
+    final raw = json['item'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return TriageItem.fromJson(raw);
+  }
+
+  /// `GET /v1/triage/trackers` (Pillar 3, `0.75.4`): active wait-for-reply
+  /// trackers.
+  Future<List<WaitReplyTracker>> listTriageTrackers() async {
+    final json = await _request('GET', ['v1', 'triage', 'trackers']);
+    final rows = json['trackers'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(WaitReplyTracker.fromJson)
+        .toList();
+  }
+
   /// `GET /v1/standing-grants` (`0.75.3`).
   Future<List<StandingGrant>> listStandingGrants({int limit = 100}) async {
     final json = await _request(
@@ -3291,6 +3502,167 @@ class ApiClient {
       throw ApiException(ApiErrorKind.tooLarge);
     }
     return response.bodyBytes;
+  }
+
+  // ---- v0.75.4 document collections & verifiable citations (Pillar 2) ----
+
+  /// `GET /v1/collections`: the user's document collections. Null when the
+  /// server predates collections (404), so screens hide the feature instead
+  /// of showing an error.
+  Future<List<DocCollection>?> collections() async {
+    final json = await _requestOptional('GET', ['v1', 'collections']);
+    if (json == null) {
+      return null;
+    }
+    try {
+      return parseCollections(json);
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `GET /v1/documents`: the user's indexed RAG documents. Empty on older
+  /// servers answering 404; used to match Library items to collections by
+  /// content hash.
+  Future<List<IndexedDocument>> documents() async {
+    final json = await _requestOptional('GET', ['v1', 'documents']);
+    if (json == null) {
+      return const [];
+    }
+    try {
+      return parseIndexedDocuments(json);
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `GET /v1/collections/{id}/documents`: the members of one collection.
+  /// Empty when the collection or the route does not exist (404).
+  Future<List<CollectionMember>> collectionDocuments(String collectionId) async {
+    _checkId(collectionId);
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'collections', collectionId, 'documents'],
+    );
+    if (json == null) {
+      return const [];
+    }
+    try {
+      return parseCollectionMembers(json);
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `GET /v1/collections/{id}/bots/{bot_name}`: the bot's collection
+  /// assignments. The server ignores the collection id on this route and
+  /// returns every assignment of [botName]; [collectionId] is any one of the
+  /// user's collection ids, which the path requires. [botName] is the bot id
+  /// slug as the fleet knows it (e.g. `main`). Empty on 404.
+  Future<List<BotCollectionAssignment>> botCollectionAssignments(
+    String collectionId,
+    String botName,
+  ) async {
+    _checkId(collectionId);
+    _checkId(botName);
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'collections', collectionId, 'bots', botName],
+    );
+    if (json == null) {
+      return const [];
+    }
+    try {
+      return parseBotCollectionAssignments(json);
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `PUT /v1/collections/{id}/bots/{bot_name}` with `{"strict": bool}`:
+  /// assign a collection to a bot, or update the strict flag of an existing
+  /// assignment.
+  Future<BotCollectionAssignment> assignBotCollection(
+    String collectionId,
+    String botName, {
+    required bool strict,
+  }) async {
+    _checkId(collectionId);
+    _checkId(botName);
+    final json = await _request(
+      'PUT',
+      ['v1', 'collections', collectionId, 'bots', botName],
+      body: {'strict': strict},
+    );
+    final raw = json['assignment'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    try {
+      final assignment = BotCollectionAssignment.fromJson(raw);
+      if (assignment == null) {
+        throw ApiException(ApiErrorKind.invalidResponse);
+      }
+      return assignment;
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `POST /v1/collections/{id}/bots/{bot_name}/remove`: remove a bot
+  /// assignment. True when the server removed one.
+  Future<bool> removeBotCollection(String collectionId, String botName) async {
+    _checkId(collectionId);
+    _checkId(botName);
+    final json = await _request(
+      'POST',
+      ['v1', 'collections', collectionId, 'bots', botName, 'remove'],
+      body: const {},
+    );
+    return json['removed'] as bool? ?? true;
+  }
+
+  /// `GET /v1/documents/{id}/chunks/{idx}`: one chunk with its preceding and
+  /// following context, page number and the document's SHA-256 — the
+  /// verification endpoint behind `[cite:<doc_id>:<chunk_idx>]` handles.
+  /// Null when the chunk or the route does not exist (404).
+  Future<ChunkContext?> documentChunk(String documentId, int chunkIdx) async {
+    if (!validCitationDocId(documentId)) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Invalid document id.',
+      );
+    }
+    if (chunkIdx < 0) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Invalid chunk index.',
+      );
+    }
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'documents', documentId, 'chunks', '$chunkIdx'],
+    );
+    if (json == null) {
+      return null;
+    }
+    final raw = json['chunk'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    try {
+      final chunk = ChunkContext.fromJson(raw);
+      if (chunk == null) {
+        throw ApiException(ApiErrorKind.invalidResponse);
+      }
+      return chunk;
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
   }
 }
 

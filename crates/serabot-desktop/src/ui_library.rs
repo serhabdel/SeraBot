@@ -19,6 +19,7 @@ use serabot_desktop::preview::{
     ArtifactPreview, PreviewContent, PreviewVisual, SheetVisual, SlideVisual,
 };
 use serabot_desktop::session::{Session, humanize_label};
+use serabot_desktop::{CollectionMember, DocCollection, IndexedDocument};
 
 use crate::ui::{Icon, stamp, today_date};
 use crate::ui_files::{NativePdfViewer, RichDocxView, RichPptxView, RichXlsxView, file_icon_src};
@@ -57,6 +58,70 @@ where
     }
     rx.await
         .map_err(|_| "Request thread exited unexpectedly.".to_owned())?
+}
+
+/// A library item's collections as `(collection id, collection name)` pairs,
+/// keyed by the item id (0.75.4).
+type ItemCollections = HashMap<String, Vec<(String, String)>>;
+
+/// Build the map from a Library item id to the collections it belongs to.
+///
+/// A Library item's `id` is the artifact hash — the SHA-256 of the file bytes —
+/// which is also the `sha256` of the indexed RAG document built from the same
+/// file. A collection member, though, names the document by its own `id`. So an
+/// item matches a collection when its id equals a member document's `id` or that
+/// document's `sha256`; both keys are entered so either id space resolves.
+fn build_item_collections(
+    collections: &[DocCollection],
+    documents: &[IndexedDocument],
+    memberships: &HashMap<String, Vec<CollectionMember>>,
+) -> ItemCollections {
+    let doc_sha: HashMap<&str, &str> = documents
+        .iter()
+        .map(|doc| (doc.id.as_str(), doc.sha256.as_str()))
+        .collect();
+    let mut map: ItemCollections = HashMap::new();
+    for collection in collections {
+        let Some(members) = memberships.get(&collection.id) else {
+            continue;
+        };
+        for member in members {
+            let mut keys = vec![member.document_id.clone()];
+            if let Some(sha) = doc_sha.get(member.document_id.as_str())
+                && !sha.is_empty()
+            {
+                keys.push((*sha).to_owned());
+            }
+            for key in keys {
+                let entry = map.entry(key).or_default();
+                if !entry.iter().any(|(id, _)| *id == collection.id) {
+                    entry.push((collection.id.clone(), collection.name.clone()));
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Fetch the member's collections and build the item→collections map. Runs on
+/// the library job thread; a failure leaves the map empty so the Library still
+/// renders without tags.
+async fn fetch_item_collections(
+    session: Signal<Session>,
+) -> Result<(Vec<DocCollection>, ItemCollections), String> {
+    run_library_job(session, |client| {
+        let collections = client.list_collections()?;
+        let documents = client.list_indexed_documents().unwrap_or_default();
+        let mut memberships: HashMap<String, Vec<CollectionMember>> = HashMap::new();
+        for collection in &collections {
+            if let Ok(members) = client.list_collection_documents(&collection.id) {
+                memberships.insert(collection.id.clone(), members);
+            }
+        }
+        let map = build_item_collections(&collections, &documents, &memberships);
+        Ok((collections, map))
+    })
+    .await
 }
 
 /// Native file picker for library uploads. The library takes any file type up
@@ -371,6 +436,10 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
     let thumbs = use_signal(HashMap::<String, String>::new);
     let thumb_failed = use_signal(BTreeSet::<String>::new);
     let viewer = use_signal(|| Option::<ViewerState>::None);
+    // 0.75.4: document collections — the filter chips and the per-item tags.
+    let mut collections = use_signal(Vec::<DocCollection>::new);
+    let mut item_collections = use_signal(ItemCollections::new);
+    let mut collection_filter = use_signal(|| Option::<String>::None);
 
     let mut reload = move || {
         loading.set(true);
@@ -390,6 +459,17 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
         });
     };
     use_hook(reload);
+
+    // 0.75.4: load the collections and the item→collections map once on mount.
+    // A failure leaves them empty so the Library still renders without tags.
+    use_hook(move || {
+        spawn(async move {
+            if let Ok((colls, map)) = fetch_item_collections(session).await {
+                collections.set(colls);
+                item_collections.set(map);
+            }
+        });
+    });
 
     let upload = move |_| {
         let picked = pick_library_files();
@@ -441,11 +521,26 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
     };
 
     let today = today_date();
-    let shown: Vec<lib::LibraryItem> =
-        lib::view(&items.read(), tab(), date(), &query.read(), sort(), &today)
-            .into_iter()
-            .cloned()
-            .collect();
+    let shown: Vec<lib::LibraryItem> = {
+        let base: Vec<lib::LibraryItem> =
+            lib::view(&items.read(), tab(), date(), &query.read(), sort(), &today)
+                .into_iter()
+                .cloned()
+                .collect();
+        // 0.75.4: narrow to the picked collection, when one is active.
+        match collection_filter() {
+            None => base,
+            Some(ref coll_id) => {
+                let map = item_collections.read();
+                base.into_iter()
+                    .filter(|item| {
+                        map.get(&item.id)
+                            .is_some_and(|colls| colls.iter().any(|(id, _)| id == coll_id))
+                    })
+                    .collect()
+            }
+        }
+    };
     let images: Vec<lib::LibraryItem> = shown
         .iter()
         .filter(|item| is_image(item))
@@ -510,6 +605,18 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
             "Checking OneDrive mirror status.".to_owned(),
         ),
     };
+    // 0.75.4: an owned snapshot of item id → collection names, so the cards and
+    // rows can show their tags without holding a signal read across the rsx!.
+    let coll_names: HashMap<String, Vec<String>> = item_collections
+        .read()
+        .iter()
+        .map(|(id, colls)| {
+            (
+                id.clone(),
+                colls.iter().map(|(_, name)| name.clone()).collect(),
+            )
+        })
+        .collect();
 
     rsx! {
         div { class: "pane library-page",
@@ -609,6 +716,36 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
                     }
                 }
             }
+            // 0.75.4: collection filter chips, above the grid. Only shown when
+            // the member has collections; "All" clears the filter.
+            if !collections().is_empty() {
+                div { class: "library-chips library-collection-chips", role: "group", "aria-label": "Filter by collection",
+                    button {
+                        r#type: "button",
+                        class: if collection_filter().is_none() { "chip-toggle on" } else { "chip-toggle" },
+                        "aria-pressed": if collection_filter().is_none() { "true" } else { "false" },
+                        onclick: move |_| collection_filter.set(None),
+                        "All"
+                    }
+                    for coll in collections() {
+                        {
+                            let is_active = collection_filter().as_deref() == Some(coll.id.as_str());
+                            let onclick_id = coll.id.clone();
+                            rsx! {
+                                button {
+                                    key: "{coll.id}",
+                                    r#type: "button",
+                                    class: if is_active { "chip-toggle on" } else { "chip-toggle" },
+                                    "aria-pressed": if is_active { "true" } else { "false" },
+                                    title: "{coll.description}",
+                                    onclick: move |_| collection_filter.set(Some(onclick_id.clone())),
+                                    "{coll.name}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(msg) = error() {
                 div { class: "banner err", role: "alert", span { class: "grow", "{msg}" } }
             }
@@ -644,6 +781,7 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
                                             && item.size_bytes.is_none_or(|size| size <= MAX_THUMBNAIL_IMAGE_BYTES),
                                         attaching,
                                         error,
+                                        collection_names: coll_names.get(&item.id).cloned().unwrap_or_default(),
                                     }
                                 }
                             }
@@ -671,6 +809,16 @@ pub fn LibraryView(session: Signal<Session>) -> Element {
                                     span { class: "library-meta",
                                         if item.generated() { "Made by bots" } else { "Uploaded" }
                                         " \u{b7} {item.day()}"
+                                    }
+                                    // 0.75.4: collection tags.
+                                    if let Some(names) = coll_names.get(&item.id)
+                                        && !names.is_empty()
+                                    {
+                                        span { class: "library-tags",
+                                            for name in names {
+                                                span { key: "{name}", class: "collection-tag", "{name}" }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -720,6 +868,8 @@ fn LibraryCard(
     fetch_thumb: bool,
     attaching: Signal<Option<String>>,
     error: Signal<Option<String>>,
+    /// 0.75.4: the names of the collections this item belongs to.
+    collection_names: Vec<String>,
 ) -> Element {
     let item_image = is_image(&item);
     let thumb_url = thumbs.read().get(&item.id).cloned();
@@ -784,6 +934,14 @@ fn LibraryCard(
                     span { class: "library-meta", "{chat}" }
                 } else {
                     span { class: "library-meta", "{humanize_label(&item.tool)}" }
+                }
+                // 0.75.4: collection tags.
+                if !collection_names.is_empty() {
+                    span { class: "library-tags",
+                        for name in &collection_names {
+                            span { key: "{name}", class: "collection-tag", "{name}" }
+                        }
+                    }
                 }
             }
             div { class: "library-card-actions",

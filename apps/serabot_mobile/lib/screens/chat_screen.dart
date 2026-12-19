@@ -8,6 +8,7 @@ import '../app_state.dart';
 import '../chat_controller.dart';
 import '../chat_models.dart';
 import '../chat_scroll.dart';
+import '../collections_models.dart';
 import '../device.dart';
 import '../markdown.dart';
 import '../models.dart';
@@ -196,6 +197,19 @@ class _ChatScreenState extends State<ChatScreen> {
       showDragHandle: true,
       isScrollControlled: true,
       builder: (_) => ModelSheet(chat: chat),
+    );
+  }
+
+  /// Opens the verifiable source quote behind a `[cite:...]` handle (0.75.4).
+  Future<void> _openCitation(CitationHandle handle) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => CitationSheet(
+        client: widget.app.client,
+        handle: handle,
+      ),
     );
   }
 
@@ -677,6 +691,7 @@ class _ChatScreenState extends State<ChatScreen> {
               bot: chat.streamingBot,
             ),
             app: widget.app,
+            onCitationTap: _openCitation,
           );
         }
         final msgIdx = i - prefixCount;
@@ -703,6 +718,7 @@ class _ChatScreenState extends State<ChatScreen> {
           message: m,
           app: widget.app,
           pinned: chat.isPinned(m.id),
+          onCitationTap: _openCitation,
           onPin: m.id.startsWith('local-') ? null : () => chat.togglePin(m),
           onBranch: m.id.startsWith('local-')
               ? null
@@ -784,6 +800,7 @@ class MessageBubble extends StatelessWidget {
     this.onPin,
     this.onBranch,
     this.onAttachment,
+    this.onCitationTap,
   });
 
   final ChatMessage message;
@@ -792,6 +809,7 @@ class MessageBubble extends StatelessWidget {
   final VoidCallback? onPin;
   final VoidCallback? onBranch;
   final void Function(AttachmentInfo)? onAttachment;
+  final void Function(CitationHandle)? onCitationTap;
 
   @override
   Widget build(BuildContext context) {
@@ -827,7 +845,7 @@ class MessageBubble extends StatelessWidget {
           if (message.content.isNotEmpty)
             mine
                 ? SelectableText(message.content)
-                : MarkdownText(message.content),
+                : MarkdownText(message.content, onCitationTap: onCitationTap),
           for (final a in message.attachments)
             Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -2095,6 +2113,200 @@ class FilesSheet extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Verifiable source quote behind a `[cite:<doc_id>:<chunk_idx>]` handle
+/// (`GET /v1/documents/{id}/chunks/{idx}`, 0.75.4): the chunk text with its
+/// preceding/following context, the page number, the document title and a
+/// truncated SHA-256 fingerprint of the source document.
+class CitationSheet extends StatefulWidget {
+  const CitationSheet({
+    super.key,
+    required this.client,
+    required this.handle,
+  });
+
+  final ApiClient client;
+  final CitationHandle handle;
+
+  @override
+  State<CitationSheet> createState() => _CitationSheetState();
+}
+
+class _CitationSheetState extends State<CitationSheet> {
+  bool _loading = true;
+  String? _error;
+  ChunkContext? _chunk;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final chunk = await widget.client.documentChunk(
+        widget.handle.documentId,
+        widget.handle.chunkIdx,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _chunk = chunk;
+        _error = chunk == null
+            ? 'This source chunk was not found on the server.'
+            : null;
+        _loading = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _error = e.messageForUser();
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final chunk = _chunk;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Text('Source citation', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 12),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_error != null)
+              ErrorBanner(_error!, onRetry: _load)
+            else if (chunk != null) ...[
+              Text(chunk.documentTitle, style: theme.textTheme.titleSmall),
+              const SizedBox(height: 4),
+              Text(
+                [
+                  if (chunk.page > 0) 'Page ${chunk.page}',
+                  'Chunk ${chunk.chunkIdx + 1} of ${chunk.totalChunks}',
+                ].join(' \u00b7 '),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border(
+                    left: BorderSide(color: scheme.primary, width: 3),
+                  ),
+                ),
+                child: SelectableText(
+                  chunk.text,
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
+              if (chunk.precedingText.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Preceding context',
+                  style: theme.textTheme.labelMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  chunk.precedingText,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if (chunk.followingText.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Following context',
+                  style: theme.textTheme.labelMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  chunk.followingText,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              _CitationMetaRow(label: 'Document', value: chunk.documentId),
+              _CitationMetaRow(
+                label: 'SHA-256',
+                value: chunk.documentSha256.isEmpty
+                    ? 'Not recorded'
+                    : _truncatedSha256(chunk.documentSha256),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One label/value line in the citation sheet.
+class _CitationMetaRow extends StatelessWidget {
+  const _CitationMetaRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 72,
+            child: Text(label, style: theme.textTheme.bodySmall),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: theme.textTheme.bodySmall,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The first 16 hex characters of a SHA-256 followed by an ellipsis: enough
+/// to recognize the source fingerprint without filling the sheet.
+String _truncatedSha256(String hash) {
+  final h = hash.trim();
+  if (h.isEmpty || h.length <= 20) {
+    return h;
+  }
+  return '${h.substring(0, 16)}…';
 }
 
 class _PlanCard extends StatelessWidget {

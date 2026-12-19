@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::ui::{Icon, human_provider};
 use crate::ui_bot_health::BotHealthCard;
 use crate::ui_job_search::JobSearchCard;
-use crate::ui_ops::{AlertsCard, BackupsCard, CostsCard};
+use crate::ui_ops::{AlertsCard, BackupsCard, CostsCard, StorageHealthCard};
 use crate::ui_usage_insights::UsageInsights;
 use crate::ui_widgets::{LevelChip, StatusChip};
 
@@ -951,6 +951,7 @@ pub fn UsagePage(session: Signal<Session>) -> Element {
                                 CostsCard { session, is_admin }
                                 if is_admin {
                                     BackupsCard { session }
+                                    StorageHealthCard { session }
                                 }
                             }
                         }

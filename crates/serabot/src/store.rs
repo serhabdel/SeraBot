@@ -100,6 +100,11 @@ const MIGRATION_58: &str = include_str!("../migrations/0058_custom_tools_and_mcp
 const MIGRATION_59: &str =
     include_str!("../migrations/0059_boundaries_learning_and_routine_guard.sql");
 const MIGRATION_60: &str = include_str!("../migrations/0060_risk_freeze_evals_and_http_cache.sql");
+const MIGRATION_61: &str = include_str!("../migrations/0061_routine_pipelines.sql");
+const MIGRATION_62: &str = include_str!("../migrations/0062_doc_collections.sql");
+const MIGRATION_63: &str = include_str!("../migrations/0063_triage_and_delivery.sql");
+const MIGRATION_64: &str = include_str!("../migrations/0064_budget_policy.sql");
+const MIGRATION_65: &str = include_str!("../migrations/0065_workspace_bundles.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -1258,6 +1263,57 @@ impl Store {
             }
             connection.execute_batch(MIGRATION_60)?;
             connection.pragma_update(None, "user_version", 60)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 61 {
+            connection.execute_batch(MIGRATION_61)?;
+            for (col, ddl) in [
+                (
+                    "parent_hash",
+                    "ALTER TABLE conversation_artifacts ADD COLUMN parent_hash TEXT;",
+                ),
+                (
+                    "produced_by_run_id",
+                    "ALTER TABLE conversation_artifacts ADD COLUMN produced_by_run_id TEXT;",
+                ),
+            ] {
+                let present: bool = connection
+                    .prepare(&format!(
+                        "SELECT 1 FROM pragma_table_info('conversation_artifacts') WHERE name = '{col}'"
+                    ))?
+                    .exists([])?;
+                if !present {
+                    connection.execute_batch(ddl)?;
+                }
+            }
+            connection.pragma_update(None, "user_version", 61)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 62 {
+            connection.execute_batch(MIGRATION_62)?;
+            connection.pragma_update(None, "user_version", 62)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 63 {
+            let has_triage: bool = connection
+                .prepare(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'triage_items'",
+                )?
+                .exists([])?;
+            if !has_triage {
+                connection.execute_batch(MIGRATION_63)?;
+            }
+            connection.pragma_update(None, "user_version", 63)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 64 {
+            connection.execute_batch(MIGRATION_64)?;
+            connection.pragma_update(None, "user_version", 64)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 65 {
+            connection.execute_batch(MIGRATION_65)?;
+            connection.pragma_update(None, "user_version", 65)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
@@ -6935,6 +6991,7 @@ impl Store {
                  updated_at = excluded.updated_at",
             params![id, user_id, slash, title.trim(), body, bot_name, now],
         )?;
+        drop(connection);
         self.get_prompt_template(user_id, &slash)?
             .ok_or_else(|| SeraError::Internal("upserted prompt template missing".into()))
     }
@@ -8874,6 +8931,7 @@ impl Store {
                 now
             ],
         )?;
+        drop(connection);
         self.get_safety_eval_case(user_id, &id)?
             .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
     }
@@ -8912,6 +8970,7 @@ impl Store {
         if affected == 0 {
             return Err(SeraError::NotFound(format!("safety eval case {id}")));
         }
+        drop(connection);
         self.get_safety_eval_case(user_id, id)?
             .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
     }
@@ -8946,6 +9005,7 @@ impl Store {
         if affected == 0 {
             return Err(SeraError::NotFound(format!("safety eval case {id}")));
         }
+        drop(connection);
         self.get_safety_eval_case(user_id, id)?
             .ok_or_else(|| SeraError::Internal("safety eval case disappeared".into()))
     }
@@ -9779,7 +9839,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -9844,7 +9904,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -9918,7 +9978,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -10007,7 +10067,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -10138,7 +10198,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -10293,7 +10353,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.
@@ -12774,7 +12834,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 60);
+        assert_eq!(version, 65);
 
         let alice = store
             .create_user("sub-59-a", "a59@example.example", "Alice")

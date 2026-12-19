@@ -560,6 +560,57 @@ pub fn budget_level(spent: f64, budget: f64) -> Option<u8> {
     }
 }
 
+/// Record one model call's route ROI metrics (0.75.4, pillar 4): tokens,
+/// a latency sample and the estimated cost, attributed to the bot — and to
+/// the routine when the turn came from a scheduled run. Daily rows
+/// aggregate per (user, bot, routine); see `store_budget_policy.rs`.
+///
+/// Observability only: callers log and swallow errors so a metrics gap
+/// never fails a turn. Plan sign-ins record zero cost, like `cost_report`.
+#[allow(clippy::too_many_arguments)]
+pub fn record_turn_route_roi(
+    store: &Store,
+    user_id: &str,
+    bot_name: &str,
+    routine_name: &str,
+    provider: &str,
+    model: &str,
+    kind: &str,
+    plan: bool,
+    usage: &crate::llm::Usage,
+    latency_ms: u64,
+) -> Result<()> {
+    let cost_cents = if plan {
+        0
+    } else {
+        let prices = store.model_prices()?;
+        find_price(&prices, provider, model)
+            .or_else(|| find_price(&prices, kind, model))
+            .map(|price| {
+                (price.usd(
+                    usage.prompt_tokens as i64,
+                    usage.cached_tokens as i64,
+                    usage.completion_tokens as i64,
+                ) * 100.0)
+                    .round() as i64
+            })
+            .unwrap_or(0)
+    };
+    store.record_route_roi_sample(&crate::store_budget_policy::RouteRoiSample {
+        user_id: user_id.to_owned(),
+        bot_name: bot_name.to_owned(),
+        routine_name: routine_name.to_owned(),
+        cache_read_tokens: usage.cached_tokens as i64,
+        // The wire Usage folds cache creation into prompt tokens
+        // (Anthropic), so cache writes are not separately visible yet; the
+        // column stays so a wire that reports them can fill it in.
+        cache_write_tokens: 0,
+        total_tokens: usage.total_tokens as i64,
+        latency_ms: latency_ms.min(i64::MAX as u64) as i64,
+        cost_cents,
+    })
+}
+
 /// Tokens as millions with two decimals ("1.25M"); small counts keep three.
 pub fn millions(tokens: f64) -> String {
     if tokens < 0.01 && tokens > 0.0 {
@@ -788,5 +839,63 @@ mod tests {
         );
         assert_eq!(usd(0.01234), "$0.0123");
         assert_eq!(usd(12.345), "$12.35");
+    }
+
+    #[test]
+    fn budget_route_roi_recording_prices_tokens_and_attributes_routine() {
+        let store = Store::open_in_memory(8).unwrap();
+        let admin = store.admin_user_id().unwrap();
+        store
+            .set_model_prices(&[ModelPrice {
+                provider: "p".into(),
+                model: "m".into(),
+                input_per_m: 3.0,
+                output_per_m: 15.0,
+                cached_per_m: Some(0.3),
+            }])
+            .unwrap();
+        // 1M uncached input + 1M cached + 1M output = 3 + 0.3 + 15 = $18.30.
+        let usage = crate::llm::Usage {
+            prompt_tokens: 1_000_000,
+            completion_tokens: 1_000_000,
+            total_tokens: 3_000_000,
+            cached_tokens: 1_000_000,
+        };
+        record_turn_route_roi(
+            &store,
+            &admin,
+            "main",
+            "morning_brief",
+            "p",
+            "m",
+            "p",
+            false,
+            &usage,
+            420,
+        )
+        .unwrap();
+        // A plan call records zero cost.
+        record_turn_route_roi(&store, &admin, "main", "", "p", "m", "p", true, &usage, 100)
+            .unwrap();
+        let since = (Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+        let rows = store.route_roi_rows(&admin, &since).unwrap();
+        assert_eq!(rows.len(), 2);
+        let routine = rows
+            .iter()
+            .find(|row| row.routine_name == "morning_brief")
+            .unwrap();
+        assert_eq!(routine.bot_name, "main");
+        assert_eq!(routine.cache_read_tokens, 1_000_000);
+        assert_eq!(routine.total_tokens, 3_000_000);
+        assert_eq!(routine.cost_cents, 1_830);
+        assert_eq!(routine.latency_samples, vec![420]);
+        let interactive = rows.iter().find(|row| row.routine_name.is_empty()).unwrap();
+        assert_eq!(interactive.cost_cents, 0, "plan calls cost nothing");
+        // Another member sees none of it.
+        let member = store
+            .create_user("subject-roi", "roi@example.example", "R")
+            .unwrap()
+            .id;
+        assert!(store.route_roi_rows(&member, &since).unwrap().is_empty());
     }
 }

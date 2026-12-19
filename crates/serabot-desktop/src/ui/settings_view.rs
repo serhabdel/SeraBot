@@ -781,6 +781,7 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                         super::approvals::ApprovalsView { session }
                         crate::ui_boundaries::BoundaryRulesCard { session }
                         crate::ui_evals::SafetyEvalsCard { session }
+                        crate::ui_triage::TriageCard { session }
                     }
                     if sel == SettingsSection::Members && is_admin {
                         crate::ui_members::MembersView { session }

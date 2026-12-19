@@ -5070,7 +5070,55 @@ impl Tool for MailSendTool {
         let mut all_rcpts = Vec::with_capacity(to.len() + cc.len());
         all_rcpts.extend(to.iter().cloned());
         all_rcpts.extend(cc.iter().cloned());
+
+        // Pillar 3 (0.75.4): idempotent delivery ledger. The key is deterministic
+        // (user + channel + destination + content), so a retried send that already
+        // succeeded is recognised and skipped instead of duplicated. This runs
+        // after approval and never alters the approval flow; it is only active
+        // when a store is present (the production registration path).
+        let delivery_destination = all_rcpts.join(",");
+        let delivery_content = format!("{subject}\n{raw_body}");
+        let idem_key = self.store.as_ref().map(|_| {
+            crate::triage::idempotency_key(
+                &context.user_id,
+                crate::triage::CHANNEL_MAIL,
+                &delivery_destination,
+                &delivery_content,
+            )
+        });
+        if let (Some(store), Some(key)) = (self.store.as_ref(), idem_key.as_ref())
+            && let Ok(Some(entry)) = store.check_idempotency(&context.user_id, key)
+            && entry.status == crate::triage::DELIVERY_SENT
+        {
+            return Ok(ToolOutput {
+                content: format!(
+                    "Already sent to {} (idempotent retry skipped): \"{}\"",
+                    delivery_destination,
+                    clip(&subject, 120)
+                ),
+                data: Some(json!({
+                    "already_sent": true,
+                    "to": to,
+                    "cc": cc,
+                    "subject": subject,
+                    "idempotency_key": key,
+                })),
+                ..ToolOutput::default()
+            });
+        }
+
         smtp_send(&creds, &envelope_from, &all_rcpts, &message).await?;
+
+        if let (Some(store), Some(key)) = (self.store.as_ref(), idem_key.as_ref()) {
+            // Best-effort: a ledger write failure must never fail a sent mail.
+            let _ = store.record_delivery(
+                &context.user_id,
+                key,
+                crate::triage::CHANNEL_MAIL,
+                &delivery_destination,
+                crate::triage::DELIVERY_SENT,
+            );
+        }
         let risk_suffix = if risk_notes.is_empty() {
             String::new()
         } else {

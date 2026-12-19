@@ -60,7 +60,9 @@ mod bots;
 mod boundaries;
 mod browser;
 mod browser_live;
+mod budget;
 mod cards;
+mod collections;
 mod composio;
 mod connectors;
 mod conversations;
@@ -89,6 +91,7 @@ mod prompts;
 mod provider_accounts;
 mod provider_quota;
 mod relay;
+mod routine_pipelines;
 mod routines;
 mod settings;
 mod skills;
@@ -98,9 +101,11 @@ mod tasks;
 #[cfg(test)]
 mod tests;
 mod traces;
+mod triage;
 mod vault;
 mod whatsapp_link;
 mod workflows;
+mod workspace;
 
 use accounts::*;
 use admin::*;
@@ -1024,7 +1029,12 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/audio/speak", post(audio_speak))
         .merge(documents::routes())
         .merge(boundaries::routes())
+        .merge(budget::routes())
         .merge(evals::routes())
+        .merge(routine_pipelines::routes())
+        .merge(collections::routes())
+        .merge(triage::routes())
+        .merge(workspace::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,
         ));

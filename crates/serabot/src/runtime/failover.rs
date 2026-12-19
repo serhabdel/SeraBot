@@ -283,6 +283,21 @@ impl Runtime {
                     Some(self.gateway.policy().version()),
                     Some(&details),
                 )?;
+                // 0.75.4 (pillar 4): count the failover on today's route ROI
+                // row for the bot — and the routine, when the turn came from
+                // a scheduled run. Observability only; never fails the turn.
+                let roi_routine = call
+                    .task_id
+                    .and_then(|task_id| {
+                        self.store
+                            .routine_name_for_task(call.user, task_id)
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                let _ =
+                    self.store
+                        .record_route_roi_failover(call.user, call.bot, &roi_routine);
                 self.store
                     .append_event(call.user, "route_switched", &details)?;
                 self.store.append_event(
