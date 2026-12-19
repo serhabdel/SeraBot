@@ -723,3 +723,117 @@ class TurnLimitsConfig {
   final bool overridden;
 }
 
+/// One row of the unified cross-channel triage lane (`GET /v1/triage`,
+/// Pillar 3 `0.75.4`). Fields match the server's `TriageItem` serialization.
+class TriageItem {
+  const TriageItem({
+    required this.id,
+    this.channel = '',
+    this.sourceId = '',
+    this.subject = '',
+    this.snippet = '',
+    this.urgency = 'standard',
+    this.status = 'open',
+    this.dueAt,
+    this.createdAt = 0,
+  });
+
+  factory TriageItem.fromJson(Map<String, dynamic> json) {
+    return TriageItem(
+      id: json['id']?.toString() ?? '',
+      channel: json['channel']?.toString() ?? '',
+      sourceId: json['source_id']?.toString() ?? '',
+      subject: json['subject']?.toString() ?? '',
+      snippet: json['snippet']?.toString() ?? '',
+      urgency: json['urgency']?.toString() ?? 'standard',
+      status: json['status']?.toString() ?? 'open',
+      dueAt: (json['due_at'] as num?)?.toInt(),
+      createdAt: (json['created_at'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String id;
+  final String channel;
+  final String sourceId;
+  final String subject;
+  final String snippet;
+  final String urgency;
+  final String status;
+  final int? dueAt;
+  final int createdAt;
+}
+
+/// The aggregated triage feed: items plus per-urgency counts.
+class TriageFeed {
+  const TriageFeed({
+    this.items = const [],
+    this.critical = 0,
+    this.elevated = 0,
+    this.standard = 0,
+    this.total = 0,
+  });
+
+  factory TriageFeed.fromJson(Map<String, dynamic> json) {
+    final rows = json['items'];
+    final counts = json['counts'];
+    int countOf(String key) {
+      if (counts is Map<String, dynamic>) {
+        return (counts[key] as num?)?.toInt() ?? 0;
+      }
+      return 0;
+    }
+
+    return TriageFeed(
+      items: rows is List
+          ? rows
+                .whereType<Map<String, dynamic>>()
+                .map(TriageItem.fromJson)
+                .toList()
+          : const [],
+      critical: countOf('critical'),
+      elevated: countOf('elevated'),
+      standard: countOf('standard'),
+      total: (json['total'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final List<TriageItem> items;
+  final int critical;
+  final int elevated;
+  final int standard;
+  final int total;
+}
+
+/// One wait-for-reply tracker (`GET /v1/triage/trackers`).
+class WaitReplyTracker {
+  const WaitReplyTracker({
+    required this.id,
+    this.channel = '',
+    this.sourceId = '',
+    this.messageId = '',
+    this.dueAt = 0,
+    this.status = 'watching',
+    this.createdAt = 0,
+  });
+
+  factory WaitReplyTracker.fromJson(Map<String, dynamic> json) {
+    return WaitReplyTracker(
+      id: json['id']?.toString() ?? '',
+      channel: json['channel']?.toString() ?? '',
+      sourceId: json['source_id']?.toString() ?? '',
+      messageId: json['message_id']?.toString() ?? '',
+      dueAt: (json['due_at'] as num?)?.toInt() ?? 0,
+      status: json['status']?.toString() ?? 'watching',
+      createdAt: (json['created_at'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String id;
+  final String channel;
+  final String sourceId;
+  final String messageId;
+  final int dueAt;
+  final String status;
+  final int createdAt;
+}
+

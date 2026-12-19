@@ -3133,6 +3133,62 @@ class ApiClient {
     return SafetyEvalSuiteReport.fromJson(json);
   }
 
+  /// `GET /v1/triage` (Pillar 3, `0.75.4`): unified cross-channel triage feed,
+  /// sorted by urgency then deadline.
+  Future<TriageFeed> listTriage() async {
+    final json = await _request('GET', ['v1', 'triage']);
+    return TriageFeed.fromJson(json);
+  }
+
+  /// `POST /v1/triage/{id}/snooze` (Pillar 3, `0.75.4`): hide an item until it
+  /// wakes. Returns the updated item.
+  Future<TriageItem> snoozeTriageItem(
+    String id, {
+    int durationSeconds = 3600,
+  }) async {
+    _checkId(id);
+    final json = await _request(
+      'POST',
+      ['v1', 'triage', id, 'snooze'],
+      body: {'duration_seconds': durationSeconds},
+    );
+    final raw = json['item'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return TriageItem.fromJson(raw);
+  }
+
+  /// `POST /v1/triage/{id}/archive` (Pillar 3, `0.75.4`): remove an item from
+  /// the active lane. Returns the updated item.
+  Future<TriageItem> archiveTriageItem(String id) async {
+    _checkId(id);
+    final json = await _request(
+      'POST',
+      ['v1', 'triage', id, 'archive'],
+      body: const {},
+    );
+    final raw = json['item'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return TriageItem.fromJson(raw);
+  }
+
+  /// `GET /v1/triage/trackers` (Pillar 3, `0.75.4`): active wait-for-reply
+  /// trackers.
+  Future<List<WaitReplyTracker>> listTriageTrackers() async {
+    final json = await _request('GET', ['v1', 'triage', 'trackers']);
+    final rows = json['trackers'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(WaitReplyTracker.fromJson)
+        .toList();
+  }
+
   /// `GET /v1/standing-grants` (`0.75.3`).
   Future<List<StandingGrant>> listStandingGrants({int limit = 100}) async {
     final json = await _request(

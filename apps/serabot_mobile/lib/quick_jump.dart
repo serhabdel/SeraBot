@@ -22,6 +22,7 @@ import 'screens/prompts_screen.dart';
 import 'screens/skill_proposals_screen.dart';
 import 'screens/today_screen.dart';
 import 'screens/tools_studio_screen.dart';
+import 'screens/triage_screen.dart';
 import 'screens/usage_insights_screen.dart';
 import 'theme.dart';
 
@@ -431,6 +432,14 @@ class _QuickJumpSheetState extends State<QuickJumpSheet> {
         searchText: 'Guardrail Evals safety test bench policy boundary dry-run',
         icon: Icons.verified_user_outlined,
         onSelect: () => _pushScreen(EvalsScreen(app: widget.app)),
+      ),
+      _JumpEntry(
+        id: 'screen-triage',
+        title: 'Triage',
+        subtitle: 'Inbox · Unified Mail, WhatsApp & Telegram lane',
+        searchText: 'Triage inbox unified mail whatsapp telegram urgency snooze archive',
+        icon: Icons.inbox_outlined,
+        onSelect: () => _pushScreen(TriageScreen(app: widget.app)),
       ),
       _JumpEntry(
         id: 'screen-jobs',

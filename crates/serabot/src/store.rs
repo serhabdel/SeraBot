@@ -102,6 +102,7 @@ const MIGRATION_59: &str =
 const MIGRATION_60: &str = include_str!("../migrations/0060_risk_freeze_evals_and_http_cache.sql");
 const MIGRATION_61: &str = include_str!("../migrations/0061_routine_pipelines.sql");
 const MIGRATION_62: &str = include_str!("../migrations/0062_doc_collections.sql");
+const MIGRATION_63: &str = include_str!("../migrations/0063_triage_and_delivery.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -1289,6 +1290,16 @@ impl Store {
         if version < 62 {
             connection.execute_batch(MIGRATION_62)?;
             connection.pragma_update(None, "user_version", 62)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 63 {
+            let has_triage: bool = connection
+                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'triage_items'")?
+                .exists([])?;
+            if !has_triage {
+                connection.execute_batch(MIGRATION_63)?;
+            }
+            connection.pragma_update(None, "user_version", 63)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
