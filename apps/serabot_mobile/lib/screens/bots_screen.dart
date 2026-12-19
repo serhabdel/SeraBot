@@ -4,6 +4,7 @@ import '../abilities.dart';
 import '../api_client.dart';
 import '../app_state.dart';
 import '../chat_models.dart';
+import '../collections_models.dart';
 import '../device.dart';
 import '../models.dart';
 import '../widgets.dart';
@@ -146,7 +147,9 @@ class _NameDialogState extends State<_NameDialog> {
 }
 
 /// Name, picture, instructions, model and abilities of one bot
-/// (`GET/PUT /v1/bots/{id}`, `PUT /v1/bots/{id}/avatar`).
+/// (`GET/PUT /v1/bots/{id}`, `PUT /v1/bots/{id}/avatar`), plus its document
+/// collection assignments (0.75.4: `GET/PUT /v1/collections/{id}/bots/{bot}`,
+/// `POST /v1/collections/{id}/bots/{bot}/remove`).
 class BotSettingsScreen extends StatefulWidget {
   const BotSettingsScreen({
     super.key,
@@ -178,6 +181,14 @@ class _BotSettingsScreenState extends State<BotSettingsScreen> {
   bool _saving = false;
   String? _error;
   int _avatarTick = 0;
+  /// Null while unknown or when the server predates collections (404): the
+  /// Collections section hides. Empty means the user has no collections yet.
+  List<DocCollection>? _collections;
+  /// Assigned collection id -> strict flag, for this bot.
+  Map<String, bool> _collectionAssignments = {};
+  bool _collectionsLoading = false;
+  String? _collectionsError;
+  final Set<String> _busyCollections = {};
 
   @override
   void initState() {
@@ -229,6 +240,113 @@ class _BotSettingsScreenState extends State<BotSettingsScreen> {
           _error = e.messageForUser();
           _loading = false;
         });
+      }
+    }
+    if (mounted && _detail != null) {
+      await _loadCollections();
+    }
+  }
+
+  /// The user's collections and this bot's assignments (0.75.4). The bot is
+  /// keyed by its id slug, the name the fleet knows it by (e.g. `main`).
+  Future<void> _loadCollections() async {
+    setState(() {
+      _collectionsLoading = true;
+      _collectionsError = null;
+    });
+    try {
+      final collections = await widget.app.client.collections();
+      if (collections == null) {
+        // Older server without the collections routes: hide the section.
+        if (mounted) {
+          setState(() {
+            _collections = null;
+            _collectionsLoading = false;
+          });
+        }
+        return;
+      }
+      var assignments = const <BotCollectionAssignment>[];
+      if (collections.isNotEmpty) {
+        // The server ignores the collection id on this route and returns every
+        // assignment of the bot; the path still requires one collection id.
+        assignments = await widget.app.client.botCollectionAssignments(
+          collections.first.id,
+          widget.botId,
+        );
+      }
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _collections = collections;
+        _collectionAssignments = {
+          for (final a in assignments) a.collectionId: a.strict,
+        };
+        _collectionsLoading = false;
+      });
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _collectionsError = e.messageForUser();
+          _collectionsLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _setCollectionAssigned(DocCollection c, bool assign) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busyCollections.add(c.id));
+    try {
+      if (assign) {
+        final assignment = await widget.app.client.assignBotCollection(
+          c.id,
+          widget.botId,
+          strict: _collectionAssignments[c.id] ?? false,
+        );
+        if (!mounted) {
+          return;
+        }
+        setState(() => _collectionAssignments[c.id] = assignment.strict);
+      } else {
+        await widget.app.client.removeBotCollection(c.id, widget.botId);
+        if (!mounted) {
+          return;
+        }
+        setState(() => _collectionAssignments.remove(c.id));
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busyCollections.remove(c.id));
+      }
+    }
+  }
+
+  Future<void> _setCollectionStrict(DocCollection c, bool strict) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busyCollections.add(c.id));
+    try {
+      final assignment = await widget.app.client.assignBotCollection(
+        c.id,
+        widget.botId,
+        strict: strict,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() => _collectionAssignments[c.id] = assignment.strict);
+    } on ApiException catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busyCollections.remove(c.id));
       }
     }
   }
@@ -417,6 +535,72 @@ class _BotSettingsScreenState extends State<BotSettingsScreen> {
                         title: Text(a.label),
                         subtitle: Text(a.needs == null ? a.hint : '${a.hint}\nNeeds ${a.needs}.'),
                       ),
+                    if (_collections != null || _collectionsError != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'Collections',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Indexed document collections this bot can search.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      if (_collectionsLoading)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: LinearProgressIndicator(),
+                        ),
+                      if (_collectionsError != null) ...[
+                        const SizedBox(height: 6),
+                        ErrorBanner(
+                          _collectionsError!,
+                          onRetry: _loadCollections,
+                        ),
+                      ],
+                      if (!_collectionsLoading &&
+                          _collectionsError == null &&
+                          _collections != null &&
+                          _collections!.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: Text('No collections yet.'),
+                        ),
+                      for (final c in _collections ?? const <DocCollection>[]) ...[
+                        CheckboxListTile(
+                          key: Key('bot-collection-${c.id}'),
+                          value: _collectionAssignments.containsKey(c.id),
+                          onChanged: _busyCollections.contains(c.id)
+                              ? null
+                              : (v) => _setCollectionAssigned(c, v ?? false),
+                          title: Text(c.name),
+                          subtitle: Text(
+                            c.description.isNotEmpty
+                                ? c.description
+                                : '${c.documentCount} documents',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (_collectionAssignments.containsKey(c.id))
+                          SwitchListTile(
+                            key: Key('bot-collection-strict-${c.id}'),
+                            dense: true,
+                            contentPadding: const EdgeInsets.only(
+                              left: 32,
+                              right: 16,
+                            ),
+                            value: _collectionAssignments[c.id] ?? false,
+                            onChanged: _busyCollections.contains(c.id)
+                                ? null
+                                : (v) => _setCollectionStrict(c, v),
+                            title: const Text('Strict'),
+                            subtitle: const Text(
+                              'Only search inside assigned collections.',
+                            ),
+                          ),
+                      ],
+                    ],
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
                       child: Text(

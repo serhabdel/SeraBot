@@ -533,3 +533,56 @@
   color: var(--label-3);
 }
 
+/* Bot settings "Collections" multi-select (0.75.4). Rows reuse .cap-copy /
+   .cap-label / .cap-hint / .switch; these add the row layout, the assign
+   checkbox and the strict toggle. */
+.collection-section .hint {
+  margin: 0;
+}
+
+.collection-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.collection-row:last-child {
+  border-bottom: 0;
+}
+
+.collection-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.collection-check:disabled {
+  cursor: default;
+}
+
+.collection-row .cap-copy {
+  flex: 1;
+}
+
+.collection-strict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  cursor: pointer;
+}
+
+.collection-strict .switch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.collection-row .spinner {
+  flex: none;
+}
+

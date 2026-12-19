@@ -403,6 +403,8 @@ fn BotForm(session: Signal<Session>, id: String) -> Element {
                 // pinned Save bar, instead of floating under it.
                 MemoryRefreshCard { session, id: id.clone() }
                 SkillsSection { session, id: id.clone() }
+                // 0.75.4: document collections this bot may search.
+                crate::ui_bots::CollectionAssignments { key: "{id}", session, bot: id.clone() }
                 AdvancedSection { session, id: id.clone() }
                 LifecycleSection { session, id: id.clone() }
             }

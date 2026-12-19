@@ -111,6 +111,7 @@ pub const SHARED_TOOLS: &[&str] = &[
     // documents, whatever its stored list says.
     "document_index",
     "rag_search",
+    "extract_structured",
     "project_list",
     "project_create",
     "project_file",

@@ -688,6 +688,9 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
     let brand = Arc::new(Brand::load(config.path(&config.render.brand_file))?);
     let mut registry = ToolRegistry::default();
     registry.register(RagSearchTool::new(retriever, 20))?;
+    registry.register(serabot::extract_structured::ExtractStructuredTool::new(
+        store.clone(),
+    ))?;
     registry.register(DeckBuildTool::new(
         brand,
         artifacts.clone(),
