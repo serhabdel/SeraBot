@@ -1360,3 +1360,238 @@ fn RouteRow(session: Signal<Session>, view: RouteRowView, hydrated: bool) -> Ele
         }
     }
 }
+
+// ---------------------------------------------------- collections (0.75.4) --
+
+/// Run one collections API job on a dedicated thread, like the library
+/// window's jobs, so a slow request never blocks the UI.
+async fn run_collections_job<T, F>(session: Signal<Session>, job: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&serabot_desktop::ApiClient) -> Result<T, serabot_desktop::ApiError> + Send + 'static,
+{
+    let Some(creds) = session.read().credentials.clone() else {
+        return Err("Not signed in.".to_owned());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Err(err) = std::thread::Builder::new()
+        .name("serabot-collections".into())
+        .spawn(move || {
+            let res = serabot_desktop::ApiClient::new(creds.endpoint.clone(), creds.token.clone())
+                .and_then(|client| job(&client))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        })
+    {
+        return Err(format!("Could not start request thread: {err}"));
+    }
+    rx.await
+        .map_err(|_| "Request thread exited unexpectedly.".to_owned())?
+}
+
+/// One row of the bot's collections multi-select: the collection, whether it
+/// is assigned to the bot, and its `strict` flag.
+#[derive(Clone, Debug, PartialEq)]
+struct CollectionRow {
+    id: String,
+    name: String,
+    description: String,
+    assigned: bool,
+    strict: bool,
+}
+
+/// Load the member's collections and the bot's current assignments into `rows`.
+fn load_collection_rows(
+    session: Signal<Session>,
+    bot: String,
+    mut rows: Signal<Vec<CollectionRow>>,
+    mut loading: Signal<bool>,
+    mut error: Signal<Option<String>>,
+) {
+    loading.set(true);
+    spawn(async move {
+        let res = run_collections_job(session, move |client| {
+            let collections = client.list_collections()?;
+            // The server answers this route with every assignment of the bot
+            // (the collection id in the path is not used to filter), so one
+            // call lists them all. With no collections there are none either.
+            let assignments = match collections.first() {
+                Some(first) => client.list_bot_collections(&first.id, &bot)?,
+                None => Vec::new(),
+            };
+            Ok((collections, assignments))
+        })
+        .await;
+        loading.set(false);
+        match res {
+            Ok((collections, assignments)) => {
+                let next = collections
+                    .iter()
+                    .map(|collection| {
+                        let assignment = assignments
+                            .iter()
+                            .find(|a| a.collection_id == collection.id);
+                        CollectionRow {
+                            id: collection.id.clone(),
+                            name: collection.name.clone(),
+                            description: collection.description.clone(),
+                            assigned: assignment.is_some(),
+                            strict: assignment.is_some_and(|a| a.strict),
+                        }
+                    })
+                    .collect();
+                rows.set(next);
+                error.set(None);
+            }
+            Err(msg) => error.set(Some(msg)),
+        }
+    });
+}
+
+/// Assign or remove one collection for the bot, or flip its `strict` flag,
+/// then reload the rows from the server.
+#[allow(clippy::too_many_arguments)]
+fn mutate_collection_assignment(
+    session: Signal<Session>,
+    bot: String,
+    collection_id: String,
+    assign: bool,
+    strict: bool,
+    mut busy: Signal<Option<String>>,
+    mut error: Signal<Option<String>>,
+    rows: Signal<Vec<CollectionRow>>,
+    loading: Signal<bool>,
+) {
+    busy.set(Some(collection_id.clone()));
+    error.set(None);
+    spawn(async move {
+        let cid = collection_id.clone();
+        let bot_for_api = bot.clone();
+        let res = run_collections_job(session, move |client| {
+            if assign {
+                client.assign_bot_collection(&cid, &bot_for_api, strict)
+            } else {
+                client.remove_bot_collection(&cid, &bot_for_api)
+            }
+        })
+        .await;
+        busy.set(None);
+        match res {
+            Ok(()) => load_collection_rows(session, bot, rows, loading, error),
+            Err(msg) => error.set(Some(msg)),
+        }
+    });
+}
+
+/// The "Collections" section of the bot settings (0.75.4): a multi-select list
+/// of the member's collections. Each row has an assign checkbox and a `strict`
+/// toggle; `strict` restricts the bot's retrieval to only its assigned
+/// collections. Changes save immediately through the collections routes.
+#[component]
+pub fn CollectionAssignments(session: Signal<Session>, bot: String) -> Element {
+    let mut session = session;
+    let mut rows = use_signal(Vec::<CollectionRow>::new);
+    let mut loading = use_signal(|| true);
+    let mut busy = use_signal(|| Option::<String>::None);
+    let mut error = use_signal(|| Option::<String>::None);
+
+    // Load on mount; the parent keys this section by bot id, so switching bots
+    // remounts it and reloads.
+    let bot_mount = bot.clone();
+    use_hook(move || load_collection_rows(session, bot_mount, rows, loading, error));
+
+    let busy_id = busy();
+    let rows_snapshot = rows();
+    let show_empty = !loading() && rows_snapshot.is_empty();
+
+    rsx! {
+        div { class: "bot-form-group collection-section",
+            h3 { class: "bot-form-group-title", "Collections" }
+            p { class: "hint",
+                "Collections group your indexed documents. Assign one to let this bot search it. Strict limits the bot to only its assigned collections."
+            }
+            if loading() {
+                p { class: "hint", role: "status", "Loading collections\u{2026}" }
+            } else if show_empty {
+                p { class: "hint", "No collections yet." }
+            } else {
+                div { class: "cap-list",
+                    for row in rows_snapshot.iter() {
+                        {
+                            let row_strict = row.strict;
+                            let row_busy = busy_id.as_deref() == Some(row.id.as_str());
+                            let disable_all = busy_id.is_some();
+                            // Each `move` handler needs its own clones of the
+                            // collection id and bot name; sharing one pair
+                            // would move them into the first closure only.
+                            let assign_cid = row.id.clone();
+                            let assign_bot = bot.clone();
+                            let strict_cid = row.id.clone();
+                            let strict_bot = bot.clone();
+                            rsx! {
+                                div { key: "{row.id}", class: "collection-row",
+                                    input {
+                                        class: "collection-check",
+                                        r#type: "checkbox",
+                                        checked: row.assigned,
+                                        disabled: disable_all,
+                                        "aria-label": "Assign collection {row.name} to this bot",
+                                        onchange: move |event| {
+                                            mutate_collection_assignment(
+                                                session,
+                                                assign_bot.clone(),
+                                                assign_cid.clone(),
+                                                event.checked(),
+                                                row_strict,
+                                                busy,
+                                                error,
+                                                rows,
+                                                loading,
+                                            );
+                                        },
+                                    }
+                                    span { class: "cap-copy",
+                                        span { class: "cap-label", "{row.name}" }
+                                        if !row.description.is_empty() {
+                                            span { class: "cap-hint", "{row.description}" }
+                                        }
+                                    }
+                                    label { class: "collection-strict",
+                                        span { class: "cap-hint", "Strict" }
+                                        input {
+                                            class: "switch",
+                                            r#type: "checkbox",
+                                            role: "switch",
+                                            checked: row.strict,
+                                            disabled: !row.assigned || disable_all,
+                                            "aria-label": "Strict retrieval for {row.name}",
+                                            onchange: move |event| {
+                                                mutate_collection_assignment(
+                                                    session,
+                                                    strict_bot.clone(),
+                                                    strict_cid.clone(),
+                                                    true,
+                                                    event.checked(),
+                                                    busy,
+                                                    error,
+                                                    rows,
+                                                    loading,
+                                                );
+                                            },
+                                        }
+                                    }
+                                    if row_busy {
+                                        span { class: "spinner", role: "status" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(msg) = error() {
+                div { class: "banner err", role: "alert", span { class: "grow", "{msg}" } }
+            }
+        }
+    }
+}

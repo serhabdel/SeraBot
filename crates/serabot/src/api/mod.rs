@@ -61,6 +61,7 @@ mod boundaries;
 mod browser;
 mod browser_live;
 mod cards;
+mod collections;
 mod composio;
 mod connectors;
 mod conversations;
@@ -1025,6 +1026,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(documents::routes())
         .merge(boundaries::routes())
         .merge(evals::routes())
+        .merge(collections::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,
         ));

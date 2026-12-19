@@ -2,10 +2,13 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'collections_models.dart';
+
 /// Small, dependency-free markdown for chat replies: headings, bullet and
-/// numbered lists, quotes, fenced code, **bold**, *italic*, `code` and
-/// [links](https://...). Model output is untrusted: nothing is executed and a
-/// link is only copied to the clipboard on tap, never opened.
+/// numbered lists, quotes, fenced code, **bold**, *italic*, `code`,
+/// [links](https://...) and `[cite:<doc_id>:<chunk_idx>]` citation handles
+/// (0.75.4). Model output is untrusted: nothing is executed and a link is
+/// only copied to the clipboard on tap, never opened.
 enum MdBlockKind { paragraph, heading, bullet, number, quote, code, hand }
 
 class MdBlock {
@@ -89,16 +92,19 @@ List<MdBlock> parseMarkdownBlocks(String source) {
 }
 
 class MdInline {
-  const MdInline(this.text, {this.bold = false, this.italic = false, this.code = false, this.link});
+  const MdInline(this.text, {this.bold = false, this.italic = false, this.code = false, this.link, this.citation});
   final String text;
   final bool bold;
   final bool italic;
   final bool code;
   final String? link;
+  /// A parsed `[cite:<doc_id>:<chunk_idx>]` handle (0.75.4); null for
+  /// ordinary text and for malformed handles, which render as plain text.
+  final CitationHandle? citation;
 }
 
 final _inlineRe = RegExp(
-  r'(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\s][^*\n]*\*)|(\[[^\]\n]+\]\(https?://[^)\s]+\))',
+  r'(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\s][^*\n]*\*)|(\[cite:[^\]\n]+\])|(\[[^\]\n]+\]\(https?://[^)\s]+\))',
 );
 
 List<MdInline> parseInline(String s) {
@@ -115,6 +121,10 @@ List<MdInline> parseInline(String s) {
       out.add(MdInline(t.substring(2, t.length - 2), bold: true));
     } else if (m.group(4) != null) {
       out.add(MdInline(t.substring(1, t.length - 1), italic: true));
+    } else if (m.group(5) != null) {
+      // [cite:<doc_id>:<chunk_idx>] (0.75.4): a well-formed handle becomes a
+      // citation inline; a malformed one keeps its raw text.
+      out.add(MdInline(t, citation: parseCitationHandle(t)));
     } else {
       final close = t.indexOf('](');
       out.add(MdInline(t.substring(1, close),
@@ -129,9 +139,13 @@ List<MdInline> parseInline(String s) {
 }
 
 class MarkdownText extends StatelessWidget {
-  const MarkdownText(this.data, {super.key, this.style});
+  const MarkdownText(this.data, {super.key, this.style, this.onCitationTap});
   final String data;
   final TextStyle? style;
+
+  /// Taps on `[cite:<doc_id>:<chunk_idx>]` handles (0.75.4). When null the
+  /// handles render as plain text, exactly as before citations existed.
+  final void Function(CitationHandle handle)? onCitationTap;
 
   @override
   Widget build(BuildContext context) {
@@ -231,7 +245,16 @@ class MarkdownText extends StatelessWidget {
           backgroundColor: scheme.surfaceContainerHighest,
         );
       }
-      if (p.link != null) {
+      final citation = p.citation;
+      if (citation != null && onCitationTap != null) {
+        spans.add(WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: _CitationChip(
+            handle: citation,
+            onTap: () => onCitationTap!(citation),
+          ),
+        ));
+      } else if (p.link != null) {
         final url = p.link!;
         s = s.copyWith(
           color: scheme.primary,
@@ -255,5 +278,59 @@ class MarkdownText extends StatelessWidget {
       }
     }
     return Text.rich(TextSpan(children: spans, style: base));
+  }
+}
+
+/// A tappable `[cite:<doc_id>:<chunk_idx>]` handle rendered inline in a chat
+/// reply (0.75.4). The chip carries a quote glyph and the truncated document
+/// id with the chunk ordinal; the tap opens the verifiable source quote.
+class _CitationChip extends StatelessWidget {
+  const _CitationChip({required this.handle, required this.onTap});
+
+  final CitationHandle handle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final docId = handle.documentId;
+    final short = docId.length <= 12 ? docId : '${docId.substring(0, 12)}…';
+    return Semantics(
+      button: true,
+      label: 'Citation from ${handle.documentId}, chunk ${handle.chunkIdx}',
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+        child: Material(
+          color: scheme.secondaryContainer,
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.format_quote,
+                    size: 12,
+                    color: scheme.onSecondaryContainer,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    '$short:${handle.chunkIdx}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

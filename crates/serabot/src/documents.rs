@@ -1646,6 +1646,132 @@ fn windows_hidden(_entry: &std::fs::DirEntry) -> bool {
     false
 }
 
+// ── OCR & chunk quality diagnostics (0.75.4, Pillar 2) ──────────────────────
+
+/// A page flagged as low-density (little extractable text — possibly a scanned
+/// image page that OCR missed or only partially read).
+pub const LOW_DENSITY_PAGE_CHARS: usize = 40;
+
+/// Per-page quality telemetry for one indexed document.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct PageQuality {
+    pub page: i64,
+    /// Characters of extractable text on this page.
+    pub char_count: i64,
+    /// Chunks on this page.
+    pub chunk_count: i64,
+    /// True when the page has very little text — a likely scanned/image page.
+    pub low_density: bool,
+}
+
+/// Quality report for one indexed document: per-page telemetry plus aggregate
+/// coverage metrics used to flag scanned or poorly-OCR'd documents.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct DocumentQualityReport {
+    pub document_id: String,
+    pub title: String,
+    pub status: String,
+    pub total_pages: i64,
+    pub total_chunks: i64,
+    pub total_chars: i64,
+    /// Average characters per page (over pages that have any chunk).
+    pub avg_chars_per_page: f64,
+    /// Pages with fewer than [`LOW_DENSITY_PAGE_CHARS`] characters.
+    pub low_density_pages: i64,
+    /// Ratio of low-density pages to total pages (0.0–1.0).
+    pub low_density_ratio: f64,
+    /// True when a third or more of the pages are low-density — the document
+    /// is likely scanned and may need OCR re-indexing.
+    pub likely_scanned: bool,
+    pub pages: Vec<PageQuality>,
+}
+
+/// Compute the OCR & chunk quality report for one of the acting user's indexed
+/// documents. UID-scoped: returns `NotFound` for another user's document.
+pub fn document_quality_report(
+    store: &Store,
+    user_id: &str,
+    document_id: &str,
+) -> Result<DocumentQualityReport> {
+    let connection = store.connection()?;
+    let doc = connection
+        .query_row(
+            "SELECT id, title, status, pages FROM documents WHERE id = ?1 AND user_id = ?2",
+            rusqlite::params![document_id, user_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| SeraError::NotFound(format!("document {document_id}")))?;
+
+    let mut stmt = connection.prepare(
+        "SELECT page, COUNT(*) AS chunk_count,
+                SUM(LENGTH(text)) AS char_count
+         FROM chunks WHERE document_id = ?1
+         GROUP BY page ORDER BY page ASC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![document_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+        ))
+    })?;
+
+    let mut pages = Vec::new();
+    let mut total_chunks: i64 = 0;
+    let mut total_chars: i64 = 0;
+    let mut low_density_pages: i64 = 0;
+    for row in rows {
+        let (page, chunk_count, char_count) = row?;
+        let low_density = char_count < LOW_DENSITY_PAGE_CHARS as i64;
+        if low_density {
+            low_density_pages += 1;
+        }
+        total_chunks += chunk_count;
+        total_chars += char_count;
+        pages.push(PageQuality {
+            page,
+            char_count,
+            chunk_count,
+            low_density,
+        });
+    }
+
+    let total_pages = doc.3.unwrap_or(pages.len() as i64).max(pages.len() as i64);
+    let pages_with_chunks = pages.len() as i64;
+    let avg_chars_per_page = if pages_with_chunks > 0 {
+        total_chars as f64 / pages_with_chunks as f64
+    } else {
+        0.0
+    };
+    let low_density_ratio = if total_pages > 0 {
+        low_density_pages as f64 / total_pages as f64
+    } else {
+        0.0
+    };
+
+    Ok(DocumentQualityReport {
+        document_id: doc.0,
+        title: doc.1,
+        status: doc.2,
+        total_pages,
+        total_chunks,
+        total_chars,
+        avg_chars_per_page,
+        low_density_pages,
+        low_density_ratio,
+        likely_scanned: total_pages > 0 && low_density_ratio >= 0.34,
+        pages,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

@@ -19,6 +19,9 @@ pub(super) fn Shell(session: Signal<Session>) -> Element {
     // The topbar switcher, its History button, and the sidebar's "All chats..."
     // entry share this flag.
     let mut history_open = use_context_provider(|| ChatHistoryOpen(Signal::new(false)));
+    // 0.75.4: the citation source drawer. A tapped `[cite:...]` chip sets this;
+    // the CitationDrawer below reads it.
+    use_context_provider(|| CitationOpen(Signal::new(None)));
     let active_conv_for_history = session.read().conversation.clone();
     let mut prev_conv_for_history = use_signal(|| active_conv_for_history.clone());
     if *prev_conv_for_history.peek() != active_conv_for_history {
@@ -166,6 +169,8 @@ pub(super) fn Shell(session: Signal<Session>) -> Element {
             }
             crate::ui_files::PreviewDock { session }
             BrowserDock { session }
+            // 0.75.4: the citation source-quote drawer (hidden until a chip is tapped).
+            CitationDrawer { session }
             {match overlay() {
                 Overlay::NewConversation => rsx! {
                     NewConversationSheet { session, overlay }

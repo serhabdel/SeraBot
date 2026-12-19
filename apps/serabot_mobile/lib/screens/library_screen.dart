@@ -4,6 +4,7 @@ import '../api_client.dart';
 import '../app_state.dart';
 import '../bot_library_models.dart';
 import '../chat_models.dart';
+import '../collections_models.dart';
 import '../device.dart';
 import '../models.dart';
 import '../preview_pane.dart';
@@ -17,6 +18,10 @@ import 'chat_screen.dart';
 /// (All / Made by bots / Uploaded), search bar, Grid/List toggle, authenticated
 /// thumbnails + full-screen `InteractiveViewer`, PPTX/XLSX preview sheet, PDF
 /// preview, Share, and upload via `file_picker` showing OneDrive mirror status.
+///
+/// 0.75.4: a collections filter row (`GET /v1/collections` + per-collection
+/// `GET /v1/collections/{id}/documents`) filters the items to one collection,
+/// and item cards show the tags of the collections they belong to.
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
     super.key,
@@ -46,6 +51,10 @@ const _globalTabs = <LibraryKind>[
 const _maxLibraryUploadBytes = 100 * 1024 * 1024;
 const _artifactPreviewExts = {'pdf', 'docx', 'md', 'markdown', 'csv', 'txt'};
 
+/// How many collections' member lists are fetched for tagging/filtering in
+/// one refresh; far above any realistic per-user collection count.
+const _maxCollectionMemberFetches = 24;
+
 class _LibraryScreenState extends State<LibraryScreen> {
   static _LibraryViewMode _savedViewMode = _LibraryViewMode.list;
   final _search = TextEditingController();
@@ -62,6 +71,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String _query = '';
   String _today = todayUtcDay();
   late final DeviceActions _device;
+  /// Null when the server predates collections (404): the filter row hides.
+  List<DocCollection>? _collections;
+  /// Selected collection id; null is the "All" chip.
+  String? _collectionFilter;
+  /// Library item id -> ids of the collections the item belongs to.
+  Map<String, Set<String>> _itemCollections = {};
+  /// Collection id -> display name, for the tags on item cards.
+  Map<String, String> _collectionNames = {};
 
   @override
   void initState() {
@@ -100,6 +117,69 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _error = e.messageForUser();
         _loading = false;
       });
+      return;
+    }
+    await _loadCollections();
+  }
+
+  /// Collections filter row + item tags (0.75.4). Best-effort on top of the
+  /// library itself: a failure here never covers the library in an error,
+  /// it just leaves the filter row hidden (or as it was).
+  Future<void> _loadCollections() async {
+    try {
+      final collections = await widget.app.client.collections();
+      if (!mounted) {
+        return;
+      }
+      if (collections == null || collections.isEmpty) {
+        setState(() {
+          _collections = collections;
+          _collectionFilter = null;
+          _itemCollections = {};
+          _collectionNames = {};
+        });
+        return;
+      }
+      // The indexed documents give the member ids a content hash and a title
+      // to match Library items against; without them the title match remains.
+      List<IndexedDocument> documents = const [];
+      try {
+        documents = await widget.app.client.documents();
+      } on ApiException {
+        documents = const [];
+      }
+      final membersEntries = await Future.wait(
+        collections.take(_maxCollectionMemberFetches).map((c) async {
+          try {
+            return MapEntry(
+              c.id,
+              await widget.app.client.collectionDocuments(c.id),
+            );
+          } on ApiException {
+            return MapEntry(c.id, const <CollectionMember>[]);
+          }
+        }),
+      );
+      if (!mounted) {
+        return;
+      }
+      final names = {for (final c in collections) c.id: c.name};
+      setState(() {
+        _collections = collections;
+        _collectionNames = names;
+        _itemCollections = matchLibraryItemsToCollections(
+          items: _items.where((i) => !_deletedIds.contains(i.id)).toList(),
+          collections: collections,
+          membersByCollection: Map.fromEntries(membersEntries),
+          documentsById: {for (final d in documents) d.id: d},
+        );
+        final filter = _collectionFilter;
+        if (filter != null && !names.containsKey(filter)) {
+          _collectionFilter = null;
+        }
+      });
+    } on ApiException {
+      // Keep whatever collections state we already had.
     }
   }
 
@@ -194,7 +274,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
         conversationTitle: i.conversationTitle,
       );
     }).toList();
-    return libraryView(active, kind: _kind, query: _query);
+    final base = libraryView(active, kind: _kind, query: _query);
+    final filter = _collectionFilter;
+    if (filter == null) {
+      return base;
+    }
+    return base
+        .where((i) => _itemCollections[i.id]?.contains(filter) ?? false)
+        .toList();
+  }
+
+  /// Display names of the collections [item] belongs to, for the card tags.
+  List<String> _tagsFor(BotLibraryItem item) {
+    final ids = _itemCollections[item.id];
+    if (ids == null || ids.isEmpty) {
+      return const [];
+    }
+    return [
+      for (final id in ids)
+        if (_collectionNames[id] != null) _collectionNames[id]!,
+    ];
   }
 
   Future<void> _shareItem(BotLibraryItem item) async {
@@ -561,6 +660,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
               ],
             ),
+            if (_collections != null && _collections!.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  FilterChip(
+                    key: const Key('library-collection-all'),
+                    label: const Text('All'),
+                    selected: _collectionFilter == null,
+                    onSelected: (_) =>
+                        setState(() => _collectionFilter = null),
+                  ),
+                  for (final c in _collections!)
+                    FilterChip(
+                      key: Key('library-collection-${c.id}'),
+                      label: Text(c.name),
+                      selected: _collectionFilter == c.id,
+                      onSelected: (on) => setState(
+                        () => _collectionFilter = on ? c.id : null,
+                      ),
+                    ),
+                ],
+              ),
+            ],
             if (!_loading) ...[
               const SizedBox(height: 6),
               Row(
@@ -684,6 +809,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       item: item,
                       onTap: () => _openItem(item),
                       onShare: () => _shareItem(item),
+                      collectionTags: _tagsFor(item),
                     );
                   },
                 ),
@@ -700,6 +826,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     item: item,
                     onTap: () => _openItem(item),
                     onShare: () => _shareItem(item),
+                    collectionTags: _tagsFor(item),
                   ),
               ],
           ],
@@ -715,12 +842,14 @@ class _GlobalLibraryListTile extends StatelessWidget {
     required this.item,
     required this.onTap,
     required this.onShare,
+    this.collectionTags = const [],
   });
 
   final ApiClient client;
   final BotLibraryItem item;
   final VoidCallback onTap;
   final VoidCallback onShare;
+  final List<String> collectionTags;
 
   @override
   Widget build(BuildContext context) {
@@ -753,6 +882,17 @@ class _GlobalLibraryListTile extends StatelessWidget {
         children: [
           Text(detailLine, maxLines: 1, overflow: TextOverflow.ellipsis),
           Text(metaLine, maxLines: 1, overflow: TextOverflow.ellipsis),
+          if (collectionTags.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 2,
+                children: [
+                  for (final tag in collectionTags) _CollectionTag(tag),
+                ],
+              ),
+            ),
         ],
       ),
       trailing: Row(
@@ -776,12 +916,14 @@ class _GlobalLibraryGridCard extends StatelessWidget {
     required this.item,
     required this.onTap,
     required this.onShare,
+    this.collectionTags = const [],
   });
 
   final ApiClient client;
   final BotLibraryItem item;
   final VoidCallback onTap;
   final VoidCallback onShare;
+  final List<String> collectionTags;
 
   @override
   Widget build(BuildContext context) {
@@ -849,6 +991,17 @@ class _GlobalLibraryGridCard extends StatelessWidget {
                             color: scheme.onSurfaceVariant,
                           ),
                         ),
+                        if (collectionTags.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 4,
+                            runSpacing: 2,
+                            children: [
+                              for (final tag in collectionTags)
+                                _CollectionTag(tag),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -862,6 +1015,34 @@ class _GlobalLibraryGridCard extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A small collection name tag on a library item card (0.75.4).
+class _CollectionTag extends StatelessWidget {
+  const _CollectionTag(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: scheme.onSecondaryContainer,
         ),
       ),
     );

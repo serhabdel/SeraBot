@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'alerts_models.dart';
 import 'bot_library_models.dart';
 import 'chat_models.dart';
+import 'collections_models.dart';
 import 'costs_models.dart';
 import 'governance_models.dart';
 import 'jobs_models.dart';
@@ -3291,6 +3292,167 @@ class ApiClient {
       throw ApiException(ApiErrorKind.tooLarge);
     }
     return response.bodyBytes;
+  }
+
+  // ---- v0.75.4 document collections & verifiable citations (Pillar 2) ----
+
+  /// `GET /v1/collections`: the user's document collections. Null when the
+  /// server predates collections (404), so screens hide the feature instead
+  /// of showing an error.
+  Future<List<DocCollection>?> collections() async {
+    final json = await _requestOptional('GET', ['v1', 'collections']);
+    if (json == null) {
+      return null;
+    }
+    try {
+      return parseCollections(json);
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `GET /v1/documents`: the user's indexed RAG documents. Empty on older
+  /// servers answering 404; used to match Library items to collections by
+  /// content hash.
+  Future<List<IndexedDocument>> documents() async {
+    final json = await _requestOptional('GET', ['v1', 'documents']);
+    if (json == null) {
+      return const [];
+    }
+    try {
+      return parseIndexedDocuments(json);
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `GET /v1/collections/{id}/documents`: the members of one collection.
+  /// Empty when the collection or the route does not exist (404).
+  Future<List<CollectionMember>> collectionDocuments(String collectionId) async {
+    _checkId(collectionId);
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'collections', collectionId, 'documents'],
+    );
+    if (json == null) {
+      return const [];
+    }
+    try {
+      return parseCollectionMembers(json);
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `GET /v1/collections/{id}/bots/{bot_name}`: the bot's collection
+  /// assignments. The server ignores the collection id on this route and
+  /// returns every assignment of [botName]; [collectionId] is any one of the
+  /// user's collection ids, which the path requires. [botName] is the bot id
+  /// slug as the fleet knows it (e.g. `main`). Empty on 404.
+  Future<List<BotCollectionAssignment>> botCollectionAssignments(
+    String collectionId,
+    String botName,
+  ) async {
+    _checkId(collectionId);
+    _checkId(botName);
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'collections', collectionId, 'bots', botName],
+    );
+    if (json == null) {
+      return const [];
+    }
+    try {
+      return parseBotCollectionAssignments(json);
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `PUT /v1/collections/{id}/bots/{bot_name}` with `{"strict": bool}`:
+  /// assign a collection to a bot, or update the strict flag of an existing
+  /// assignment.
+  Future<BotCollectionAssignment> assignBotCollection(
+    String collectionId,
+    String botName, {
+    required bool strict,
+  }) async {
+    _checkId(collectionId);
+    _checkId(botName);
+    final json = await _request(
+      'PUT',
+      ['v1', 'collections', collectionId, 'bots', botName],
+      body: {'strict': strict},
+    );
+    final raw = json['assignment'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    try {
+      final assignment = BotCollectionAssignment.fromJson(raw);
+      if (assignment == null) {
+        throw ApiException(ApiErrorKind.invalidResponse);
+      }
+      return assignment;
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `POST /v1/collections/{id}/bots/{bot_name}/remove`: remove a bot
+  /// assignment. True when the server removed one.
+  Future<bool> removeBotCollection(String collectionId, String botName) async {
+    _checkId(collectionId);
+    _checkId(botName);
+    final json = await _request(
+      'POST',
+      ['v1', 'collections', collectionId, 'bots', botName, 'remove'],
+      body: const {},
+    );
+    return json['removed'] as bool? ?? true;
+  }
+
+  /// `GET /v1/documents/{id}/chunks/{idx}`: one chunk with its preceding and
+  /// following context, page number and the document's SHA-256 — the
+  /// verification endpoint behind `[cite:<doc_id>:<chunk_idx>]` handles.
+  /// Null when the chunk or the route does not exist (404).
+  Future<ChunkContext?> documentChunk(String documentId, int chunkIdx) async {
+    if (!validCitationDocId(documentId)) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Invalid document id.',
+      );
+    }
+    if (chunkIdx < 0) {
+      throw ApiException(
+        ApiErrorKind.validation,
+        detail: 'Invalid chunk index.',
+      );
+    }
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'documents', documentId, 'chunks', '$chunkIdx'],
+    );
+    if (json == null) {
+      return null;
+    }
+    final raw = json['chunk'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    try {
+      final chunk = ChunkContext.fromJson(raw);
+      if (chunk == null) {
+        throw ApiException(ApiErrorKind.invalidResponse);
+      }
+      return chunk;
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
   }
 }
 

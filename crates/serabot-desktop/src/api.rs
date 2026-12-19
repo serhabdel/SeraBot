@@ -2328,6 +2328,141 @@ pub struct LibraryUploadReply {
     pub onedrive: String,
 }
 
+// ------------------------------------------------------- collections (0.75.4) --
+// Document collections & verifiable inline citations (Pillar 2). Every route is
+// scoped to the acting user on the server; these types mirror the JSON the
+// server sends. All strings arrive bounded by the server, and are only ever
+// rendered as plain text nodes, never as HTML.
+
+/// One document collection (`GET /v1/collections`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct DocCollection {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub document_count: i64,
+}
+
+/// One document membership row inside a collection
+/// (`GET /v1/collections/{id}/documents`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct CollectionMember {
+    #[serde(default)]
+    pub collection_id: String,
+    #[serde(default)]
+    pub document_id: String,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub document_title: String,
+}
+
+/// One bot-to-collection assignment (`GET /v1/collections/{id}/bots/{bot}`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct BotCollectionAssignment {
+    #[serde(default)]
+    pub bot_name: String,
+    #[serde(default)]
+    pub collection_id: String,
+    #[serde(default)]
+    pub strict: bool,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub collection_name: String,
+}
+
+/// One indexed RAG document (`GET /v1/documents`). Its `sha256` is the content
+/// hash of the source file — the same hash a Library item carries as its `id`,
+/// which is how a library file is matched to its indexed document.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct IndexedDocument {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub pages: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub chunk_count: i64,
+}
+
+/// One chunk resolved for a citation (`GET /v1/documents/{id}/chunks/{idx}`),
+/// with its surrounding context, page number and the document's source hash so
+/// the quote can be verified against the original.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct DocumentChunk {
+    #[serde(default)]
+    pub document_id: String,
+    #[serde(default)]
+    pub document_title: String,
+    #[serde(default)]
+    pub document_sha256: String,
+    #[serde(default)]
+    pub chunk_id: String,
+    #[serde(default)]
+    pub chunk_idx: i64,
+    #[serde(default)]
+    pub page: i64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub preceding_text: String,
+    #[serde(default)]
+    pub following_text: String,
+    #[serde(default)]
+    pub total_chunks: i64,
+}
+
+/// `GET /v1/collections` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CollectionsReply {
+    #[serde(default)]
+    collections: Vec<DocCollection>,
+}
+
+/// `GET /v1/documents` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct IndexedDocumentsReply {
+    #[serde(default)]
+    documents: Vec<IndexedDocument>,
+}
+
+/// `GET /v1/collections/{id}/documents` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CollectionDocumentsReply {
+    #[serde(default)]
+    documents: Vec<CollectionMember>,
+}
+
+/// `GET /v1/collections/{id}/bots/{bot}` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct BotCollectionsReply {
+    #[serde(default)]
+    assignments: Vec<BotCollectionAssignment>,
+}
+
+/// `GET /v1/documents/{id}/chunks/{idx}` reply envelope.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct DocumentChunkReply {
+    #[serde(default)]
+    chunk: DocumentChunk,
+}
+
 /// One slide from `GET /v1/library/preview-doc` (0.74.9).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct LibraryDocSlide {
@@ -6631,6 +6766,115 @@ impl ApiClient {
         self.get(&["v1", "library"], &[])
     }
 
+    /// `GET /v1/collections`: the member's document collections (0.75.4).
+    pub fn list_collections(&self) -> Result<Vec<DocCollection>, ApiError> {
+        let reply: CollectionsReply = self.get(&["v1", "collections"], &[])?;
+        Ok(reply.collections)
+    }
+
+    /// `GET /v1/documents`: the member's indexed RAG documents (0.75.4). Used
+    /// to match a Library item (content hash) to its indexed document.
+    pub fn list_indexed_documents(&self) -> Result<Vec<IndexedDocument>, ApiError> {
+        let reply: IndexedDocumentsReply = self.get(&["v1", "documents"], &[])?;
+        Ok(reply.documents)
+    }
+
+    /// `GET /v1/collections/{id}/documents`: the documents in one collection.
+    pub fn list_collection_documents(
+        &self,
+        collection_id: &str,
+    ) -> Result<Vec<CollectionMember>, ApiError> {
+        check_scope_id(collection_id)?;
+        let reply: CollectionDocumentsReply =
+            self.get(&["v1", "collections", collection_id, "documents"], &[])?;
+        Ok(reply.documents)
+    }
+
+    /// `GET /v1/collections/{id}/bots/{bot}`: the bot's collection assignments
+    /// (0.75.4). The server answers with every assignment of the bot — the
+    /// collection id in the path is not used to filter — so one call lists them
+    /// all; `collection_id` only has to be a well-formed id.
+    pub fn list_bot_collections(
+        &self,
+        collection_id: &str,
+        bot_name: &str,
+    ) -> Result<Vec<BotCollectionAssignment>, ApiError> {
+        check_scope_id(collection_id)?;
+        check_bot_name(bot_name)?;
+        let reply: BotCollectionsReply =
+            self.get(&["v1", "collections", collection_id, "bots", bot_name], &[])?;
+        Ok(reply.assignments)
+    }
+
+    /// `PUT /v1/collections/{id}/bots/{bot}` body `{"strict": bool}`: assign a
+    /// collection to a bot, or flip its `strict` flag (0.75.4).
+    pub fn assign_bot_collection(
+        &self,
+        collection_id: &str,
+        bot_name: &str,
+        strict: bool,
+    ) -> Result<(), ApiError> {
+        check_scope_id(collection_id)?;
+        check_bot_name(bot_name)?;
+        #[derive(Serialize)]
+        struct Body {
+            strict: bool,
+        }
+        let _: serde_json::Value = self.request(
+            Method::PUT,
+            &["v1", "collections", collection_id, "bots", bot_name],
+            &[],
+            Some(&Body { strict }),
+        )?;
+        Ok(())
+    }
+
+    /// `POST /v1/collections/{id}/bots/{bot}/remove`: remove a bot's collection
+    /// assignment (0.75.4).
+    pub fn remove_bot_collection(
+        &self,
+        collection_id: &str,
+        bot_name: &str,
+    ) -> Result<(), ApiError> {
+        check_scope_id(collection_id)?;
+        check_bot_name(bot_name)?;
+        let _: serde_json::Value = self.request(
+            Method::POST,
+            &[
+                "v1",
+                "collections",
+                collection_id,
+                "bots",
+                bot_name,
+                "remove",
+            ],
+            &[],
+            None::<&()>,
+        )?;
+        Ok(())
+    }
+
+    /// `GET /v1/documents/{id}/chunks/{idx}`: one chunk with its preceding and
+    /// following context, page number and the document's SHA-256 source hash —
+    /// the verification endpoint behind `[cite:<doc_id>:<chunk_idx>]` handles
+    /// (0.75.4).
+    pub fn get_document_chunk(
+        &self,
+        document_id: &str,
+        chunk_idx: i64,
+    ) -> Result<DocumentChunk, ApiError> {
+        check_scope_id(document_id)?;
+        if chunk_idx < 0 {
+            return Err(ApiError::Validation("Invalid chunk index.".into()));
+        }
+        let idx = chunk_idx.to_string();
+        let reply: DocumentChunkReply = self.get(
+            &["v1", "documents", document_id, "chunks", idx.as_str()],
+            &[],
+        )?;
+        Ok(reply.chunk)
+    }
+
     /// `POST /v1/library/upload`: one library file (raw body, `X-Filename`).
     /// Any file type up to the 100 MB artifact limit; the server blocklist
     /// still applies to the name.
@@ -8928,6 +9172,33 @@ fn check_id(id: &str) -> Result<(), ApiError> {
             "IDs must be 1–128 ASCII letters, digits, underscores, colons or hyphens.",
         ))
     }
+}
+
+/// A bot name for the collection-assignment routes: the server only requires a
+/// non-empty name of at most 128 characters (it is a path segment, so the
+/// client percent-encodes it).
+fn check_bot_name(name: &str) -> Result<(), ApiError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 128 {
+        return Err(ApiError::Validation("Invalid bot name.".into()));
+    }
+    Ok(())
+}
+
+/// A document/collection id for the Pillar 2 routes (0.75.4). Mirrors the
+/// server's `validate_id`, which — unlike the older [`valid_id`] — also allows
+/// `.`; citation handles are parsed with the same alphabet, so the client must
+/// not reject an id the server would accept.
+fn check_scope_id(id: &str) -> Result<(), ApiError> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    {
+        return Err(ApiError::Validation("Invalid id.".into()));
+    }
+    Ok(())
 }
 
 /// The browser leg must be a plain HTTPS page. The console opens it in the
