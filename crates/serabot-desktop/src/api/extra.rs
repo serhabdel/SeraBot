@@ -1344,6 +1344,118 @@ impl ApiClient {
     }
 }
 
+// ------------------------------------------------------- triage (0.75.4) --
+
+/// One row of the unified cross-channel triage lane (`GET /v1/triage`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct TriageItemRecord {
+    pub id: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub source_id: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub snippet: String,
+    #[serde(default)]
+    pub urgency: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub due_at: Option<i64>,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct TriageCountsRecord {
+    #[serde(default)]
+    pub critical: usize,
+    #[serde(default)]
+    pub elevated: usize,
+    #[serde(default)]
+    pub standard: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct TriageFeedRecord {
+    #[serde(default)]
+    pub items: Vec<TriageItemRecord>,
+    #[serde(default)]
+    pub counts: TriageCountsRecord,
+    #[serde(default)]
+    pub total: usize,
+}
+
+/// One wait-for-reply tracker (`GET /v1/triage/trackers`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct WaitReplyTrackerRecord {
+    pub id: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub source_id: String,
+    #[serde(default)]
+    pub message_id: String,
+    #[serde(default)]
+    pub due_at: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Deserialize)]
+struct TriageItemEnvelope {
+    item: TriageItemRecord,
+}
+
+#[derive(Deserialize)]
+struct TriageTrackersEnvelope {
+    #[serde(default)]
+    trackers: Vec<WaitReplyTrackerRecord>,
+}
+
+impl ApiClient {
+    /// `GET /v1/triage` (0.75.4): the unified triage feed, sorted by urgency.
+    pub fn list_triage(&self) -> Result<TriageFeedRecord, ApiError> {
+        self.panel_json::<_, ()>(Method::GET, &["v1", "triage"], None)
+    }
+
+    /// `POST /v1/triage/{id}/snooze` (0.75.4): hide an item for `duration_seconds`.
+    pub fn snooze_triage_item(
+        &self,
+        id: &str,
+        duration_seconds: i64,
+    ) -> Result<TriageItemRecord, ApiError> {
+        #[derive(Serialize)]
+        struct Body {
+            duration_seconds: i64,
+        }
+        let env: TriageItemEnvelope = self.panel_json(
+            Method::POST,
+            &["v1", "triage", id, "snooze"],
+            Some(&Body { duration_seconds }),
+        )?;
+        Ok(env.item)
+    }
+
+    /// `POST /v1/triage/{id}/archive` (0.75.4): remove an item from the lane.
+    pub fn archive_triage_item(&self, id: &str) -> Result<TriageItemRecord, ApiError> {
+        let env: TriageItemEnvelope =
+            self.panel_json::<_, ()>(Method::POST, &["v1", "triage", id, "archive"], None)?;
+        Ok(env.item)
+    }
+
+    /// `GET /v1/triage/trackers` (0.75.4): list active wait-for-reply trackers.
+    pub fn list_triage_trackers(&self) -> Result<Vec<WaitReplyTrackerRecord>, ApiError> {
+        let env: TriageTrackersEnvelope =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "triage", "trackers"], None)?;
+        Ok(env.trackers)
+    }
+}
+
 #[cfg(test)]
 mod extra_overview_tests {
     use super::*;

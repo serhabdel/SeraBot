@@ -100,6 +100,9 @@ const MIGRATION_58: &str = include_str!("../migrations/0058_custom_tools_and_mcp
 const MIGRATION_59: &str =
     include_str!("../migrations/0059_boundaries_learning_and_routine_guard.sql");
 const MIGRATION_60: &str = include_str!("../migrations/0060_risk_freeze_evals_and_http_cache.sql");
+// Pillar 3 (0.75.4). Other pillars add 0061/0062 at the same spot; the
+// integrator orders them before this one at merge.
+const MIGRATION_63: &str = include_str!("../migrations/0063_triage_and_delivery.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -1258,6 +1261,18 @@ impl Store {
             }
             connection.execute_batch(MIGRATION_60)?;
             connection.pragma_update(None, "user_version", 60)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 63 {
+            // Idempotent even if a parallel pillar already created the tables:
+            // only run the DDL when the triage table is missing.
+            let has_triage: bool = connection
+                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'triage_items'")?
+                .exists([])?;
+            if !has_triage {
+                connection.execute_batch(MIGRATION_63)?;
+            }
+            connection.pragma_update(None, "user_version", 63)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.

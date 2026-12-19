@@ -98,6 +98,7 @@ mod tasks;
 #[cfg(test)]
 mod tests;
 mod traces;
+mod triage;
 mod vault;
 mod whatsapp_link;
 mod workflows;
@@ -1025,6 +1026,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(documents::routes())
         .merge(boundaries::routes())
         .merge(evals::routes())
+        .merge(triage::routes())
         .layer(RequestBodyLimitLayer::new(
             shared.config.server.body_limit_bytes,
         ));
