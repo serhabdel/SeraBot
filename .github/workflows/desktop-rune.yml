@@ -1,0 +1,84 @@
+name: desktop-rune
+
+# The Rune edition of the desktop (docs/specs/desktop-rune.md). It has its own
+# workspace and lockfile, so a problem in Rune never blocks the server or the
+# shipping desktop.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-rune-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: crates/serabot-desktop-rune
+
+env:
+  SERABOT_TEST_MODE: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/serabot-desktop-rune
+      - name: Shared logic matches the other desktop
+        working-directory: .
+        run: python3 scripts/check-desktop-sync.py
+      - run: cargo fmt -- --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - name: Software renderer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libxkbcommon0
+      - name: Draw every scene
+        run: |
+          cargo build --locked
+          mkdir -p snapshots
+          bin=target/debug/serabot-desktop-rune
+          "$bin" --list-scenes | while read -r scene _; do
+            "$bin" --scene "$scene" --snap "snapshots/$scene.png" --settle --size 1280x820
+          done
+          test -n "$(ls snapshots)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-rune-snapshots
+          path: crates/serabot-desktop-rune/snapshots
+          retention-days: 14
+
+  windows:
+    runs-on: windows-latest
+    env:
+      # Optional repository secret, the same prefill as the other desktop.
+      SERABOT_OWNER_API_URL: ${{ secrets.SERABOT_OWNER_API_URL }}
+      SERABOT_RELEASES_REPO: ${{ github.repository }}
+      SERABOT_BUILD_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/serabot-desktop-rune
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path target\release\serabot-desktop-rune.exe -DestinationPath "serabot-desktop-rune-$env:GITHUB_SHA-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: serabot-desktop-rune-${{ github.sha }}-windows-x64
+          path: crates/serabot-desktop-rune/serabot-desktop-rune-${{ github.sha }}-windows-x64.zip
+          retention-days: 14

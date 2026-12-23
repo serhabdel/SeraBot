@@ -282,6 +282,14 @@ impl Runtime {
         // the turn after it resumes.
         if let Some(turn_id) = self.task_turn_id(&task) {
             self.clear_stop(&turn_id);
+            // A parked turn resumes and may still need its PC screen; a turn
+            // that ended does not.
+            if !matches!(
+                outcome,
+                Ok(TurnOutcome::Suspended | TurnOutcome::Waiting { .. })
+            ) {
+                self.drop_screen(&user, &turn_id);
+            }
         }
         match outcome {
             Ok(TurnOutcome::Completed) => {

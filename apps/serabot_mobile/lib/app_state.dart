@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import 'api_client.dart';
 import 'chat_models.dart';
+import 'computer_models.dart';
 import 'models.dart';
 
 const _defaultIdle = eventIdleTimeout;
@@ -22,7 +23,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     this.eventDebounce = const Duration(milliseconds: 400),
     this.networkChanges,
     this.eventIdleTimeout = _defaultIdle,
+    this.now = DateTime.now,
   });
+
+  /// Clock for the computer session countdown. Tests replace it.
+  final DateTime Function() now;
 
   final ApiClient client;
   final Duration eventDebounce;
@@ -75,6 +80,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     refreshConversations();
     refreshBots();
     refreshApprovals();
+    refreshComputer();
     if (events) {
       WidgetsBinding.instance.addObserver(this);
       _observing = true;
@@ -129,6 +135,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _poke();
     refreshConversations();
     refreshApprovals();
+    refreshComputer();
     // Open chats reload their transcript and task state on this synthetic event.
     if (!_events.isClosed) {
       _events.add(const ServerEvent(0, 'resume', {}));
@@ -187,6 +194,80 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _notify();
     } on ApiException {
       // Keep the last known count.
+    }
+  }
+
+  // ---- computer control (0.75.5) ----
+
+  /// The live session on the member's PC, or null.
+  ComputerSession? computer;
+
+  /// The last read failed, so [computer] may be out of date.
+  bool computerStale = false;
+  bool computerStopping = false;
+  String? computerStopError;
+  int _computerGeneration = 0;
+
+  Future<void> refreshComputer() async {
+    final generation = ++_computerGeneration;
+    try {
+      final next = await client.computerSession(now: now());
+      if (generation != _computerGeneration) {
+        return;
+      }
+      computer = next;
+      computerStale = false;
+      if (next == null) {
+        computerStopError = null;
+      }
+    } on ApiException {
+      if (generation != _computerGeneration) {
+        return;
+      }
+      computerStale = computer != null;
+    }
+    _notify();
+  }
+
+  /// The countdown reached zero: drop the card and confirm with the server.
+  Future<void> expireComputer() async {
+    computer = null;
+    computerStopError = null;
+    _notify();
+    await refreshComputer();
+  }
+
+  /// The remote stop. Returns true when the session is over.
+  Future<bool> stopComputer() async {
+    if (computerStopping) {
+      return false;
+    }
+    computerStopping = true;
+    computerStopError = null;
+    // A read already in flight must not bring the session back.
+    _computerGeneration++;
+    _notify();
+    const onPc = 'On the PC, press Esc twice to stop it.';
+    try {
+      final stopped = await client.stopComputer();
+      if (stopped) {
+        _computerGeneration++;
+        computer = null;
+        computerStale = false;
+        return true;
+      }
+      await refreshComputer();
+      if (computer == null) {
+        return true;
+      }
+      computerStopError = 'The server did not stop it. Try again. $onPc';
+      return false;
+    } on ApiException catch (e) {
+      computerStopError = 'Could not stop it. ${e.messageForUser()} $onPc';
+      return false;
+    } finally {
+      computerStopping = false;
+      _notify();
     }
   }
 
@@ -289,6 +370,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         k == 'brief.delivered') {
       _debounce?.cancel();
       _debounce = Timer(eventDebounce, refreshConversations);
+    }
+    if (k == 'computer.session') {
+      refreshComputer();
     }
     if (k == 'approval' ||
         k.startsWith('approval.') ||

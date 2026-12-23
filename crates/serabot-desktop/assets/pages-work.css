@@ -2622,6 +2622,11 @@
   box-shadow: none;
 }
 
+.mail-search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
 .mail-search-input:focus {
   outline: none;
 }

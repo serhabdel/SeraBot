@@ -299,6 +299,13 @@ impl TelegramClient {
                 {"text": "Deny", "callback_data": format!("ap:deny:{}", approval.id)}
             ]]
         });
+        // A long approval (text a bot wants to type on the PC) is split, with
+        // the buttons under the last part, so all of it can be read first.
+        let mut parts = split_message(&text);
+        let text = parts.pop().unwrap_or_default();
+        for part in parts {
+            self.send_message_raw(chat_id, &part, None).await?;
+        }
         let response: TelegramResponse<Value> = self
             .http
             .post(self.url("sendMessage"))
@@ -347,7 +354,9 @@ impl TelegramClient {
     ) -> Result<()> {
         let text = format!(
             "Approval {label}\n\n{}\n\nTool: {}\nStatus: {}",
-            approval.summary, approval.tool, approval.state
+            truncate_chars(&approval.summary, 3000),
+            approval.tool,
+            approval.state
         );
         let response: TelegramResponse<Value> = self
             .http

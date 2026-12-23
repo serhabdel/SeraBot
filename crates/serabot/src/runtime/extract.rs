@@ -81,6 +81,8 @@ const UNTRUSTED_SOURCE_TOOLS: &[&str] = &[
 ];
 const UNTRUSTED_SOURCE_PREFIXES: &[&str] = &[
     "browser_",
+    // 0.75.5: anything can be on the PC's screen.
+    "pc_",
     "firecrawl_",
     "tavily_",
     "composio_",

@@ -77,10 +77,39 @@ addresses only, TLS end to end (the desktop only moves encrypted bytes),
 loopback CONNECT with a per-member token, audited per tunnel. Do not widen it
 (other hosts, LAN access, non-model traffic) without a new design.
 
+DeskDive computer control (0.75.5, `docs/specs/deskdive-computer-control.md`)
+is an approved exception to "no local-process runner", in the desktop apps
+only: the pinned [DeskDive](https://github.com/lymvista/DeskDive) release,
+checked by size and SHA-256 and installed by the member, lets one bot see or
+use this PC during a session the member starts at the PC (5, 15 or 30
+minutes, view or control). `pc_act` needs an approval every time (critical
+tier; no standing grant or YOLO bypasses it), frames live in memory only, and
+screen content is untrusted data. Mobile can watch the state and stop a
+session, never start one. Do not widen it (unattended starts, longer sessions,
+stored frames, other programs, server-side use) without a new design.
+
+There are two desktop apps (owner decision, 0.75.5,
+`docs/specs/desktop-rune.md`): `crates/serabot-desktop` (Dioxus, the shipping
+one) and `crates/serabot-desktop-rune` (the same app rewritten on
+[Rune](https://github.com/anomalyco/rune)). Both are maintained until the owner
+picks one. Shared logic is copied: a change to a UI-free module lands in both
+in the same commit (`python scripts/check-desktop-sync.py --copy`, enforced in
+CI), and a new screen or action ships in both. The Rune crate is its own
+workspace with its own `Cargo.lock`; its version follows the main one.
+
 Everything user-owned is UID-scoped — bots, skills, memory, documents,
 conversations, tasks, approvals, credentials, quotas. Store methods for
 user-owned rows always take the acting user's id; there is no unscoped path
 to user data.
+
+## UI work (owner decision, from 0.75.5)
+Use the `impeccable` skill (`.claude/skills/impeccable/`) for every UI change,
+on both desktops and on mobile. Read `PRODUCT.md` and `DESIGN.md` first, then
+the reference for the job (`layout`, `typeset`, `clarify`, `harden`, `polish`,
+`audit`, …); these screens are "operate" surfaces. `DESIGN.md` holds the
+tokens: change it together with `app.css`, `app/theme.rs` and the mobile theme.
+Do not run its launcher (`scripts/impeccable`): it downloads an engine binary
+that has not been reviewed. Read the context files directly instead.
 
 ## Build and verification
 Windows (MSVC + toolchain are installed but not on PATH):
@@ -89,6 +118,10 @@ Windows (MSVC + toolchain are installed but not on PATH):
 scripts\cargo-win.bat check --workspace --all-targets
 scripts\cargo-win.bat test --workspace --locked
 ```
+
+The Rune desktop is outside the workspace; run the same gate inside its folder
+(Rust 1.99 or newer). `cargo run -- --scene <name> --snap out.png --settle`
+draws a screen without a window.
 
 Linux (Ubuntu WSL):
 
@@ -108,7 +141,7 @@ Commit finished changes together with their tests in the same commit before endi
 - Start every work session by syncing with GitHub (`git fetch --all --prune` and `git pull --ff-only` on `main`) before touching code.
 - Work now ships as **patch batches** on top of the current minor: 0.74.1, 0.74.2, 0.74.3, … Most batches are fixes and polish to earlier releases.
 - Stay on the same minor until the owner explicitly says they are satisfied. Only then move to the next minor (for example 0.75.0). Never bump the minor on your own.
-- Each batch bumps the workspace version (`Cargo.toml`, `apps/serabot_mobile/pubspec.yaml`), adds `docs/release-<version>.md`, updates `tasks/todo.md`, and keeps `README.md` current.
+- Each batch bumps the workspace version (`Cargo.toml`, `crates/serabot-desktop-rune/Cargo.toml`, `apps/serabot_mobile/pubspec.yaml`), adds `docs/release-<version>.md`, updates `tasks/todo.md`, and keeps `README.md` current.
 - **Mobile ↔ Desktop parity (owner decision, from 0.75.2):** Always keep [`apps/serabot_mobile`](apps/serabot_mobile) aligned with [`crates/serabot-desktop`](crates/serabot-desktop) whenever shipping server-backed features (excluding PC-local-only tools such as ACP Claude Code, Desktop Network Relay, Local Folders, and local `rust-analyzer` LSP). Every new governance, workflow, studio, or bot-capability surface on Desktop ships in lockstep on Mobile.
 
 ## Security invariants

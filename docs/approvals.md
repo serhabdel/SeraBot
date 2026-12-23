@@ -33,6 +33,7 @@ or sends something to a third party that cannot be recalled. The list lives in
 | `custom_tool_save` / `custom_tool_delete` (0.75.0) | Creates, edits, or deletes reusable per-user `custom.<slug>` tools in Custom Tools Studio. |
 | Write-flagged `custom.<slug>` (`read_only = false`, 0.75.0) | Executes a user-defined Python script or outbound HTTPS webhook marked mutating/non-read-only. Always asks owner approval on every call (no standing `"always"` grant and no YOLO auto-approve). |
 | `routine_save` / `routine_toggle` / `routine_delete` (0.75.1) | Creates, updates, pauses/resumes, or deletes scheduled recurring routines (`routines` pack). |
+| `pc_act` (0.75.5) | Clicks, types, presses keys, scrolls, drags or waits on the member's own PC through DeskDive. Every single action asks. See [Computer control](#computer-control--0755). |
 
 Not approval-gated (0.64, owner decision): `whatsapp_link_send` to the member's
 own allowed WhatsApp chats (it refuses any other number), under the per-minute
@@ -53,6 +54,7 @@ daily caps. See `docs/specs/whatsapp-linked-device.md`.
 - Documents & Python workspace (produce new artifacts in `ArtifactStore`): `docx_build`, `docx_import`, `docx_inspect`, `docx_read`, `docx_edit`, `docx_pdf`, `xlsx_build`, `xlsx_import`, `xlsx_inspect`, `xlsx_read`, `xlsx_edit`, `xlsx_analyze`, `timesheet_analyze`, `pptx_import`, `pptx_inspect`, `pptx_read`, `pptx_edit`, `pptx_pdf`, `pdf_inspect`, `pdf_read`, `pdf_edit`, `pdf_merge`, `pdf_split`, `pdf_stamp`, `pdf_forms`, `pdf_build`, `pdf_patch`, `deck_build`, `document_index`, `rag_search`, `python_run` (isolated tempdir, `sys.addaudithook` no-subprocess/no-socket sandbox), `python_packages` (validated PEP 508 binary wheels only).
 - Custom tools & routines (read/trigger): `custom_tool_list`, `custom_tool_get`, read-only (`read_only = true`) `custom.<slug>` tools, `routine_list`, `routine_run`.
 - Local folders (read only): `local_list`, `local_search`, `local_stat`, `local_read`, `local_import`. They only work while the desktop is online and only inside folders the user allowed.
+- Computer control (0.75.5): `pc_observe` (the screen goes to the model provider, only while the member has a session on) and `pc_status`.
 - Image tools (image_inspect, image_resize, image_convert): run without approval; results are new artifacts with metadata removed.
 - Read-only connectors: `google_drive_list`, `google_sheets_read`, `google_calendar_list_events`, `gmail_list_messages`, `outlook_list_messages`, `outlook_calendar_list_events`, `notion_query_database`, `agentmail_inboxes_list`, `onedrive_list`, `github_search_repos`, `github_list_issues`, `github_get_issue`, `github_get_file`, `todoist_list_tasks`, `slack_list_channels`, `slack_read_channel`, `whatsapp_phone_info`, `whatsapp_list_templates`, `exa_search`, `exa_get_contents`.
 - Orchestration, learning & packs: `delegate`, `team_ask`, `team_reply`, `skill_list`, `skill_search`, `skill_load`, `skill_propose` (stages proposals in `skill_proposals` for owner approval in Settings → Tools; never modifies active skills directly), `pack_list`, `pack_load`.
@@ -79,6 +81,36 @@ Every change goes through the same path as the owner's own edit (`PUT
 /v1/bots/{id}`), including the policy scan and the `bot.profile_changed` audit
 row with the before and after values. A bot never widens `tools`, `skills`,
 `require_approval`, its instructions or egress consent.
+
+## Computer control — 0.75.5
+
+`pc_act` works only inside a session that the member started at the PC, for one
+bot and at most 30 minutes (`docs/specs/deskdive-computer-control.md`). Its risk
+tier is critical, so a card lives at most 10 minutes.
+
+- **No shortcut.** YOLO never covers it, "always" acts as "once", and a stored
+  standing grant is ignored.
+- **No card without a session.** With no session, another bot's session, a
+  view-only session or a used-up limit, the bot gets the reason and no card is
+  made.
+- **Bound to the session.** The destination is `computer:<bot>`. If the session
+  ended before the approved action runs, the action fails. If the member started
+  another session since, it is invalidated and audited as
+  `approval.session_changed`.
+- **What the card shows.** A plain sentence (`main wants to press Ctrl+S on your
+  PC.`) and the full action. For typed text the card shows all of it, up to
+  2,000 characters. Text that hits the blocklist never becomes a card.
+- **Where typed text is kept.** The approval row, its action row and the turn's
+  own stored state hold the exact text. This is deliberate: the member must read
+  it before approving, and the approved arguments are what runs. The audit
+  ledger, step events, the `approval` event, tool errors and the boundary dry run
+  hold the kind and the length only (`computer.action`:
+  `{"kind": "text", "length": 5, "bot": "main", "status": "verified"}`).
+- **Unknown outcomes.** If the PC took an action and did not answer, the action
+  is stored as `outcome_unknown` and is never repeated by itself.
+
+DeskDive's own Confirm card on the PC is a second, separate check. SeraBot
+cannot answer it.
 
 ## Bot `require_approval` lists
 

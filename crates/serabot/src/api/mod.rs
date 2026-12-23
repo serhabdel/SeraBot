@@ -176,7 +176,13 @@ impl Notifier for ApiNotifier {
                 "approval_id": notice.approval.id,
                 "action_id": notice.action.id,
                 "tool": notice.approval.tool,
-                "summary": notice.approval.summary,
+                // Events are kept as history: typed text is left out here
+                // and read from the approval itself.
+                "summary": crate::computer_control::event_summary(
+                    &notice.approval.tool,
+                    &notice.action.canonical_args,
+                    &notice.approval.summary,
+                ),
                 "destination": notice.action.destination,
                 "expires_at": notice.approval.expires_at,
             }),

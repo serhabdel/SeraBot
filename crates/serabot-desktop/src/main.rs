@@ -15,6 +15,8 @@ mod ui_cards;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_composio;
 #[cfg(any(windows, feature = "ui-check"))]
+mod ui_computer;
+#[cfg(any(windows, feature = "ui-check"))]
 mod ui_connectors;
 #[cfg(any(windows, feature = "ui-check"))]
 mod ui_custom_tools;

@@ -142,6 +142,13 @@ pub const TOOL_PACKS: &[ToolPack] = &[
             "local_export",
         ],
     },
+    // 0.75.5: granted to main only, through its `tools = ["all"]`. Inert until
+    // the owner starts a session on the PC; every action asks for approval.
+    ToolPack {
+        id: "computer",
+        description: "See and use the owner's own PC while the owner has a computer control session on (look at the screen, click, type, keys; every action needs approval)",
+        tools: &["pc_observe", "pc_act", "pc_status"],
+    },
     ToolPack {
         id: "mail",
         description: "Native SMTP/IMAP mailbox and AgentMail tools (folders, search, read, reply, draft, send, flags, move, delete)",
@@ -492,6 +499,19 @@ pub fn auto_preload_packs(
         "local_",
     ]) {
         packs.insert("local".to_owned());
+    }
+    if has_any(&[
+        "computer control",
+        "control my pc",
+        "control my computer",
+        "use my pc",
+        "use my computer",
+        "my screen",
+        "deskdive",
+        "pc_observe",
+        "pc_act",
+    ]) {
+        packs.insert("computer".to_owned());
     }
     if has_any(&[
         "onedrive",

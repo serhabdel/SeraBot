@@ -21,6 +21,7 @@ pub mod cloud_code;
 pub mod collaboration;
 pub mod composio;
 pub mod composio_mcp;
+pub mod computer_control;
 pub mod config;
 pub mod connectors;
 pub mod costs;

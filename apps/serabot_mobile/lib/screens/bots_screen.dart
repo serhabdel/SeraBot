@@ -8,6 +8,7 @@ import '../collections_models.dart';
 import '../device.dart';
 import '../models.dart';
 import '../widgets.dart';
+import 'bot_catalog_screen.dart';
 import 'bot_library_screen.dart';
 
 /// The user's bots (same `GET /v1/bots` as the desktop) and their settings.
@@ -56,6 +57,16 @@ class BotsScreen extends StatelessWidget {
         appBar: AppBar(
           title: const Text('Bots'),
           actions: [
+            IconButton(
+              key: const Key('bots-catalog'),
+              tooltip: 'Bot catalog',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => BotCatalogScreen(app: app),
+                ),
+              ),
+              icon: const Icon(Icons.library_add_outlined),
+            ),
             if (onQuickJump != null)
               IconButton(
                 tooltip: 'Quick Jump',

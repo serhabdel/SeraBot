@@ -118,3 +118,14 @@ Since 0.62, `saved` lists everything the turn saved by any path, and an item
 can carry `replaces`: excerpts of up to 2 older facts it retired.
 `excerpt` is left out when the outgoing-text scan rejects it. The desktop
 draws these inside the reply with the same `turn_id`.
+
+## Computer control (0.75.5)
+
+`computer.session` is sent when a computer control session starts, stops or
+expires. The payload is `{"state", "bot", "mode"}`. `state` is what the desktop
+reported at the start (normally `ready`) and `stopped` for every end, including
+expiry; the audit ledger says which. Changes of `state` while a session runs
+send no event: read `GET /v1/local/status`.
+
+For a `pc_act` that types text, the `summary` of the `approval` event gives the
+number of characters, not the text. Read the text from `GET /v1/approvals`.

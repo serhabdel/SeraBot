@@ -641,7 +641,7 @@
 }
 
 .integration-card-suite {
-  font-size: var(--fs-tiny);
+  font-size: var(--fs-micro);
   color: var(--label-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -674,7 +674,7 @@
 }
 
 .integration-card-account {
-  font-size: var(--fs-tiny);
+  font-size: var(--fs-micro);
   color: var(--label-3);
   min-width: 0;
   overflow: hidden;
@@ -683,9 +683,9 @@
 }
 
 .integration-card-cta {
-  font-size: var(--fs-tiny);
+  font-size: var(--fs-micro);
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-ink);
   flex-shrink: 0;
 }
 

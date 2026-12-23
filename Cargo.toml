@@ -1,6 +1,8 @@
 [workspace]
 members = ["crates/serabot", "crates/serabot-desktop"]
 default-members = ["crates/serabot"]
+# Rune is pre-release: its desktop builds from its own workspace and lockfile.
+exclude = ["crates/serabot-desktop-rune"]
 resolver = "2"
 
 # The craft PDF exporters (`deckcraft-pdf`, `wordcraft-pdf`) are written

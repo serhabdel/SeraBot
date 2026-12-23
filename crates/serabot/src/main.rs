@@ -973,6 +973,14 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
     // desktop registers an allowlisted folder.
     let local_relay = serabot::local_relay::LocalRelay::new();
     serabot::local_relay::register_local_tools(&mut registry, local_relay.clone(), policy.clone())?;
+    // 0.75.5: computer control through the same relay; off until the person
+    // starts a session on the PC.
+    serabot::computer_control::register_computer_tools(
+        &mut registry,
+        local_relay.clone(),
+        store.clone(),
+        policy.clone(),
+    )?;
     serabot::image_ops::register_image_tools_with_python(
         &mut registry,
         artifacts.clone(),
@@ -1194,7 +1202,8 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
         shutdown.clone(),
     )?
     // Memory shares the lazy E5 embedder with document retrieval (0.62).
-    .with_semantic_memory(embedder.clone());
+    .with_semantic_memory(embedder.clone())
+    .with_computer(local_relay.clone());
 
     #[cfg(feature = "whatsapp-link")]
     if let Some(link) = &whatsapp_link {

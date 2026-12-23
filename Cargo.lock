@@ -7506,6 +7506,7 @@ dependencies = [
  "webbrowser",
  "winresource",
  "zeroize",
+ "zip 8.6.0",
 ]
 
 [[package]]

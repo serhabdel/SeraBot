@@ -1389,6 +1389,9 @@ pub fn known_tool_names() -> Vec<&'static str> {
         "local_read_many",
         "local_extract",
         "local_brief",
+        "pc_observe",
+        "pc_act",
+        "pc_status",
     ];
     #[cfg(feature = "docx")]
     names.extend([

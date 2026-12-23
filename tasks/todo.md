@@ -1019,3 +1019,15 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 - [x] **Integration fixes**: Fixed 12 nested-connection deadlock bugs (methods holding a pooled connection while calling another store method — deadlocks with in-memory `max_size(1)` pools), fixed Dioxus rsx `let`-in-`for` syntax, fixed clippy warnings across 6 files, updated 7 migration version assertions (60→65), fixed 2 HTTP status expectations (400→422), clamped negative WAL frame counts for in-memory databases.
 - [x] **Versions & docs**: `Cargo.toml`/`Cargo.lock` → `0.75.4`, `pubspec.yaml` → `0.75.4+126`, `docs/release-0.75.4.md`, `docs/plan-0.75.4.md`, README, AGENTS.md, tasks/todo.md.
 - [ ] Owner: exercise routine pipelines, document collections & citation popovers, triage lane, budget circuit breakers, and workspace export/import on your live server and Android build.
+
+---
+
+## Release 0.75.5 — Computer Control, a Second Desktop on Rune, Mobile Catch-up & impeccable
+
+- [ ] **DeskDive computer control**: spec, server relay session, `pc_observe` / `pc_act` / `pc_status`, desktop installer, runner and session UI, remote stop on mobile.
+- [ ] **Rune desktop**: `crates/serabot-desktop-rune` with every page of the Dioxus app, scenes and view tests, `desktop-rune.yml`, release asset, `scripts/check-desktop-sync.py`.
+- [ ] **Current desktop**: audited CSS problems fixed (undefined variables, contrast, focus, text size) with `tests/css.rs`.
+- [ ] **Mobile**: computer control card and stop, bot catalog, health cards.
+- [ ] **impeccable**: skill installed, `PRODUCT.md`, `DESIGN.md`, rule in `AGENTS.md`.
+- [ ] **Versions & docs**: `0.75.5`, `0.75.5+127`, `docs/release-0.75.5.md`, README, AGENTS.md.
+- [ ] **Owner checks on a real PC** (not possible in this environment): install and run DeskDive 0.4.2, one view and one control session, and open the Rune app on Windows.

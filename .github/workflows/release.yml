@@ -66,6 +66,48 @@ jobs:
             serabot-desktop-latest-windows-x64.exe
             serabot-desktop-latest-windows-x64.zip
 
+  # The Rune edition. Optional: a failure here never holds the release back.
+  desktop-rune:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      SERABOT_OWNER_API_URL: ${{ secrets.SERABOT_OWNER_API_URL }}
+      SERABOT_RELEASES_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+      - name: Validate tag
+        shell: bash
+        run: |
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "dispatch tag must look like v0.3.2" >&2
+            exit 1
+          fi
+      - name: Record checked-out commit
+        shell: bash
+        run: echo "SERABOT_BUILD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/serabot-desktop-rune
+      - name: Release build
+        working-directory: crates/serabot-desktop-rune
+        run: cargo build --release --locked
+      - name: Package the client
+        shell: pwsh
+        run: |
+          $exe = "crates\serabot-desktop-rune\target\release\serabot-desktop-rune.exe"
+          Copy-Item $exe "serabot-desktop-rune-$env:TAG-windows-x64.exe"
+          Copy-Item $exe "serabot-desktop-rune-latest-windows-x64.exe"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-rune-assets
+          path: |
+            serabot-desktop-rune-${{ github.event.inputs.tag || github.ref_name }}-windows-x64.exe
+            serabot-desktop-rune-latest-windows-x64.exe
+
   mobile:
     runs-on: ubuntu-latest
     env:
@@ -159,7 +201,7 @@ jobs:
           if-no-files-found: warn
 
   publish:
-    needs: [desktop, mobile]
+    needs: [desktop, desktop-rune, mobile]
     # The desktop and server release must not wait on Android signing: when
     # the mobile job fails (for example, signing secrets not set yet), publish
     # still ships the desktop assets. The mobile job stays red as the signal.

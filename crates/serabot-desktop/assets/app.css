@@ -168,17 +168,17 @@
   --accent: #6d3fe0;
   --accent-hover: #5c2fcf;
   --accent-ink: #5b2fc9;
-  --accent-2: #0a6fd6;
+  --accent-2: #0862bd;
 
   --danger: #c4001d;
-  --ok: #137a2a;
+  --ok: #10691f;
   --warn: #9a4a00;
 
   --scrim: rgba(20, 20, 30, 0.26);
   --accent-soft: rgba(109, 63, 224, 0.12);
-  --accent-2-soft: rgba(10, 111, 214, 0.1);
+  --accent-2-soft: rgba(8, 98, 189, 0.1);
   --danger-soft: rgba(196, 0, 29, 0.08);
-  --ok-soft: rgba(19, 122, 42, 0.09);
+  --ok-soft: rgba(16, 105, 31, 0.09);
   --warn-soft: rgba(154, 74, 0, 0.09);
   --hover: rgba(20, 20, 30, 0.045);
   --active: rgba(20, 20, 30, 0.08);
@@ -187,8 +187,8 @@
   --code-inline-ink: #5b2fc9;
 
   --glow-1: rgba(109, 63, 224, 0.1);
-  --glow-2: rgba(10, 111, 214, 0.06);
-  --glow-3: rgba(19, 122, 42, 0.05);
+  --glow-2: rgba(8, 98, 189, 0.06);
+  --glow-3: rgba(16, 105, 31, 0.05);
 
   --list-bg: rgba(255, 255, 255, 0.55);
   --dock-bg: rgba(246, 245, 251, 0.7);
@@ -210,8 +210,8 @@
   --drop-bg: rgba(115, 82, 232, 0.1);
   --tok-kw: #7a3fd1;
   --tok-str: #237a3b;
-  --tok-com: #8a8996;
-  --tok-num: #b35c00;
+  --tok-com: #696875;
+  --tok-num: #9a4f00;
 }
 
 /* Light-theme chevron for .select: dark stroke on light surfaces. */
@@ -1514,7 +1514,7 @@ body {
 }
 
 .pin-toggle.pinned {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .member-picker {
@@ -5181,7 +5181,7 @@ html[data-reduce-transparency="true"] .chat-header {
   width: 12px;
   height: 12px;
   border-radius: var(--r-pill);
-  border: 2px solid var(--line-2);
+  border: 2px solid var(--hairline-strong);
   border-top-color: var(--accent);
   animation: step-spin var(--dur-3) linear infinite;
 }
@@ -5376,7 +5376,7 @@ html[data-reduce-transparency="true"] .chat-header {
 
 .task-row .task-synced {
   font-size: var(--fs-caption);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .tasks-done {
@@ -6912,7 +6912,7 @@ html[data-reduce-transparency="true"] .chat-header {
   border-radius: 999px;
   font-size: var(--fs-micro);
   font-weight: 600;
-  color: var(--muted);
+  color: var(--label-3);
   background: var(--surface-2, rgba(127, 127, 127, 0.12));
   flex-shrink: 0;
 }
@@ -6950,7 +6950,7 @@ html[data-reduce-transparency="true"] .chat-header {
 
 .chat-switcher-meta {
   font-size: var(--fs-micro);
-  color: var(--muted);
+  color: var(--label-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

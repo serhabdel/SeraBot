@@ -192,6 +192,9 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
             LocalFoldersCard { session }
             crate::ui_net_relay::NetRelayCard { session }
         }
+        if sel == SettingsSection::ComputerControl {
+            crate::ui_computer::ComputerCard { session }
+        }
         if sel == SettingsSection::About {
             AboutCard { session }
         }

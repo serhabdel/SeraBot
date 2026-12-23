@@ -424,6 +424,8 @@ pub enum SettingsSection {
     Chat,
     Voice,
     LocalFolders,
+    /// A bot sees and uses this PC through DeskDive (0.75.5).
+    ComputerControl,
     /// Saved facts, retrieval & optional Mem0 recall.
     Memory,
     Integrations,
@@ -444,13 +446,14 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Account,
         Self::Appearance,
         Self::Notifications,
         Self::Chat,
         Self::Voice,
         Self::LocalFolders,
+        Self::ComputerControl,
         Self::Memory,
         Self::Integrations,
         Self::Providers,
@@ -475,6 +478,7 @@ impl SettingsSection {
             Self::Chat => "Chat",
             Self::Voice => "Voice",
             Self::LocalFolders => "Local folders",
+            Self::ComputerControl => "Computer control",
             Self::Memory => "Memory",
             Self::Integrations => "Integrations",
             Self::Providers => "AI providers",
@@ -501,6 +505,7 @@ impl SettingsSection {
             Self::Chat => "How the composer and replies behave.",
             Self::Voice => "Speech input and spoken replies.",
             Self::LocalFolders => "Folders on this PC the bots may read.",
+            Self::ComputerControl => "Let a bot see and use this PC for a few minutes.",
             Self::Memory => "What SeraBot remembers about you.",
             Self::Integrations => "Mail, calendar and other connected apps.",
             Self::Providers => "AI providers, accounts and models.",
@@ -527,6 +532,7 @@ impl SettingsSection {
             Self::Chat => "enter send turn limits handwriting composer",
             Self::Voice => "microphone dictation audio speech tts",
             Self::LocalFolders => "files network relay disk allowed folders",
+            Self::ComputerControl => "deskdive screen mouse keyboard remote session pc",
             Self::Memory => "facts recall mem0 retrieval remember",
             Self::Integrations => "email imap smtp mail google microsoft github slack connectors",
             Self::Providers => "api key openai anthropic model account quota route",
@@ -551,7 +557,8 @@ impl SettingsSection {
             | Self::Notifications
             | Self::Chat
             | Self::Voice
-            | Self::LocalFolders => SettingsGroup::Preferences,
+            | Self::LocalFolders
+            | Self::ComputerControl => SettingsGroup::Preferences,
             Self::Memory
             | Self::Integrations
             | Self::Providers
@@ -1120,6 +1127,8 @@ pub struct Session {
     /// "This PC" numbers for the Usage page, gathered on a worker thread.
     pub pc: crate::pc_stats::PcMonitor,
     local_agent: Option<(crate::local_folders::LocalAgent, usize)>,
+    /// Computer control on this PC (0.75.5). Off until the person starts it.
+    pub computer: crate::computer::Computer,
     /// The desktop network relay (0.66): runs while signed in; it only moves
     /// traffic when the member turned the relay on.
     net_relay: Option<(crate::net_relay::NetRelay, usize)>,
@@ -1375,6 +1384,7 @@ impl Session {
             claude_agent_folders: std::collections::BTreeMap::new(),
             pc: crate::pc_stats::PcMonitor::new(),
             local_agent: None,
+            computer: crate::computer::Computer::new(),
             net_relay: None,
             local_notice: None,
             folder_pick_rx: None,
@@ -2791,6 +2801,8 @@ impl Session {
         if self.sign_out.in_flight {
             return;
         }
+        // First, so the server hears about it while the token still works.
+        self.computer.end(crate::computer::EndReason::SignedOut);
         let Some(credentials) = self.credentials.clone() else {
             self.finish_sign_out(None);
             return;
@@ -2843,6 +2855,7 @@ impl Session {
             .map(|credentials| credentials.endpoint.origin().ascii_serialization())
             .unwrap_or_else(|| self.server.clone());
         let stored = creds::forget_session();
+        self.computer.end(crate::computer::EndReason::SignedOut);
         self.stop_events();
         self.reset_scope(false);
         self.reset_panel();
@@ -4082,9 +4095,16 @@ impl Session {
         }
     }
 
-    /// Keep the relay agent running only while signed in with folders allowed.
+    /// True while there is something to poll for: allowed folders, or a live
+    /// computer control session.
+    fn wants_local_agent(&self) -> bool {
+        self.state.connected && (!self.local_folders.is_empty() || self.computer.is_live())
+    }
+
+    /// Keep the relay agent running only while signed in with folders allowed
+    /// or a computer control session live.
     fn sync_local_agent(&mut self) {
-        let wanted = self.state.connected && !self.local_folders.is_empty();
+        let wanted = self.wants_local_agent();
         let credentials = match (&self.credentials, wanted) {
             (Some(credentials), true) => Arc::clone(credentials),
             _ => {
@@ -4101,6 +4121,7 @@ impl Session {
             credentials.endpoint.clone(),
             credentials.token.clone(),
             self.local_folders.clone(),
+            self.computer.clone(),
         ) {
             self.local_agent = Some((agent, key));
         }
@@ -4707,7 +4728,11 @@ impl Session {
     }
 
     pub fn apply_update(&mut self, info: &updater::UpdateInfo) -> Result<(), String> {
-        updater::spawn_apply(info)
+        updater::spawn_apply(info)?;
+        // The app exits right after this.
+        self.computer
+            .end_and_wait(crate::computer::EndReason::AppExit);
+        Ok(())
     }
 
     /// Fingerprint of chat-visible state; used to skip repaints when nothing changed.
@@ -4870,6 +4895,8 @@ impl Session {
             || self.download_rx.is_some()
             || self.folder_pick_rx.is_some()
             || self.folder_stats_wanted
+            // Computer control started or ended: start or stop the poll.
+            || self.wants_local_agent() != self.local_agent.is_some()
             || self.pick_rx.is_some()
             || self.stop_queued
             || self.stop_rx.is_some()
@@ -7868,6 +7895,8 @@ impl Drop for Session {
         self.token.zeroize();
         self.composer.zeroize();
         self.memory.content.zeroize();
+        self.computer
+            .end_and_wait(crate::computer::EndReason::AppExit);
         self.credentials = None;
         self.stop_events();
     }
@@ -8254,6 +8283,10 @@ mod tests {
         assert_eq!(SettingsSection::Voice.group(), SettingsGroup::Preferences);
         assert_eq!(
             SettingsSection::LocalFolders.group(),
+            SettingsGroup::Preferences
+        );
+        assert_eq!(
+            SettingsSection::ComputerControl.group(),
             SettingsGroup::Preferences
         );
 

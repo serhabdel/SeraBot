@@ -8,6 +8,8 @@ import 'alerts_models.dart';
 import 'bot_library_models.dart';
 import 'chat_models.dart';
 import 'collections_models.dart';
+import 'computer_models.dart';
+import 'health_models.dart';
 import 'costs_models.dart';
 import 'governance_models.dart';
 import 'jobs_models.dart';
@@ -2267,6 +2269,79 @@ class ApiClient {
         return null;
       }
       rethrow;
+    }
+  }
+
+  // ---- v0.75.5 computer control, bot health, storage health, catalog ----
+
+  /// The live computer control session, from `GET /v1/local/status`. Null when
+  /// there is none, or the server predates it (404 or no `computer` key).
+  Future<ComputerSession?> computerSession({DateTime? now}) async {
+    final json = await _requestOptional('GET', ['v1', 'local', 'status']);
+    return json == null
+        ? null
+        : ComputerSession.fromStatus(json, now ?? DateTime.now());
+  }
+
+  /// `POST /v1/local/computer/stop`. False when the server had nothing to stop.
+  Future<bool> stopComputer() async {
+    final json = await _request('POST', ['v1', 'local', 'computer', 'stop']);
+    final stopped = json['stopped'];
+    if (stopped is! bool) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return stopped;
+  }
+
+  /// `GET /v1/bots/health` for 7 or 30 days. Null on an older server.
+  Future<List<BotHealth>?> botHealth({int days = 7}) async {
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'bots', 'health'],
+      query: {'days': days <= 7 ? '7' : '30'},
+    );
+    return json == null ? null : _rows(json['bots'], BotHealth.fromJson);
+  }
+
+  /// `GET /v1/ops/storage`. Null when the server predates it, or the account
+  /// is not the owner (403), so the card stays hidden.
+  Future<StorageHealth?> storageHealth() async {
+    try {
+      final json = await _requestOptional('GET', ['v1', 'ops', 'storage']);
+      return json == null ? null : StorageHealth.fromJson(json);
+    } on ApiException catch (e) {
+      if (e.statusCode == 403) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  /// `POST /v1/ops/backup-now` (owner only). Runs in the background.
+  Future<void> backupNow() async {
+    await _request('POST', ['v1', 'ops', 'backup-now']);
+  }
+
+  /// `GET /v1/bots/catalog`. Null on an older server.
+  Future<List<CatalogBot>?> botCatalog() async {
+    final json = await _requestOptional('GET', ['v1', 'bots', 'catalog']);
+    return json == null ? null : _rows(json['bots'], CatalogBot.fromJson);
+  }
+
+  /// `POST /v1/bots/catalog/{name}/install`.
+  Future<void> installCatalogBot(String id) async {
+    _checkId(id);
+    await _request('POST', ['v1', 'bots', 'catalog', id, 'install']);
+  }
+
+  List<T> _rows<T>(Object? raw, T Function(Map<String, dynamic>) parse) {
+    if (raw is! List || raw.length > 200) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    try {
+      return [for (final row in raw) parse(row as Map<String, dynamic>)];
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
     }
   }
 
