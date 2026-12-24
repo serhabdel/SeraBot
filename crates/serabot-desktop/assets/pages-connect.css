@@ -726,7 +726,7 @@
   padding: 10px 12px;
   border: 1px solid var(--hairline);
   border-radius: var(--r-md, 10px);
-  background: var(--surface-1, transparent);
+  background: transparent;
   transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 

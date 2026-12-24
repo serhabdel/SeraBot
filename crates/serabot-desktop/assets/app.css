@@ -7100,7 +7100,7 @@ html[data-reduce-transparency="true"] .chat-header {
 
 .history-failed-title {
   margin: 0;
-  font-size: var(--fs-body-1, 15px);
+  font-size: var(--fs-body);
   font-weight: 600;
   color: var(--label-1);
 }
@@ -7144,7 +7144,7 @@ html[data-reduce-transparency="true"] .chat-header {
   width: min(320px, 80vw);
   padding: 12px;
   border-radius: var(--r-md);
-  background: var(--surface-1, var(--surface-2));
+  background: var(--surface-2);
   border: 1px solid var(--warn);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
 }

@@ -8219,9 +8219,9 @@ mod tests {
                 .filter(|section| section.visible_with_memory(admin, mem0))
                 .count()
         };
-        assert_eq!(count(true, false), 20);
-        assert_eq!(count(false, false), 17);
-        assert_eq!(count(false, true), 17);
+        assert_eq!(count(true, false), 21);
+        assert_eq!(count(false, false), 18);
+        assert_eq!(count(false, true), 18);
         assert!(!SettingsSection::Admin.visible(false));
         assert!(!SettingsSection::Members.visible(false));
         assert!(!SettingsSection::Audit.visible(false));
@@ -8229,6 +8229,8 @@ mod tests {
         assert!(SettingsSection::Safety.visible(false));
         assert!(SettingsSection::Memory.visible(false));
         assert!(SettingsSection::Memory.visible_with_memory(false, false));
+        // Every member installs and starts computer control on their own PC.
+        assert!(SettingsSection::ComputerControl.visible(false));
     }
 
     #[test]
