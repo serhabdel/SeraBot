@@ -35,10 +35,7 @@ class ComputerSession {
 
   /// Null when there is no live session: the key is missing or null (older
   /// server or nothing running), it is malformed, or it has ended.
-  static ComputerSession? fromStatus(
-    Map<String, dynamic> json,
-    DateTime now,
-  ) {
+  static ComputerSession? fromStatus(Map<String, dynamic> json, DateTime now) {
     final raw = json['computer'];
     if (raw is! Map<String, dynamic>) {
       return null;

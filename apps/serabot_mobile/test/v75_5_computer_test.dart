@@ -54,9 +54,8 @@ Widget _host(Widget child, {Brightness brightness = Brightness.light}) =>
     MaterialApp(
       theme: buildTheme(brightness),
       builder: (context, app) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(textScaler: const TextScaler.linear(2)),
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: const TextScaler.linear(2)),
         child: app!,
       ),
       home: Scaffold(body: ListView(children: [child])),
@@ -112,7 +111,12 @@ void main() {
       }),
       'Drag from 10% across, 10% down to 20% across, 20% down',
     );
-    expect(title({'wait': {'ms': 500}}), 'Wait 0.5 seconds');
+    expect(
+      title({
+        'wait': {'ms': 500},
+      }),
+      'Wait 0.5 seconds',
+    );
     expect(title({'open_url': 'x'}), 'This action could not be read');
 
     final typed = describePcAction(_pc({'text': 'hi\u202E\nbye'}));
@@ -143,9 +147,7 @@ void main() {
     _phone(tester);
     final gate = Completer<http.Response>();
     final app = AppState(
-      _client(
-        (r) => r.method == 'POST' ? gate.future : _json(_session()),
-      ),
+      _client((r) => r.method == 'POST' ? gate.future : _json(_session())),
       now: () => now,
     );
     await tester.pumpWidget(_host(ComputerSessionCard(app: app)));
@@ -268,9 +270,7 @@ void main() {
   testWidgets('storage health is hidden from members', (tester) async {
     await tester.pumpWidget(
       _host(
-        StorageHealthCard(
-          client: _client((_) => _json({'error': 'no'}, 403)),
-        ),
+        StorageHealthCard(client: _client((_) => _json({'error': 'no'}, 403))),
       ),
     );
     await tester.pumpAndSettle();

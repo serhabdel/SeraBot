@@ -144,9 +144,7 @@ class _BotHealthCardState
                 children: [
                   Text(b.bot, style: Theme.of(context).textTheme.titleSmall),
                   StatusChip(
-                    level: b.needsAttention
-                        ? StatusLevel.near
-                        : StatusLevel.ok,
+                    level: b.needsAttention ? StatusLevel.near : StatusLevel.ok,
                     label: b.needsAttention ? 'Needs attention' : 'OK',
                   ),
                 ],
