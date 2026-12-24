@@ -3,6 +3,9 @@
 use super::*;
 use crate::config::BotConfig;
 
+#[path = "screen_tests.rs"]
+mod screen_tests;
+
 fn spec(name: &str, description: &str) -> crate::gateway::ToolSpec {
     crate::gateway::ToolSpec {
         name: name.into(),

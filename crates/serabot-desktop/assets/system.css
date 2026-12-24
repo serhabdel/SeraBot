@@ -1120,7 +1120,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
 
 .model-rail-item:hover {
   background: var(--surface);
-  color: var(--label);
+  color: var(--label-1);
 }
 
 .model-rail-item.active {
@@ -1213,7 +1213,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
-  color: var(--label);
+  color: var(--label-1);
   text-align: left;
   cursor: pointer;
 }
@@ -2246,7 +2246,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
 }
 
 .chat-switcher-row.active .chat-switcher-item-icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .chat-switcher-copy {
@@ -2748,12 +2748,12 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
 .settings-nav-group + .settings-nav-group {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--sep);
+  border-top: 1px solid var(--hairline);
 }
 
 .settings-nav-group-label {
   padding: 4px 12px 2px;
-  font-size: var(--fs-micro, 11px);
+  font-size: var(--fs-micro);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -2773,7 +2773,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
 
 .settings-content > .pane > .pane-head {
   padding: 0 0 12px;
-  border-bottom: 1px solid var(--sep);
+  border-bottom: 1px solid var(--hairline);
   margin-bottom: 16px;
 }
 
@@ -3031,7 +3031,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   gap: 6px;
   padding: 2px 8px;
   border-radius: var(--r-pill);
-  background: var(--surface-1);
+  background: var(--surface);
   border: 1px solid var(--hairline-strong);
   font-size: var(--fs-caption);
   font-weight: 600;
@@ -3238,7 +3238,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   padding: 3px 9px;
   border: 1px solid var(--hairline);
   border-radius: var(--r-pill);
-  background: var(--surface-1);
+  background: var(--surface);
   color: var(--label-2);
   font: inherit;
   font-size: var(--fs-caption);
@@ -3424,8 +3424,8 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
   gap: 10px;
   padding: 10px 12px 12px;
   border-radius: var(--r-md);
-  background: var(--surface-1);
-  border: 1px solid var(--border);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
   border-left: 3px solid var(--accent);
   box-shadow: var(--shadow-lg, 0 12px 28px rgba(0, 0, 0, 0.22));
   color: var(--label-1);
@@ -3450,7 +3450,7 @@ html[data-reduce-transparency="true"] .sheet.sheet-palette {
 }
 
 .toast-card.info .toast-ico {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .toast-card.warn {
@@ -3937,7 +3937,7 @@ mark.palette-hit {
   background: transparent;
   color: var(--label-2);
   cursor: pointer;
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -4317,9 +4317,9 @@ mark.palette-hit {
   max-height: 180px;
   overflow: auto;
   border-radius: var(--r-xs);
-  background: var(--bg-2);
+  background: var(--surface-2);
   color: var(--label-1);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -4418,8 +4418,8 @@ mark.palette-hit {
   margin: 4px 0 6px;
   padding: 6px 10px;
   border-radius: var(--r-xs);
-  border: 1px solid color-mix(in srgb, #e07b39 45%, var(--hairline));
-  background: color-mix(in srgb, #e07b39 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--hairline));
+  background: var(--warn-soft);
   color: var(--label-1);
   font-size: var(--fs-caption);
 }
@@ -4432,15 +4432,15 @@ mark.palette-hit {
 }
 
 .risk-pill-critical {
-  background: color-mix(in srgb, #e04f5f 18%, var(--surface));
-  border-color: color-mix(in srgb, #e04f5f 55%, var(--hairline));
-  color: #e04f5f;
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--hairline));
+  color: var(--danger);
 }
 
 .risk-pill-elevated {
-  background: color-mix(in srgb, #e08b39 18%, var(--surface));
-  border-color: color-mix(in srgb, #e08b39 55%, var(--hairline));
-  color: #c86d1f;
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--hairline));
+  color: var(--warn);
 }
 
 .risk-pill-standard {
@@ -4458,8 +4458,8 @@ mark.palette-hit {
   margin: 0 0 12px;
   padding: 10px 14px;
   border-radius: var(--r-sm);
-  border: 1px solid color-mix(in srgb, #e04f5f 45%, var(--hairline));
-  background: color-mix(in srgb, #e04f5f 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--hairline));
+  background: var(--danger-soft);
 }
 
 .freeze-banner-copy {
@@ -4469,9 +4469,9 @@ mark.palette-hit {
 }
 
 .badge-304 {
-  background: color-mix(in srgb, #3d8bfd 14%, var(--surface));
-  border-color: color-mix(in srgb, #3d8bfd 40%, var(--hairline));
-  color: #3d8bfd;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--hairline));
+  color: var(--accent-ink);
 }
 
 .eval-row,
@@ -4492,15 +4492,15 @@ mark.palette-hit {
 }
 
 .eval-status-pass {
-  background: color-mix(in srgb, #2da44e 15%, var(--surface));
-  border-color: color-mix(in srgb, #2da44e 45%, var(--hairline));
-  color: #2da44e;
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--hairline));
+  color: var(--ok);
 }
 
 .eval-status-fail {
-  background: color-mix(in srgb, #e04f5f 15%, var(--surface));
-  border-color: color-mix(in srgb, #e04f5f 45%, var(--hairline));
-  color: #e04f5f;
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--hairline));
+  color: var(--danger);
 }
 
 .eval-status-idle {

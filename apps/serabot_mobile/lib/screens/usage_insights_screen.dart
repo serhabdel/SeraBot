@@ -5,6 +5,7 @@ import '../app_state.dart';
 import '../chat_models.dart';
 import '../usage_insights_models.dart';
 import '../widgets.dart';
+import 'health_cards.dart';
 
 /// Usage insights (`GET /v1/usage/insights` and `GET /v1/usage`, 0.67): where
 /// the member talks to their bots, the PC tunnel, model speed and reliability,
@@ -255,6 +256,8 @@ class _UsageInsightsScreenState extends State<UsageInsightsScreen> {
               _budgetCard(context),
               const SizedBox(height: 12),
               _roiCard(context),
+              BotHealthCard(client: widget.app.client, days: _days),
+              StorageHealthCard(client: widget.app.client),
               if (insights.resources != null) ...[
                 const SizedBox(height: 12),
                 _loadCard(context, insights.resources!),

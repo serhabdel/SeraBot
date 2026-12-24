@@ -86,11 +86,15 @@ class StatusChip extends StatelessWidget {
           children: [
             Icon(statusLevelIcon(level), size: 16, color: fg),
             const SizedBox(width: 6),
-            Text(
-              text,
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: fg,
-                fontWeight: FontWeight.w600,
+            // Flexible so a long label wraps instead of overflowing when the
+            // chip is width-constrained (large text scales, narrow phones).
+            Flexible(
+              child: Text(
+                text,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: fg,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ],

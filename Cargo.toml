@@ -1,6 +1,8 @@
 [workspace]
 members = ["crates/serabot", "crates/serabot-desktop"]
 default-members = ["crates/serabot"]
+# Rune is pre-release: its desktop builds from its own workspace and lockfile.
+exclude = ["crates/serabot-desktop-rune"]
 resolver = "2"
 
 # The craft PDF exporters (`deckcraft-pdf`, `wordcraft-pdf`) are written
@@ -12,7 +14,7 @@ resolver = "2"
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "92d392cff132eaf53e13afff77f38b5c11b73aa0", version = "=0.8.2" }
 
 [workspace.package]
-version = "0.75.4"
+version = "0.75.5"
 edition = "2024"
 license = "MIT"
 rust-version = "1.95"

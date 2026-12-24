@@ -829,6 +829,7 @@
 
 .mail-rich-editor:focus {
   border-color: var(--accent);
+  box-shadow: var(--ring);
 }
 
 .mail-rich-toolbar + .mail-rich-editor,
@@ -930,8 +931,8 @@
 }
 
 .mail-deliverability-strip.risk {
-  border-color: color-mix(in srgb, var(--err) 45%, var(--hairline));
-  background: color-mix(in srgb, var(--err) 8%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--hairline));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface-2));
 }
 
 .mail-health-card {
@@ -992,8 +993,8 @@
 
 .mail-health-badge.fail,
 .mail-health-badge.risk {
-  background: color-mix(in srgb, var(--err) 18%, transparent);
-  color: var(--err);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
 }
 
 .mail-health-badge.unknown {

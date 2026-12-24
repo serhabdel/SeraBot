@@ -310,8 +310,13 @@ impl Updater {
         if !valid_repo(repo) || dir.as_os_str().is_empty() {
             return None;
         }
+        // A `let` binding, not an inline argument: the Rune copy's longer
+        // identity string would push an inline `format!` past rustfmt's
+        // call-width heuristic, and scripts/check-desktop-sync.py requires
+        // the two copies to stay byte-equal after the identity substitution.
+        let agent = format!("serabot-desktop/{}", env!("CARGO_PKG_VERSION"));
         let client = Client::builder()
-            .user_agent(format!("serabot-desktop/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(agent)
             .connect_timeout(Duration::from_secs(10))
             .timeout(API_TIMEOUT)
             // Release assets redirect to GitHub's CDN; never follow a hop
@@ -899,7 +904,10 @@ mod tests {
     fn clear_downloads_removes_only_regenerable_files() {
         let dir = temp_dir("clear");
         fs::write(dir.join("serabot-desktop-1.2.3.exe"), vec![0u8; 100]).unwrap();
-        fs::write(dir.join("serabot-desktop-1.2.4.exe.part"), vec![0u8; 50]).unwrap();
+        // A `let` binding for the same reason as `agent` above: the Rune
+        // copy's longer file name would wrap an inline `fs::write` call.
+        let part = dir.join("serabot-desktop-1.2.4.exe.part");
+        fs::write(part, vec![0u8; 50]).unwrap();
         fs::write(dir.join(CACHE_FILE), b"{}").unwrap();
         fs::write(dir.join("update.log"), b"keep me").unwrap();
         fs::write(dir.join("notes.txt"), b"keep me too").unwrap();
@@ -973,8 +981,11 @@ mod tests {
 
     #[test]
     fn helper_script_waits_moves_restarts_and_logs() {
-        let new_exe =
-            Path::new(r"C:\Users\owner\AppData\Local\SeraBot\updates\serabot-desktop-9.9.9.exe");
+        // The literal sits in its own `let` so the line stays within
+        // rustfmt's width in both copies: the Rune identity substitution
+        // adds five characters (see the `agent` binding in `Updater::new`).
+        let exe = r"C:\Users\owner\AppData\Local\SeraBot\updates\serabot-desktop-9.9.9.exe";
+        let new_exe = Path::new(exe);
         let current = Path::new(r"C:\Program Files\SeraBot\serabot-desktop.exe");
         let log = Path::new(r"C:\Users\owner\AppData\Local\SeraBot\updates\update.log");
         let script = helper_script(4242, new_exe, current, log);

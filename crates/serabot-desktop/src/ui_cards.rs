@@ -410,6 +410,7 @@ pub(crate) fn tool_allows_standing_grant(tool: &str, summary: &str) -> bool {
             | "onedrive_upload"
             | "local_write"
             | "local_export"
+            | "pc_act"
             | "github_create_issue"
             | "github_comment_issue"
             | "todoist_add_task"

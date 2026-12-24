@@ -103,6 +103,7 @@ pub(super) fn Shell(session: Signal<Session>) -> Element {
                 if chat && !onboarding_open {
                     Topbar { session, overlay, drawer_open, toast, undo }
                 }
+                crate::ui_computer::ComputerBanner { session }
                 StatusBanner { session }
                 UpdateBanner { session }
                 SessionExpiryBanner { session }

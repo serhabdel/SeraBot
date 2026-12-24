@@ -4619,16 +4619,21 @@ impl ApiClient {
         Ok(response.selection)
     }
     /// Local folders: register the allowed roots (id, label, mode; no paths)
-    /// and wait up to `wait_secs` for one relayed request.
+    /// and wait up to `wait_secs` for one relayed request. `computer` is sent
+    /// only while a computer control session is live: an older server rejects
+    /// keys it does not know.
     pub fn local_poll(
         &self,
         roots: &serde_json::Value,
+        computer: Option<&crate::computer::PollView>,
         wait_secs: u64,
     ) -> Result<Option<crate::local_folders::LocalRequest>, ApiError> {
         #[derive(Serialize)]
         struct Poll<'a> {
             roots: &'a serde_json::Value,
             wait_secs: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            computer: Option<&'a crate::computer::PollView>,
         }
         #[derive(Deserialize)]
         struct Reply {
@@ -4641,6 +4646,7 @@ impl ApiClient {
             Some(&Poll {
                 roots,
                 wait_secs: wait_secs.min(25),
+                computer,
             }),
         )?;
         if let Some(request) = &reply.request

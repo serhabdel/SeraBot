@@ -21,6 +21,7 @@ pub fn section_icon(section: SettingsSection) -> &'static str {
         SettingsSection::Chat => "chat",
         SettingsSection::Voice => "mic",
         SettingsSection::LocalFolders => "folder",
+        SettingsSection::ComputerControl => "panel",
         SettingsSection::Memory => "memory",
         SettingsSection::Integrations => "connectors",
         SettingsSection::Providers => "providers",

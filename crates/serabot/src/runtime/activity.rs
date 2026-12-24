@@ -554,6 +554,10 @@ pub(super) fn describe_step(tool: &str, args: &Value, bot_label: Option<&str>) -
         "tasks_list" => ("list", "Checking personal tasks".into()),
         "tasks_create" => ("check", "Creating a personal task".into()),
         "browser_press" => ("pointer", "Pressing a key".into()),
+        // Never what is typed or where: the approval shows that.
+        "pc_observe" => ("eye", "Looking at your PC screen".into()),
+        "pc_act" => ("pointer", "Using your PC".into()),
+        "pc_status" => ("eye", "Checking computer control".into()),
         "browser_screenshot" => ("image", "Taking a screenshot".into()),
         "browser_close" => ("globe", "Closing the browser".into()),
         "browser_find" => ("eye", "Looking for an element on the page".into()),

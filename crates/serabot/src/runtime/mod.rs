@@ -64,6 +64,7 @@ mod recall;
 mod refusal;
 mod routing;
 mod schedules;
+mod screen;
 #[cfg(test)]
 mod tests;
 mod turn_loop;
@@ -241,6 +242,8 @@ pub struct Runtime {
     stop_tokens: Arc<std::sync::Mutex<HashMap<String, CancellationToken>>>,
     /// Task ids whose stop arrived while claimed before the turn row was inserted.
     stop_tasks: Arc<std::sync::Mutex<HashSet<String>>>,
+    /// The desktop relay, for the newest screen of a computer control session.
+    computer: Option<Arc<crate::local_relay::LocalRelay>>,
 }
 
 pub(super) struct TurnStopGuard {
@@ -353,6 +356,7 @@ impl Runtime {
             stop_requests: Arc::new(std::sync::Mutex::new(HashSet::new())),
             stop_tokens: Arc::new(std::sync::Mutex::new(HashMap::new())),
             stop_tasks: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            computer: None,
         })
     }
 

@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::computer::control::RELAY_ROOT;
+use crate::computer::{Computer, EndReason, PollView};
 use crate::local_fs::Budget;
 use crate::{ApiClient, ApiError};
 
@@ -531,8 +533,15 @@ fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
     }
 }
 
-/// Stops its thread when dropped. The allowlist is shared with the thread, so
+/// Poll length while a computer control session is live: a shorter wait keeps
+/// the server's view of the session fresh.
+const COMPUTER_POLL_WAIT_SECS: u64 = 20;
+
+/// Stops its threads when dropped. The allowlist is shared with them, so
 /// removing a folder takes effect on the next request, not the next poll.
+///
+/// The same poll carries computer control (`crate::computer`): the agent also
+/// runs with no folders while a session is live.
 pub struct LocalAgent {
     stop: Arc<AtomicBool>,
     folders: Arc<std::sync::RwLock<Vec<LocalFolder>>>,
@@ -544,25 +553,20 @@ impl Drop for LocalAgent {
     }
 }
 
+/// What the agent's threads share.
+#[derive(Clone)]
+struct AgentLoop {
+    client: Arc<ApiClient>,
+    stop: Arc<AtomicBool>,
+    folders: Arc<std::sync::RwLock<Vec<LocalFolder>>>,
+    computer: Computer,
+}
+
 impl LocalAgent {
     /// Start polling for these folders using an already-built client. Nothing
-    /// runs for an empty list.
-    pub fn start(client: ApiClient, folders: Vec<LocalFolder>) -> Option<Self> {
-        if folders.is_empty() {
-            return None;
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        let shared = Arc::new(std::sync::RwLock::new(folders));
-        let flag = stop.clone();
-        let list = shared.clone();
-        std::thread::Builder::new()
-            .name("serabot-local-folders".into())
-            .spawn(move || Self::run_loop(client, flag, list))
-            .ok()?;
-        Some(Self {
-            stop,
-            folders: shared,
-        })
+    /// runs for an empty list without a computer control session.
+    pub fn start(client: ApiClient, folders: Vec<LocalFolder>, computer: Computer) -> Option<Self> {
+        Self::spawn(move || Some(client), folders, computer)
     }
 
     /// Start polling for these folders, constructing the TLS HTTP client on
@@ -571,93 +575,49 @@ impl LocalAgent {
         endpoint: url::Url,
         token: secrecy::SecretString,
         folders: Vec<LocalFolder>,
+        computer: Computer,
     ) -> Option<Self> {
-        if folders.is_empty() {
+        Self::spawn(
+            move || ApiClient::new(endpoint, token).ok(),
+            folders,
+            computer,
+        )
+    }
+
+    fn spawn(
+        client: impl FnOnce() -> Option<ApiClient> + Send + 'static,
+        folders: Vec<LocalFolder>,
+        computer: Computer,
+    ) -> Option<Self> {
+        if folders.is_empty() && !computer.is_live() {
             return None;
         }
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(std::sync::RwLock::new(folders));
-        let flag = stop.clone();
-        let list = shared.clone();
+        let (flag, list) = (stop.clone(), shared.clone());
         std::thread::Builder::new()
             .name("serabot-local-folders".into())
             .spawn(move || {
-                let Ok(client) = ApiClient::new(endpoint, token) else {
+                let Some(client) = client() else {
                     return;
                 };
-                Self::run_loop(client, flag, list);
+                let agent = AgentLoop {
+                    client: Arc::new(client),
+                    stop: flag,
+                    folders: list,
+                    computer,
+                };
+                let announcer = agent.clone();
+                let _ = std::thread::Builder::new()
+                    .name("serabot-computer-state".into())
+                    .spawn(move || announcer.announce_loop());
+                agent.poll_loop();
             })
             .ok()?;
         Some(Self {
             stop,
             folders: shared,
         })
-    }
-
-    fn run_loop(
-        client: ApiClient,
-        flag: Arc<AtomicBool>,
-        list: Arc<std::sync::RwLock<Vec<LocalFolder>>>,
-    ) {
-        let mut backoff = Duration::from_secs(2);
-        let mut denied = 0u32;
-        while !flag.load(Ordering::SeqCst) {
-            let current = list.read().map(|guard| guard.clone()).unwrap_or_default();
-            let views: Vec<(String, String, &'static str, BotScope)> = current
-                .iter()
-                .map(|folder| {
-                    let label = Path::new(&folder.path)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("folder")
-                        .to_owned();
-                    (
-                        folder.id.clone(),
-                        label,
-                        folder.mode.as_str(),
-                        folder.bots.clone(),
-                    )
-                })
-                .collect();
-            let roots: Vec<RootView<'_>> = views
-                .iter()
-                .map(|(id, label, mode, bots)| RootView {
-                    id,
-                    label,
-                    mode,
-                    bots,
-                })
-                .collect();
-            match client.local_poll(&roots_json(&roots), LOCAL_POLL_WAIT_SECS) {
-                Ok(Some(request)) => {
-                    backoff = Duration::from_secs(2);
-                    denied = 0;
-                    // Re-read the allowlist: a folder removed while the
-                    // poll was open must not be served.
-                    let live = list.read().map(|guard| guard.clone()).unwrap_or_default();
-                    let outcome = if flag.load(Ordering::SeqCst) || live.is_empty() {
-                        Err("local folders are switched off on this PC".to_string())
-                    } else {
-                        handle_in_worker(live, request.clone())
-                    };
-                    let _ = client.local_result(&request.id, outcome);
-                }
-                Ok(None) => {
-                    backoff = Duration::from_secs(2);
-                    denied = 0;
-                }
-                Err(ApiError::Http(401)) | Err(ApiError::Http(403)) => {
-                    // Signed out: back off harder each time and wait
-                    // for the session to restart us.
-                    sleep_unless_stopped(&flag, denied_delay(denied));
-                    denied = denied.saturating_add(1);
-                }
-                Err(_) => {
-                    sleep_unless_stopped(&flag, crate::net_policy::jitter(backoff));
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
-                }
-            }
-        }
     }
 
     /// Replace the allowlist the running thread serves.
@@ -667,13 +627,187 @@ impl LocalAgent {
         }
     }
 }
-fn roots_json(roots: &[RootView<'_>]) -> serde_json::Value {
+
+/// An answer that says the server does not know the `computer` key. Only
+/// meaningful for a poll that carried it.
+fn rejects_computer(error: &ApiError) -> bool {
+    matches!(
+        error,
+        ApiError::Rejected(_)
+            | ApiError::Http(400 | 422)
+            | ApiError::Coded {
+                status: 400 | 422,
+                ..
+            }
+    )
+}
+
+impl AgentLoop {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn allowed(&self) -> Vec<LocalFolder> {
+        self.folders
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// One poll with the current allowlist and, while a session is live, its
+    /// state.
+    fn poll(
+        &self,
+        view: Option<&PollView>,
+        wait_secs: u64,
+    ) -> Result<Option<LocalRequest>, ApiError> {
+        let reply = self
+            .client
+            .local_poll(&roots_json(&self.allowed()), view, wait_secs);
+        if view.is_some()
+            && let Err(error) = &reply
+            && rejects_computer(error)
+        {
+            self.computer.end(EndReason::ServerRefused);
+        }
+        reply
+    }
+
+    fn answer(&self, request: &LocalRequest) {
+        let outcome = if request.root == RELAY_ROOT {
+            self.computer.handle(&request.op, &request.args)
+        } else {
+            // Re-read the allowlist: a folder removed while the poll was open
+            // must not be served.
+            let live = self.allowed();
+            if self.stopped() || live.is_empty() {
+                Err("local folders are switched off on this PC".to_string())
+            } else {
+                handle_in_worker(live, request.clone())
+            }
+        };
+        let _ = self.client.local_result(&request.id, outcome);
+    }
+
+    /// Answer a request. While a computer control session is live, or when the
+    /// request is for one, it runs on its own thread: `pc_stop` must get
+    /// through while an action or a slow folder is still busy.
+    fn serve(&self, request: LocalRequest) {
+        if request.root != RELAY_ROOT && !self.computer.is_live() {
+            return self.answer(&request);
+        }
+        let agent = self.clone();
+        let id = request.id.clone();
+        let spawned = std::thread::Builder::new()
+            .name("serabot-computer-request".into())
+            .spawn(move || agent.answer(&request));
+        if spawned.is_err() {
+            let _ = self
+                .client
+                .local_result(&id, Err("could not start a worker".into()));
+        }
+    }
+
+    fn poll_loop(&self) {
+        let mut told_live = false;
+        let mut backoff = Duration::from_secs(2);
+        let mut denied = 0u32;
+        while !self.stopped() {
+            let view = self.computer.poll_view();
+            if view.is_none() && self.allowed().is_empty() {
+                // Nothing to offer. The session drops this agent soon.
+                sleep_unless_stopped(&self.stop, Duration::from_millis(500));
+                continue;
+            }
+            let wait = if view.is_some() {
+                COMPUTER_POLL_WAIT_SECS
+            } else {
+                LOCAL_POLL_WAIT_SECS
+            };
+            told_live = view.is_some();
+            match self.poll(view.as_ref(), wait) {
+                Ok(request) => {
+                    backoff = Duration::from_secs(2);
+                    denied = 0;
+                    if let Some(request) = request {
+                        self.serve(request);
+                    }
+                }
+                Err(ApiError::Http(401)) | Err(ApiError::Http(403)) => {
+                    // Signed out: back off harder each time and wait
+                    // for the session to restart us.
+                    sleep_unless_stopped(&self.stop, denied_delay(denied));
+                    denied = denied.saturating_add(1);
+                }
+                Err(_) => {
+                    sleep_unless_stopped(&self.stop, crate::net_policy::jitter(backoff));
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                }
+            }
+        }
+        // A poll that still named the session may have crossed the
+        // announcer's goodbye, so say it once more.
+        if told_live && self.computer.poll_view().is_none() {
+            let _ = self.poll(None, 0);
+        }
+    }
+
+    /// Tell the server at once when a session starts, ends, pauses or waits
+    /// for a Confirm, instead of when the long poll next returns. Idle, this
+    /// makes no requests.
+    fn announce_loop(&self) {
+        let mut sent: Option<PollView> = None;
+        let mut seen = 0;
+        loop {
+            // Read before the state, so a change right after it is not missed.
+            let stopping = self.stopped();
+            let view = self.computer.poll_view();
+            let same = match (&sent, &view) {
+                (None, None) => true,
+                (Some(old), Some(new)) => old.same_state(new),
+                _ => false,
+            };
+            if !same {
+                match self.poll(view.as_ref(), 0) {
+                    Ok(request) => {
+                        sent = view;
+                        if let Some(request) = request {
+                            self.serve(request);
+                        }
+                    }
+                    Err(_) => sleep_unless_stopped(&self.stop, Duration::from_secs(1)),
+                }
+            }
+            if stopping {
+                return;
+            }
+            seen = self.computer.wait_change(seen, Duration::from_secs(1));
+        }
+    }
+}
+
+/// The allowlist as the server receives it: ids and names, never a path.
+fn roots_json(folders: &[LocalFolder]) -> serde_json::Value {
+    let roots: Vec<RootView<'_>> = folders
+        .iter()
+        .map(|folder| RootView {
+            id: &folder.id,
+            label: Path::new(&folder.path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("folder"),
+            mode: folder.mode.as_str(),
+            bots: &folder.bots,
+        })
+        .collect();
     serde_json::to_value(roots).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::computer::ControlMode;
+    use crate::computer::control::tests::live_computer;
 
     #[test]
     fn poll_backoff_after_a_denial_grows_and_caps() {
@@ -952,5 +1086,197 @@ mod tests {
         ));
         assert!(notice_is_error("Could not save the folder list: denied"));
         assert!(notice_is_error("Only real folders can be allowed."));
+    }
+
+    /// A tiny HTTP server: records each poll body and hands out `requests`
+    /// one per poll, then `answers` collects what came back.
+    struct FakeServer {
+        endpoint: url::Url,
+        polls: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        answers: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+        requests: Arc<std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>>,
+    }
+
+    fn fake_server(status: u16) -> FakeServer {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint =
+            url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = FakeServer {
+            endpoint,
+            polls: Arc::default(),
+            answers: Arc::default(),
+            requests: Arc::default(),
+        };
+        let (polls, answers, requests) = (
+            server.polls.clone(),
+            server.answers.clone(),
+            server.requests.clone(),
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (polls, answers, requests) = (polls.clone(), answers.clone(), requests.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut first = String::new();
+                    reader.read_line(&mut first).unwrap();
+                    let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+                    let mut length = 0;
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).unwrap() <= 2 {
+                            break;
+                        }
+                        if let Some(value) =
+                            header.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0u8; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let reply = if path == "/v1/local/poll" {
+                        let wait = body["wait_secs"].as_u64().unwrap();
+                        polls.lock().unwrap().push(body);
+                        let next = requests.lock().unwrap().pop_front();
+                        if next.is_none() && wait > 0 {
+                            std::thread::sleep(Duration::from_millis(30));
+                        }
+                        serde_json::json!({"request": next})
+                    } else {
+                        let id = path.rsplit('/').next().unwrap().to_owned();
+                        answers.lock().unwrap().push((id, body));
+                        serde_json::json!({"accepted": true})
+                    }
+                    .to_string();
+                    let _ = write!(
+                        reader.get_mut(),
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                });
+            }
+        });
+        server
+    }
+
+    fn agent_for(
+        server: &FakeServer,
+        folders: Vec<LocalFolder>,
+        computer: &Computer,
+    ) -> Option<LocalAgent> {
+        LocalAgent::start_with_credentials(
+            server.endpoint.clone(),
+            secrecy::SecretString::new("t".repeat(40)),
+            folders,
+            computer.clone(),
+        )
+    }
+
+    fn until(what: &str, check: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !check() {
+            assert!(
+                std::time::Instant::now() < end,
+                "timed out waiting for: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_idle_poll_has_no_computer_key() {
+        let (base, folders) = fixture();
+        let server = fake_server(200);
+        let agent = agent_for(&server, folders, &Computer::new()).unwrap();
+        until("polls", || server.polls.lock().unwrap().len() >= 3);
+        drop(agent);
+        for poll in server.polls.lock().unwrap().iter() {
+            let keys: Vec<&String> = poll.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["roots", "wait_secs"]);
+            assert_eq!(poll["roots"][0]["id"], "docs");
+            assert!(!poll.to_string().contains("serabot-lf-"), "no path is sent");
+        }
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn nothing_polls_without_folders_or_a_session() {
+        let server = fake_server(200);
+        assert!(agent_for(&server, Vec::new(), &Computer::new()).is_none());
+    }
+
+    #[test]
+    fn a_live_session_polls_without_folders_and_says_when_it_ends() {
+        let (computer, _child) = live_computer(ControlMode::View);
+        let server = fake_server(200);
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .push_back(serde_json::json!({
+                "id": "req-1", "op": "pc_observe", "root": "computer", "path": ".",
+                "args": {"max_edge": 1280}
+            }));
+        let agent = agent_for(&server, Vec::new(), &computer).unwrap();
+        until("the answer", || !server.answers.lock().unwrap().is_empty());
+        let (id, answer) = server.answers.lock().unwrap()[0].clone();
+        assert_eq!((id.as_str(), &answer["ok"]), ("req-1", &true.into()));
+        assert!(answer["text"].as_str().unwrap().contains("jpeg_base64"));
+        {
+            let polls = server.polls.lock().unwrap();
+            let sent = &polls[0]["computer"];
+            assert_eq!(
+                (&sent["bot"], &sent["mode"]),
+                (&"main".into(), &"view".into())
+            );
+            assert_eq!(sent["state"], "ready");
+            assert!(sent["expires_in_secs"].as_u64().unwrap() <= 300);
+        }
+        computer.end(EndReason::User);
+        drop(agent);
+        // The last word to the server is a poll without the key.
+        until("the goodbye", || {
+            server
+                .polls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|poll| poll.get("computer").is_none())
+        });
+        computer.end_and_wait(EndReason::User);
+    }
+
+    #[test]
+    fn a_stop_from_the_server_ends_the_session() {
+        let (computer, _child) = live_computer(ControlMode::Control);
+        let server = fake_server(200);
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .push_back(serde_json::json!({
+                "id": "req-1", "op": "pc_stop", "root": "computer", "path": "."
+            }));
+        let _agent = agent_for(&server, Vec::new(), &computer).unwrap();
+        until("the stop", || !computer.is_live());
+        until("the answer", || !server.answers.lock().unwrap().is_empty());
+        assert_eq!(
+            server.answers.lock().unwrap()[0].1["text"],
+            r#"{"status":"stopped"}"#
+        );
+        computer.end_and_wait(EndReason::User);
+    }
+
+    #[test]
+    fn a_server_that_rejects_the_key_ends_the_session_with_a_reason() {
+        let (computer, _child) = live_computer(ControlMode::View);
+        let server = fake_server(422);
+        let _agent = agent_for(&server, Vec::new(), &computer).unwrap();
+        until("the end", || !computer.is_live());
+        let notice = computer.snapshot().notice.unwrap();
+        assert!(notice.error && notice.text.contains("Update the server"));
+        computer.end_and_wait(EndReason::User);
     }
 }

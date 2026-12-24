@@ -20,6 +20,7 @@ pub mod chat_links;
 pub mod chat_plan;
 pub mod chat_scroll;
 pub mod composio_flow;
+pub mod computer;
 pub mod connector_card;
 pub mod creds;
 pub mod events;

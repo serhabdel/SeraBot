@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
+import '../computer_models.dart';
 import '../device.dart';
 import '../governance_models.dart';
 import '../models.dart';
@@ -11,6 +12,7 @@ import 'audit_screen.dart';
 import 'boundaries_screen.dart';
 import 'chat_screen.dart';
 import 'chats_screen.dart';
+import 'computer_cards.dart';
 import 'costs_screen.dart';
 import 'evals_screen.dart';
 import 'mail_screen.dart';
@@ -124,6 +126,69 @@ class _TodayScreenState extends State<TodayScreen> {
     }
   }
 
+  Widget _approvalCard(BuildContext context, ApprovalItem appr) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final parts = splitApprovalSummary(appr.summary, headline: appr.headline);
+    return Card(
+      key: Key('today-approval-${appr.id}'),
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(approvalToolLabel(appr.tool), style: text.titleSmall),
+                if (approvalTier(appr) == 'critical')
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: scheme.errorContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Critical',
+                      style: text.labelSmall?.copyWith(
+                        color: scheme.onErrorContainer,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(parts.headline),
+            if (appr.tool == pcActTool) PcActionDetails(appr),
+            const SizedBox(height: 8),
+            OverflowBar(
+              alignment: MainAxisAlignment.end,
+              spacing: 8,
+              children: [
+                FilledButton.tonal(
+                  onPressed: _busy
+                      ? null
+                      : () => _decide(appr, ApprovalDecision.once),
+                  child: const Text('Allow'),
+                ),
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _decide(appr, ApprovalDecision.deny),
+                  child: const Text('Deny'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -154,19 +219,26 @@ class _TodayScreenState extends State<TodayScreen> {
                 ),
               IconButton(
                 tooltip: 'Refresh',
-                onPressed: _loading ? null : _load,
+                onPressed: _loading
+                    ? null
+                    : () {
+                        widget.app.refreshComputer();
+                        _load();
+                      },
                 icon: const Icon(Icons.refresh),
               ),
             ],
           ),
           body: RefreshIndicator(
             onRefresh: () async {
+              await widget.app.refreshComputer();
               await widget.app.refreshApprovals();
               await _load();
             },
             child: ListView(
               padding: const EdgeInsets.all(10),
               children: [
+                ComputerSessionCard(app: widget.app),
                 if (_error != null) ...[
                   ErrorBanner(_error!, onRetry: _load),
                   const SizedBox(height: 8),
@@ -418,40 +490,7 @@ class _TodayScreenState extends State<TodayScreen> {
                   )
                 else
                   for (final appr in approvals.take(4))
-                    Builder(
-                      builder: (context) {
-                        final parts = splitApprovalSummary(
-                          appr.summary,
-                          headline: appr.headline,
-                        );
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: ListTile(
-                            title: Text(appr.tool),
-                            subtitle: Text(parts.headline),
-                            trailing: Wrap(
-                              spacing: 4,
-                              children: [
-                                FilledButton.tonal(
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _decide(
-                                          appr, ApprovalDecision.once),
-                                  child: const Text('Allow'),
-                                ),
-                                TextButton(
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _decide(
-                                          appr, ApprovalDecision.deny),
-                                  child: const Text('Deny'),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                    _approvalCard(context, appr),
                 const SizedBox(height: 14),
                 Text(
                   'Recent Conversations',

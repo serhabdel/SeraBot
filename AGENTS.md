@@ -77,10 +77,39 @@ addresses only, TLS end to end (the desktop only moves encrypted bytes),
 loopback CONNECT with a per-member token, audited per tunnel. Do not widen it
 (other hosts, LAN access, non-model traffic) without a new design.
 
+DeskDive computer control (0.75.5, `docs/specs/deskdive-computer-control.md`)
+is an approved exception to "no local-process runner", in the desktop apps
+only: the pinned [DeskDive](https://github.com/lymvista/DeskDive) release,
+checked by size and SHA-256 and installed by the member, lets one bot see or
+use this PC during a session the member starts at the PC (5, 15 or 30
+minutes, view or control). `pc_act` needs an approval every time (critical
+tier; no standing grant or YOLO bypasses it), frames live in memory only, and
+screen content is untrusted data. Mobile can watch the state and stop a
+session, never start one. Do not widen it (unattended starts, longer sessions,
+stored frames, other programs, server-side use) without a new design.
+
+There are two desktop apps (owner decision, 0.75.5,
+`docs/specs/desktop-rune.md`): `crates/serabot-desktop` (Dioxus, the shipping
+one) and `crates/serabot-desktop-rune` (the same app rewritten on
+[Rune](https://github.com/anomalyco/rune)). Both are maintained until the owner
+picks one. Shared logic is copied: a change to a UI-free module lands in both
+in the same commit (`python scripts/check-desktop-sync.py --copy`, enforced in
+CI), and a new screen or action ships in both. The Rune crate is its own
+workspace with its own `Cargo.lock`; its version follows the main one.
+
 Everything user-owned is UID-scoped — bots, skills, memory, documents,
 conversations, tasks, approvals, credentials, quotas. Store methods for
 user-owned rows always take the acting user's id; there is no unscoped path
 to user data.
+
+## UI work (owner decision, from 0.75.5)
+Use the `impeccable` skill (`.claude/skills/impeccable/`) for every UI change,
+on both desktops and on mobile. Read `PRODUCT.md` and `DESIGN.md` first, then
+the reference for the job (`layout`, `typeset`, `clarify`, `harden`, `polish`,
+`audit`, …); these screens are "operate" surfaces. `DESIGN.md` holds the
+tokens: change it together with `app.css`, `app/theme.rs` and the mobile theme.
+Do not run its launcher (`scripts/impeccable`): it downloads an engine binary
+that has not been reviewed. Read the context files directly instead.
 
 ## Build and verification
 Windows (MSVC + toolchain are installed but not on PATH):
@@ -89,6 +118,10 @@ Windows (MSVC + toolchain are installed but not on PATH):
 scripts\cargo-win.bat check --workspace --all-targets
 scripts\cargo-win.bat test --workspace --locked
 ```
+
+The Rune desktop is outside the workspace; run the same gate inside its folder
+(Rust 1.99 or newer). `cargo run -- --scene <name> --snap out.png --settle`
+draws a screen without a window.
 
 Linux (Ubuntu WSL):
 
@@ -108,7 +141,7 @@ Commit finished changes together with their tests in the same commit before endi
 - Start every work session by syncing with GitHub (`git fetch --all --prune` and `git pull --ff-only` on `main`) before touching code.
 - Work now ships as **patch batches** on top of the current minor: 0.74.1, 0.74.2, 0.74.3, … Most batches are fixes and polish to earlier releases.
 - Stay on the same minor until the owner explicitly says they are satisfied. Only then move to the next minor (for example 0.75.0). Never bump the minor on your own.
-- Each batch bumps the workspace version (`Cargo.toml`, `apps/serabot_mobile/pubspec.yaml`), adds `docs/release-<version>.md`, updates `tasks/todo.md`, and keeps `README.md` current.
+- Each batch bumps the workspace version (`Cargo.toml`, `crates/serabot-desktop-rune/Cargo.toml`, `apps/serabot_mobile/pubspec.yaml`), adds `docs/release-<version>.md`, updates `tasks/todo.md`, and keeps `README.md` current.
 - **Mobile ↔ Desktop parity (owner decision, from 0.75.2):** Always keep [`apps/serabot_mobile`](apps/serabot_mobile) aligned with [`crates/serabot-desktop`](crates/serabot-desktop) whenever shipping server-backed features (excluding PC-local-only tools such as ACP Claude Code, Desktop Network Relay, Local Folders, and local `rust-analyzer` LSP). Every new governance, workflow, studio, or bot-capability surface on Desktop ships in lockstep on Mobile.
 
 ## Security invariants
@@ -193,3 +226,4 @@ OVH is read-only unless the owner explicitly authorizes an additive installation
 - `crates/serabot/src/api/approvals.rs` (`GET /v1/overview`), `gateway.rs` (`boundary.denied`/`boundary.require_approval` SSE), `api/skills.rs` (`skill.proposal_decided` SSE), `crates/serabot-desktop/src/{ui_home,ui_skill_proposals,ui_workflows,capabilities,ui_settings}.rs` (Home Governance cards, Edit-before-Approve, Reset & Resume banner, 14 `KNOWN_TOOL_PACKS`), and `apps/serabot_mobile/lib/{governance_models,tools_studio_models,screens/today_screen,screens/boundaries_screen,screens/skill_proposals_screen,screens/audit_screen,screens/tools_studio_screen,screens/workflows_screen,screens/bots_screen}.dart` (`0.75.2`): Unified Command Center + full Mobile ↔ Desktop lockstep parity.
 - `crates/serabot/migrations/0060_risk_freeze_evals_and_http_cache.sql`, `gateway.rs` (`ApprovalRiskTier`), `scheduler.rs` / `api/routines.rs` (`/v1/automation/{freeze,thaw}`), `fetch.rs` / `watcher.rs` (`SafeFetcher::fetch_conditional` 304 cache & `watch_all_with_stagger`), `evals.rs` / `api/evals.rs` (`/v1/evals*` dry-run Safety Eval Bench), `crates/serabot-desktop/src/{ui_evals,ui_prompts,ui_cards,ui_home,ui_workflows}.rs`, `apps/serabot_mobile/lib/screens/{evals_screen,prompts_screen,memory_screen,approvals_screen,today_screen,workflows_screen,boundaries_screen,chat_screen}.dart`, and `docs/roadmap-0.75.x.md` (`0.75.3`): risk-tiered approvals, automation freeze, conditional HTTP 304 monitoring, guardrail test bench, full Mobile catch-up, and `0.75.4+` strategic roadmap.
 - `crates/serabot/migrations/0061_routine_pipelines.sql` through `0065_workspace_bundles.sql`, `routine_pipelines.rs`/`store_routine_pipelines.rs`/`api/routine_pipelines.rs`, `doc_collections.rs`/`store_doc_collections.rs`/`api/collections.rs`/`extract_structured.rs`, `triage.rs`/`store_triage.rs`/`api/triage.rs`, `budget_policy.rs`/`store_budget_policy.rs`/`api/budget.rs`, `workspace_bundle.rs`/`store_workspace_bundle.rs`/`api/workspace.rs`, `crates/serabot-desktop/src/{ui_triage.rs,ui/markdown.rs (CitationDrawer),ui_bots.rs (CollectionAssignments),ui_ops.rs (StorageHealthCard),ui_workflows.rs (PipelineCard)}`, `apps/serabot_mobile/lib/screens/{triage_screen.dart,offline_cache.dart}` (`0.75.4` — The Grand Convergence): bounded routine pipelines with nightly safety evals, document collections with verifiable inline citations, unified cross-channel triage lane with idempotent delivery, budget circuit breakers with route ROI, and workspace portability with storage health. Five migrations, five pillars, Desktop ↔ Mobile lockstep parity.
+- `crates/serabot/src/computer_control.rs` (+ `computer_control/tests.rs`), `local_relay.rs`, `runtime/screen.rs` (+ `runtime/screen_tests.rs`), `api/local.rs` (`POST /v1/local/computer/stop`), `gateway.rs` (`pc_act` critical tier, `approval_outdated`) — DeskDive computer control (0.75.5, `docs/specs/deskdive-computer-control.md`): PC-started view/control sessions (5/15/30 min, never renewed), pinned DeskDive 0.4.2 install checked by size + SHA-256, frames in memory only and untrusted, 120 actions/observations per session, remote stop only. Desktop: `crates/serabot-desktop/src/computer/{install,mcp,control,config}.rs`, `ui_computer.rs` (Settings → Tools → Computer control). Mobile: `apps/serabot_mobile/lib/{computer_models,health_models}.dart`, `screens/{computer_cards,health_cards,bot_catalog_screen}.dart` (session card + Stop on Today, never start). `crates/serabot-desktop-rune/` (own workspace + lockfile, `docs/specs/desktop-rune.md`, `.github/workflows/desktop-rune.yml`, synced by `scripts/check-desktop-sync.py`) — the Rune rewrite of the desktop, maintained next to the Dioxus one; known 0.75.5 gaps listed in `docs/release-0.75.5.md`. `crates/serabot-desktop/tests/css.rs` — five static guards over the console stylesheets (defined variables, focus-ring replacements, 4.5:1 contrast, status pills, no literal font sizes bypassing the text-size preference). `.claude/skills/impeccable/` + `PRODUCT.md` + `DESIGN.md` — the UI standard for all UI work (launcher never run). `docs/release-0.75.5.md` — release notes.

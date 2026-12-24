@@ -76,6 +76,9 @@ pub const DESTRUCTIVE_TOOLS: &[&str] = &[
     "routine_save",
     "routine_toggle",
     "routine_delete",
+    // 0.75.5: input on the member's own PC through DeskDive. The tool also
+    // refuses standing grants and auto-approve itself.
+    "pc_act",
     // 0.64: `whatsapp_link_send` is not here. It only reaches the member's own
     // allowed chats, under per-minute and daily caps (owner decision).
 ];
@@ -126,6 +129,9 @@ pub fn human_approval_headline(bot: &str, tool: &str, args: &Value, tool_summary
                 .or_else(|| str_arg("destination"))
                 .unwrap_or_else(|| "OneDrive".into());
             format!("{who} wants to upload a file to OneDrive ({dest}).")
+        }
+        crate::computer_control::PC_ACT_TOOL => {
+            crate::computer_control::approval_headline(who, args)
         }
         "local_write" | "local_export" => {
             let dest = str_arg("path")
@@ -273,7 +279,7 @@ pub fn approval_risk_tier(tool: &str) -> ApprovalRiskTier {
     match tool.trim() {
         "memory_delete" | "mail_delete" | "mail_send" | "agentmail_send" | "mail_reply"
         | "local_write" | "local_export" | "project_check" | "custom_tool_save"
-        | "custom_tool_delete" | "routine_delete" => ApprovalRiskTier::Critical,
+        | "custom_tool_delete" | "routine_delete" | "pc_act" => ApprovalRiskTier::Critical,
         other
             if is_destructive_tool(other)
                 || other.starts_with("plugin.")
@@ -406,6 +412,19 @@ pub trait Tool: Send + Sync {
         _context: &ToolContext,
     ) -> Result<Option<String>> {
         Ok(None)
+    }
+
+    /// Whether an approval asked for at `asked_at` no longer covers what the
+    /// call would act on now, although the destination reads the same. A tool
+    /// that acts inside a session (computer control) says yes once another
+    /// session has started. The action is then invalidated, like one whose
+    /// destination changed. Defaults to no.
+    async fn approval_outdated(
+        &self,
+        _asked_at: chrono::DateTime<chrono::Utc>,
+        _context: &ToolContext,
+    ) -> bool {
+        false
     }
 
     /// Whether the conversation's auto-approve switch may approve this call
@@ -1132,7 +1151,14 @@ impl Gateway {
             Some(rule) => format!("[Boundary: {rule}] {base_headline}"),
             None => base_headline,
         };
-        let preview = truncate_chars(canonical, 600);
+        // The owner must be able to read everything a computer action types, so
+        // that card is long enough for the longest text, escaped.
+        let (preview_chars, summary_chars) = if spec.name == crate::computer_control::PC_ACT_TOOL {
+            (5000, 5500)
+        } else {
+            (600, 1000)
+        };
+        let preview = truncate_chars(canonical, preview_chars);
         let combined = format!("{headline}\nPayload: {preview}");
         if self.policy.is_allowed(&combined) {
             details.summary = combined;
@@ -1161,7 +1187,7 @@ impl Gateway {
             &context.user_id,
             &action.id,
             &spec.name,
-            &truncate_chars(&details.summary, 1000),
+            &truncate_chars(&details.summary, summary_chars),
             chrono::Utc::now() + approval_ttl,
         )?;
         self.store.record_audit(
@@ -1359,6 +1385,23 @@ impl Gateway {
             )?;
             return Err(SeraError::InvalidState(
                 "the destination changed since approval; approve it again".into(),
+            ));
+        }
+        if tool.approval_outdated(action.created_at, context).await {
+            self.store
+                .update_action(&context.user_id, action_id, "invalidated", None)?;
+            self.store.record_audit(
+                &context.actor,
+                "approval.session_changed",
+                Some(&action.tool),
+                context.task_id.as_deref(),
+                None,
+                Some(action_id),
+                Some(self.policy.version()),
+                None,
+            )?;
+            return Err(SeraError::InvalidState(
+                "the session this was approved for has ended; ask again".into(),
             ));
         }
         // 0.75.1: re-verify enabled Deny boundaries before dispatching an
@@ -3741,6 +3784,7 @@ mod tests {
             "slack_post_message",
             "whatsapp_send_message",
             "whatsapp_send_template",
+            "pc_act",
         ] {
             assert!(is_destructive_tool(name), "{name}");
         }
@@ -3761,6 +3805,8 @@ mod tests {
             "exa_get_contents",
             "memory_save",
             "pdf_edit",
+            "pc_observe",
+            "pc_status",
         ] {
             assert!(!is_destructive_tool(name), "{name}");
         }

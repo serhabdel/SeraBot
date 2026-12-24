@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../computer_models.dart';
 import '../api_client.dart';
 import '../app_state.dart';
 import '../chat_controller.dart';
@@ -14,6 +15,7 @@ import '../markdown.dart';
 import '../models.dart';
 import '../preview_pane.dart';
 import '../widgets.dart';
+import 'computer_cards.dart';
 import 'trace_sheet.dart';
 import 'turn_memory_view.dart';
 
@@ -2490,8 +2492,8 @@ class _InlineApprovalCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final exp = shortTime(item.expiresAt);
     final parts = splitApprovalSummary(item.summary, headline: item.headline);
-    final cleanTier = (item.riskTier ?? 'standard').trim().toLowerCase();
-    final (String riskLabel, Color riskBg, Color riskFg) = item.isCritical
+    final cleanTier = approvalTier(item);
+    final (String riskLabel, Color riskBg, Color riskFg) = cleanTier == 'critical'
         ? ('Critical', scheme.errorContainer, scheme.onErrorContainer)
         : cleanTier == 'elevated'
             ? ('Elevated', scheme.tertiaryContainer, scheme.onTertiaryContainer)
@@ -2541,7 +2543,7 @@ class _InlineApprovalCard extends StatelessWidget {
                               const SizedBox(width: 4),
                               Flexible(
                                 child: Text(
-                                  item.tool,
+                                  approvalToolLabel(item.tool),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: Theme.of(context)
@@ -2592,6 +2594,7 @@ class _InlineApprovalCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(parts.headline, style: Theme.of(context).textTheme.bodyMedium),
+            if (item.tool == pcActTool) PcActionDetails(item),
             if (parts.payload != null) ...[
               const SizedBox(height: 4),
               ExpansionTile(
@@ -2651,7 +2654,7 @@ class _InlineApprovalCard extends StatelessWidget {
                   icon: const Icon(Icons.check_rounded, size: 16),
                   label: const Text('Approve'),
                 ),
-                if (!item.isCritical)
+                if (offersAlwaysAllow(item))
                   OutlinedButton(
                     onPressed: busy
                         ? null

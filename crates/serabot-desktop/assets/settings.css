@@ -114,7 +114,7 @@
 }
 
 .settings-save-bar-text {
-  font-size: var(--fs-small);
+  font-size: var(--fs-caption);
   color: var(--label-2);
 }
 
@@ -586,3 +586,26 @@
   flex: none;
 }
 
+
+/* Computer control (0.75.5). Everything else is shared card and sheet chrome. */
+.computer-countdown {
+  font-variant-numeric: tabular-nums;
+}
+
+.computer-progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.computer-recent {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Inside a sheet the banner lines up with the fields. */
+.banner.computer-consent {
+  margin: 0;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+}

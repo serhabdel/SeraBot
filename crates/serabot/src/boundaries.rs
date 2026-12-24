@@ -624,6 +624,13 @@ impl Store {
             ) {
                 matched_count += 1;
                 if matches.len() < MAX_DRY_RUN_PREVIEW {
+                    // Typed text stays in the approval; the preview is history.
+                    let combined_args = match canonical_args {
+                        Some(args) if tool == crate::computer_control::PC_ACT_TOOL => {
+                            crate::computer_control::audit_args(&args)
+                        }
+                        _ => combined_args,
+                    };
                     let preview_raw = if !combined_args.is_empty() {
                         truncate_chars(&combined_args, 140)
                     } else {

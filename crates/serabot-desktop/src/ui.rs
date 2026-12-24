@@ -471,6 +471,7 @@ fn capability_label(tool: &str) -> Option<&'static str> {
         "image_inspect" | "image_resize" | "image_convert" => Some("Images"),
         "local_list" | "local_search" | "local_stat" | "local_read" | "local_write"
         | "local_import" | "local_export" => Some("Folders on this PC"),
+        "pc_observe" | "pc_act" | "pc_status" => Some("This PC's screen, mouse and keyboard"),
         "xlsx_analyze" | "timesheet_analyze" => Some("Spreadsheet analysis"),
         "rag_search" | "document_index" => Some("Document search"),
         "fetch_url" | "watch_now" | "firecrawl_scrape" | "firecrawl_map" | "firecrawl_search"
@@ -834,6 +835,19 @@ fn App() -> Element {
     // Chat links open through the session (the checked open path), so the
     // markdown renderer reaches it by context instead of a raw anchor.
     use_context_provider(|| session);
+    // The event loop leaves the process without dropping the session, so end
+    // computer control before the window closes.
+    #[cfg(windows)]
+    dioxus::desktop::use_wry_event_handler(move |event, _| {
+        if let dioxus::desktop::tao::event::Event::WindowEvent {
+            event: dioxus::desktop::WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            let computer = session.peek().computer.clone();
+            computer.end_and_wait(serabot_desktop::computer::EndReason::AppExit);
+        }
+    });
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut revision = use_signal(|| 0u64);
     use_coroutine(move |_: UnboundedReceiver<()>| async move {

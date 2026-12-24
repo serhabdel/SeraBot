@@ -10,6 +10,10 @@
 //!
 //! Everything is in memory and per user: a user can only poll for, and answer,
 //! their own requests.
+//!
+//! The same slot carries the member's computer control session and its `pc_*`
+//! requests (0.75.5). Those are queued by `computer_control`, never by
+//! [`LocalRelay::call_with`], so a folder may even be called `computer`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -35,11 +39,11 @@ pub const MAX_TRANSFER_CHUNK_B64: usize = TRANSFER_CHUNK_BYTES.div_ceil(3) * 4 +
 /// Largest reply the desktop may send back (a base64 chunk plus framing).
 pub const MAX_RESULT_BYTES: usize = MAX_TRANSFER_CHUNK_B64 + 4096;
 /// A desktop that polled within this window counts as online.
-const ONLINE_WINDOW: Duration = Duration::from_secs(45);
+pub(crate) const ONLINE_WINDOW: Duration = Duration::from_secs(45);
 /// How long a tool waits for the desktop to answer.
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Queued, unanswered requests per user.
-const MAX_QUEUED: usize = 8;
+pub(crate) const MAX_QUEUED: usize = 8;
 const MAX_ROOTS: usize = 16;
 /// Longest long-poll the server will hold open.
 pub const MAX_POLL_WAIT: Duration = Duration::from_secs(25);
@@ -137,7 +141,8 @@ const MAX_SCOPED_BOTS: usize = 64;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayRequest {
     pub id: String,
-    /// `list`, `read` or `write`.
+    /// `list`, `read`, `write`, ... for folders; `pc_observe`, `pc_act` or
+    /// `pc_stop` for computer control.
     pub op: String,
     pub root: String,
     pub path: String,
@@ -160,12 +165,14 @@ pub struct RelayResult {
 }
 
 #[derive(Default)]
-struct Slot {
+pub(crate) struct Slot {
     roots: Vec<LocalRoot>,
-    last_seen: Option<Instant>,
-    queue: VecDeque<RelayRequest>,
-    waiters: HashMap<String, oneshot::Sender<RelayResult>>,
-    notify: Arc<Notify>,
+    pub(crate) last_seen: Option<Instant>,
+    pub(crate) queue: VecDeque<RelayRequest>,
+    pub(crate) waiters: HashMap<String, oneshot::Sender<RelayResult>>,
+    pub(crate) notify: Arc<Notify>,
+    /// Computer control session (0.75.5).
+    pub(crate) computer: crate::computer_control::ComputerSlot,
 }
 
 #[derive(Default)]
@@ -208,7 +215,7 @@ impl LocalRelay {
         Arc::new(Self::default())
     }
 
-    fn with_slot<R>(&self, user_id: &str, f: impl FnOnce(&mut Slot) -> R) -> R {
+    pub(crate) fn with_slot<R>(&self, user_id: &str, f: impl FnOnce(&mut Slot) -> R) -> R {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         f(slots.entry(user_id.to_owned()).or_default())
     }
@@ -288,10 +295,16 @@ impl LocalRelay {
     /// Hand the desktop's answer to the waiting tool call. False when the
     /// request is unknown for this user, already answered, or expired.
     pub fn complete(&self, user_id: &str, request_id: &str, result: RelayResult) -> bool {
-        let sender = self.with_slot(user_id, |slot| slot.waiters.remove(request_id));
+        let (sender, stop) = self.with_slot(user_id, |slot| {
+            (
+                slot.waiters.remove(request_id),
+                // Nobody waits for the answer to a remote computer stop.
+                slot.computer.finish_stop(request_id),
+            )
+        });
         match sender {
             Some(sender) => sender.send(result).is_ok(),
-            None => false,
+            None => stop,
         }
     }
 
@@ -320,6 +333,10 @@ impl LocalRelay {
         args: Value,
     ) -> Result<String> {
         let user_id = context.user_id.as_str();
+        // Computer operations have their own path with its own session check.
+        if op.starts_with(crate::computer_control::COMPUTER_OP_PREFIX) {
+            return Err(SeraError::Forbidden("not a local folder operation".into()));
+        }
         if !valid_root_id(root) {
             return Err(SeraError::Validation("invalid local folder id".into()));
         }

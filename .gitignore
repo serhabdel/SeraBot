@@ -29,3 +29,7 @@ dist/
 __pycache__/
 .DS_Store
 Thumbs.db
+
+# impeccable: the skill is committed, its downloaded engine is not.
+.claude/skills/impeccable/scripts/bin/
+.impeccable/

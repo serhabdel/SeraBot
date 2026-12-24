@@ -1,0 +1,3 @@
+# cmd.exe breaks on LF-only batch files; the sh launcher breaks on CRLF.
+impeccable.cmd text eol=crlf
+impeccable text eol=lf

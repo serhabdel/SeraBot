@@ -377,6 +377,26 @@ allowlisted roots and long-polls for one request; `POST /v1/local/result/{id}`
 answers it; `GET /v1/local/status` reports `online` and the registered roots.
 All three act for the authenticated user only.
 
+### Computer control (0.75.5)
+
+The same relay carries the desktop's computer control session
+(`docs/specs/deskdive-computer-control.md`). There is no route that starts one.
+
+- `POST /v1/local/poll` accepts an optional
+  `"computer": {"bot", "mode": "view|control", "expires_in_secs", "state": "ready|paused|reviewing|stopped"}`.
+  Missing means no session. The server uses at most 1800 seconds, never extends
+  a running session, and drops it after 45 seconds without a poll.
+- `GET /v1/local/status` adds
+  `"computer": null | {"bot", "mode", "state", "expires_in_secs"}`.
+- `POST /v1/local/computer/stop` (no body) ends the caller's session at once and
+  tells the desktop on its next poll. Returns `{"stopped": true|false}`.
+- Requests for the desktop use `root` `computer` and the operations
+  `pc_observe`, `pc_act` and `pc_stop`. A shared folder may also have the id
+  `computer`, so tell them apart by `op`, not by `root`.
+
+Session starts and ends are audited as `computer.started`, `computer.stopped`
+and `computer.expired`, and sent as the `computer.session` event.
+
 ## Memory
 
 Owner-scoped memory with mandatory provenance. Mutations are audited and

@@ -2,9 +2,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
+import '../computer_models.dart';
 import '../governance_models.dart';
 import '../models.dart';
 import '../widgets.dart';
+import 'computer_cards.dart';
 
 /// Pending approvals & active standing grants (`GET/POST /v1/approvals*`,
 /// `GET/DELETE /v1/standing-grants*`) — upgraded with risk badges & grants
@@ -233,14 +235,15 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  a.tool,
+                  approvalToolLabel(a.tool),
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
-              _riskBadge(context, a.riskTier),
+              _riskBadge(context, approvalTier(a)),
             ]),
             const SizedBox(height: 6),
             Text(parts.headline),
+            if (a.tool == pcActTool) PcActionDetails(a),
             if (parts.payload != null) ...[
               const SizedBox(height: 4),
               ExpansionTile(
@@ -275,7 +278,7 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
                 onPressed: busy ? null : () => _decide(a, ApprovalDecision.once),
                 child: const Text('Approve once'),
               ),
-              if (!a.isCritical)
+              if (offersAlwaysAllow(a))
                 OutlinedButton(
                   onPressed:
                       busy ? null : () => _decide(a, ApprovalDecision.always),

@@ -1191,7 +1191,9 @@ impl Runtime {
                 self.gateway
                     .scan_egress(&user, &serde_json::to_string(&tool_specs)?)?;
                 // Vault values never reach a model: redact a copy of the request.
-                let outgoing = self.gateway.redact_messages(&user, &state.messages)?;
+                let mut outgoing = self.gateway.redact_messages(&user, &state.messages)?;
+                // The newest PC screen goes into this copy only.
+                self.attach_screen(&user, &turn.id, &mut outgoing);
                 let may_switch = self.turn_may_switch(&user, &state);
                 let route_call = failover::RouteCall {
                     user: &user,
@@ -1759,7 +1761,8 @@ impl Runtime {
     ) -> Option<String> {
         let route = self.checked_route(user, &state.route).ok()?;
         self.scan_model_messages(user, transcript).ok()?;
-        let outgoing = self.gateway.redact_messages(user, transcript).ok()?;
+        let mut outgoing = self.gateway.redact_messages(user, transcript).ok()?;
+        self.attach_screen(user, &turn.id, &mut outgoing);
         let thinking = self.turn_thinking(user, conversation_id, bot);
         let may_switch = self.turn_may_switch(user, state);
         // The final no-tools call can also be slow: beat while it runs.
@@ -1956,10 +1959,14 @@ impl Runtime {
                 None,
                 ordinal,
             );
-            let executed = tokio::select! {
-                biased;
-                _ = stop_token.cancelled() => None,
-                res = self.gateway.execute(&call.name, call.arguments.clone(), context) => Some(res),
+            let executed = if let Some(refusal) = self.screen_refusal(call, state) {
+                Some(Err(refusal))
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = stop_token.cancelled() => None,
+                    res = self.gateway.execute(&call.name, call.arguments.clone(), context) => Some(res),
+                }
             };
             let Some(result) = executed else {
                 let task_uncertain = self

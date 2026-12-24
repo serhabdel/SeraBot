@@ -26,6 +26,8 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 webbrowser = "1"
 zeroize = "1"
+# Computer control: unpack `deskdive.exe` from its pinned release archive.
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
 # Linked-device WhatsApp card: the pairing QR drawn locally as SVG, and a
 # oneshot channel to hand an API result back to the UI.
 qrcode = { version = "0.14", optional = true, default-features = false, features = ["svg"] }
