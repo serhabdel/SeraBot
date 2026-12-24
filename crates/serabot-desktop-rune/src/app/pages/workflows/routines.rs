@@ -108,7 +108,7 @@ fn save(s: &mut App) {
     s.ui.workflows.remote.save_routine(creds, name, body);
 }
 
-fn visible<'a>(s: &'a App) -> Vec<&'a Routine> {
+fn visible(s: &App) -> Vec<&Routine> {
     let state = &s.ui.workflows;
     let snapshot = &s.session.state.workflows;
     snapshot
@@ -149,16 +149,18 @@ pub(super) fn section(
     let shown = visible(s);
     let mut actions = Vec::new();
     if let Some(frozen) = frozen.filter(|_| snapshot.routines_supported) {
-        actions.push(shared::ghost(
-            k,
-            if frozen {
-                "Resume automation"
-            } else {
-                "Freeze all"
-            },
-            move |s| s.ui.workflows.confirm_freeze = Some(!frozen),
-        )
-        .key("freeze-all"));
+        actions.push(
+            shared::ghost(
+                k,
+                if frozen {
+                    "Resume automation"
+                } else {
+                    "Freeze all"
+                },
+                move |s| s.ui.workflows.confirm_freeze = Some(!frozen),
+            )
+            .key("freeze-all"),
+        );
     }
     if !create::free_slots(s).is_empty() || snapshot.routines_supported {
         actions.push(shared::ghost(k, "Add", |s| create::open(s, false)).key("add-routine"));
@@ -177,7 +179,9 @@ pub(super) fn section(
             &icons::WORKFLOWS,
             "No routines scheduled yet",
             "Schedule a morning brief or a recurring watch digest to run by itself.",
-            Some(shared::button(k, "Add a routine", |s| create::open(s, false))),
+            Some(shared::button(k, "Add a routine", |s| {
+                create::open(s, false)
+            })),
         )]
     } else if shown.is_empty() {
         vec![no_match(k, "routines")]
@@ -374,30 +378,25 @@ pub(super) fn half(field: El) -> El {
     col().grow(1.0).flex_basis(0.0).min_w(0.0).child(field)
 }
 
-fn editor(
-    k: &Kit,
-    r: &Routine,
-    draft: &Draft,
-    data: &remote::Data,
-    menus: &mut Vec<El>,
-) -> El {
+fn editor(k: &Kit, r: &Routine, draft: &Draft, data: &remote::Data, menus: &mut Vec<El>) -> El {
     let custom = r.name.starts_with("custom_");
     let trigger = Button::new("Presets")
         .variant(ButtonVariant::Ghost)
         .trailing(rune::icon(&icons::CHEVRON_DOWN, 14.0))
         .build(k)
         .key("edit-tz-presets");
-    let mut menu = Menu::new("edit-tz-menu")
-        .trigger(trigger)
-        .open_state(&draft.tz_menu, |a: &mut App| {
-            // The menu only exists while the draft does.
-            &mut a
-                .ui
-                .workflows
-                .routine_draft
-                .get_or_insert_with(Draft::blank)
-                .tz_menu
-        });
+    let mut menu =
+        Menu::new("edit-tz-menu")
+            .trigger(trigger)
+            .open_state(&draft.tz_menu, |a: &mut App| {
+                // The menu only exists while the draft does.
+                &mut a
+                    .ui
+                    .workflows
+                    .routine_draft
+                    .get_or_insert_with(Draft::blank)
+                    .tz_menu
+            });
     for tz in TIMEZONE_PRESETS {
         menu = menu.item(
             MenuItem::new(tz)

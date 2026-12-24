@@ -135,7 +135,11 @@ fn tiles(k: &Kit, entries: &[VaultEntry]) -> El {
             .radius(k.radius.lg)
             .fill(k.c.layer_01)
             .label(format!("{label}: {value}. {hint}"))
-            .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_muted))
+            .child(
+                text(label.to_owned())
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            )
             .child(
                 text(value.to_string())
                     .font(k.ty.body_medium)
@@ -183,7 +187,10 @@ fn credentials(s: &App, k: &Kit) -> El {
             .min_w(0.0)
             .gap(2.0)
             .child(widgets::section_title(k, "Credentials"))
-            .child(widgets::muted(k, "Names and sites only. Values are never shown.")),
+            .child(widgets::muted(
+                k,
+                "Names and sites only. Values are never shown.",
+            )),
     );
     if vault.loaded {
         head = head.child(
@@ -299,7 +306,10 @@ fn credentials(s: &App, k: &Kit) -> El {
                 .label("Kind of credential")
                 .fit()
                 .on_pick(|s: &mut App, i, _| {
-                    s.ui.vault.kind = i.checked_sub(1).and_then(|i| VaultKind::ALL.get(i)).copied();
+                    s.ui.vault.kind = i
+                        .checked_sub(1)
+                        .and_then(|i| VaultKind::ALL.get(i))
+                        .copied();
                 })
                 .build(k),
         ),
@@ -415,11 +425,7 @@ fn entry_row(s: &App, k: &Kit, entry: &VaultEntry) -> El {
         row()
             .items_center()
             .gap(8.0)
-            .child(
-                text("Delete?")
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_base),
-            )
+            .child(text("Delete?").font(k.ty.small_medium).color(k.c.text_base))
             .child(
                 Button::new("Delete")
                     .variant(ButtonVariant::Danger)

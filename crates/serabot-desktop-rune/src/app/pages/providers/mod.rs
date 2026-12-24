@@ -121,6 +121,8 @@ fn pick(
     let closed = SelectState::default();
     let open = s.ui.providers.selects.get(&key).unwrap_or(&closed);
     let owned = key.clone();
+    // `Select::on_choose` asks for a `Clone` handler; an `Arc` makes any closure cloneable.
+    let on_choose = std::sync::Arc::new(on_choose);
     let select = Select::options(
         key.clone(),
         options
@@ -348,7 +350,7 @@ fn overlays(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .providers
             .iter()
             .find(|p| &p.id == id)
-            .map(|p| cards::title(p))
+            .map(cards::title)
             .unwrap_or_else(|| id.clone());
         let target = id.clone();
         parts::confirm(

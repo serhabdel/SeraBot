@@ -26,7 +26,11 @@ fn chip(k: &Kit, image: bool, name: &str, size: Option<u64>) -> El {
         .help(name.to_owned())
         .child(widgets::icon(
             k,
-            if image { &icons::IMAGE } else { &icons::PAPERCLIP },
+            if image {
+                &icons::IMAGE
+            } else {
+                &icons::PAPERCLIP
+            },
             14.0,
         ))
         .child(line(name.to_owned(), k.ty.small_medium, k.c.text_base));
@@ -70,7 +74,11 @@ pub fn attached(s: &App, k: &Kit, files: &[AttachmentInfo]) -> El {
 
 /// Files a reply made: preview, open in the default app, save a copy.
 pub fn made(s: &App, k: &Kit, entries: &[LibraryEntry]) -> El {
-    let mut out = col().w_full().gap(4.0).role("list").label("Files from this reply");
+    let mut out = col()
+        .w_full()
+        .gap(4.0)
+        .role("list")
+        .label("Files from this reply");
     for entry in entries {
         out = out.child(made_row(s, k, entry));
     }
@@ -86,7 +94,11 @@ fn made_row(s: &App, k: &Kit, entry: &LibraryEntry) -> El {
     let mime = entry.mime.as_deref().unwrap_or_default();
     let busy = s.session.downloading;
     let (open_hash, save_hash) = (entry.hash.clone(), entry.hash.clone());
-    let glyph = if mime.starts_with("image/") { &icons::IMAGE } else { &icons::PAPERCLIP };
+    let glyph = if mime.starts_with("image/") {
+        &icons::IMAGE
+    } else {
+        &icons::PAPERCLIP
+    };
     let mut out = row()
         .key(format!("made-{}", entry.hash))
         .role("listitem")
@@ -100,9 +112,14 @@ fn made_row(s: &App, k: &Kit, entry: &LibraryEntry) -> El {
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_weak)
         .child(widgets::icon(k, glyph, 16.0))
-        .child(line(name, k.ty.ui, k.c.text_base).grow(1.0).help(
-            entry.filename.clone().unwrap_or_else(|| "No file name".into()),
-        ));
+        .child(
+            line(name, k.ty.ui, k.c.text_base).grow(1.0).help(
+                entry
+                    .filename
+                    .clone()
+                    .unwrap_or_else(|| "No file name".into()),
+            ),
+        );
     if preview_kind_for_entry(entry.filename.as_deref(), entry.mime.as_deref()).is_some() {
         let hash = entry.hash.clone();
         out = out.child(button(k, "Preview", ButtonVariant::Ghost, move |s| {
@@ -110,12 +127,16 @@ fn made_row(s: &App, k: &Kit, entry: &LibraryEntry) -> El {
         }));
     }
     out.child(
-        Button::new(if inline_player(mime).is_some() { "Play" } else { "Open" })
-            .variant(ButtonVariant::Ghost)
-            .help("Opens in the default app")
-            .disabled(busy)
-            .on_press(move |s: &mut App| s.session.open_artifact(open_hash.clone()))
-            .build(k),
+        Button::new(if inline_player(mime).is_some() {
+            "Play"
+        } else {
+            "Open"
+        })
+        .variant(ButtonVariant::Ghost)
+        .help("Opens in the default app")
+        .disabled(busy)
+        .on_press(move |s: &mut App| s.session.open_artifact(open_hash.clone()))
+        .build(k),
     )
     .child(
         IconButton::new(&icons::DOWNLOAD)
@@ -155,7 +176,11 @@ pub fn trailing(s: &App, k: &Kit, entries: &[LibraryEntry]) -> El {
         );
     }
     let all = room(s).open.contains("all-files");
-    let shown = if all { entries.len() } else { entries.len().min(MAX_CARDS) };
+    let shown = if all {
+        entries.len()
+    } else {
+        entries.len().min(MAX_CARDS)
+    };
     out = out.child(made(s, k, &entries[..shown]));
     if entries.len() > MAX_CARDS {
         let label = if all {
@@ -185,12 +210,15 @@ pub fn held(s: &App, k: &Kit) -> Option<El> {
                 .role("alert")
                 .items_center()
                 .gap(8.0)
-                .child(
-                    helpers::para(helpers::plain(notice), k.ty.ui, k.c.danger.fg).grow(1.0),
-                )
-                .child(helpers::ghost_icon(k, &icons::X, "Dismiss the file notice", |s| {
-                    s.session.attach_notice = None;
-                })),
+                .child(helpers::para(helpers::plain(notice), k.ty.ui, k.c.danger.fg).grow(1.0))
+                .child(helpers::ghost_icon(
+                    k,
+                    &icons::X,
+                    "Dismiss the file notice",
+                    |s| {
+                        s.session.attach_notice = None;
+                    },
+                )),
         );
     }
     let mut chips = row().w_full().flex_wrap().gap(6.0);

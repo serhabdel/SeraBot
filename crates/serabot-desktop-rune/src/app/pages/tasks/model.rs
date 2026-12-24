@@ -19,7 +19,6 @@ impl TaskView {
             Self::Kanban => "Board",
         }
     }
-
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -448,7 +447,6 @@ pub fn right_status(status: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-
 
 pub fn today_iso() -> String {
     let (y, m, d) = today();

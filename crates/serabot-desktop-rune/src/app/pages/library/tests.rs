@@ -9,11 +9,7 @@ use crate::app::App;
 use crate::app::shell::test_support::{press, renders, runtime, shows};
 
 fn open(name: &str) -> Runtime<App> {
-    let scene = SCENES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .expect("scene")
-        .1;
+    let scene = SCENES.iter().find(|(n, _)| *n == name).expect("scene").1;
     runtime(scene, (1280.0, 820.0), Theme::Dark)
 }
 
@@ -38,7 +34,12 @@ fn a_failed_delete_keeps_the_file_and_says_why() {
     let mut rt = open("library-delete");
     press(&mut rt, "delete-yes");
     let confirm = rt.state.ui.library.confirm.as_ref().expect("still open");
-    assert!(confirm.error.as_deref().is_some_and(|e| e.contains(NOT_SIGNED_IN)));
+    assert!(
+        confirm
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains(NOT_SIGNED_IN))
+    );
     assert_eq!(rt.state.ui.library.items.len(), 5);
 }
 
@@ -49,6 +50,7 @@ fn the_tabs_and_the_search_narrow_the_list() {
     assert!(shows(&rt, "member-list.csv"));
     assert!(!shows(&rt, "planting-plan.docx"));
     rt.state.ui.library.search = rune::TextEdit::new("nothing like this");
+    rt.invalidate();
     rt.frame(2.0);
     assert!(shows(&rt, "No files match these filters"));
     press(&mut rt, "library-reset");
@@ -58,8 +60,16 @@ fn the_tabs_and_the_search_narrow_the_list() {
 #[test]
 fn attaching_is_refused_for_a_full_composer() {
     let mut rt = open("library");
-    rt.state.session.composer_files =
-        vec![Default::default(); serabot_desktop::MAX_ATTACHMENTS];
+    rt.state.session.composer_files = vec![
+        serabot_desktop::AttachmentInfo {
+            id: String::new(),
+            filename: String::new(),
+            mime: String::new(),
+            size_bytes: 0,
+            is_image: false,
+        };
+        serabot_desktop::MAX_ATTACHMENTS
+    ];
     press(&mut rt, &format!("attach-{}", hash(1)));
     assert!(!rt.state.ui.library.attaching);
     assert!(

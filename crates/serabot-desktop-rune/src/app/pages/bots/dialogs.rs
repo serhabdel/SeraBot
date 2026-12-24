@@ -10,6 +10,7 @@ use serabot_desktop::state::{meet_order, shipped_label};
 use super::picker;
 use crate::app::{App, widgets};
 
+#[allow(clippy::large_enum_variant)] // one dialog open at a time; boxing the Group variant would noise up 18 match sites
 pub(super) enum Dialogs {
     Chat {
         name: TextEdit,
@@ -132,7 +133,11 @@ pub(super) fn field(k: &Kit, label: &str, input: El) -> El {
     col()
         .w_full()
         .gap(4.0)
-        .child(text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(
+            text(label.to_owned())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
         .child(input)
 }
 
@@ -208,32 +213,28 @@ fn new_chat(app: &App, k: &Kit, name: &TextEdit, id: &TextEdit, over: &mut Vec<E
         },
         over,
     );
-    let mut body = col()
-        .w_full()
-        .gap(12.0)
-        .child(kind_picker)
-        .child(field(
-            k,
-            "Name",
-            TextInput::new(name)
-                .placeholder("For example Finance")
-                .label("Name")
-                .on_edit(|s: &mut App| match &mut s.ui.bots.dialog {
-                    Some(Dialogs::Chat { name, .. }) => name,
-                    _ => &mut s.ui.bots.search,
-                })
-                .on_change(|s: &mut App, _: &mut Tx| {
-                    if let Some(Dialogs::Chat { name, id, auto }) = &mut s.ui.bots.dialog {
-                        s.session.fleet.conv_title = name.text.clone();
-                        if *auto || id.text.is_empty() {
-                            *id = TextEdit::new(&slugify_title(&name.text));
-                            *auto = true;
-                        }
+    let mut body = col().w_full().gap(12.0).child(kind_picker).child(field(
+        k,
+        "Name",
+        TextInput::new(name)
+            .placeholder("For example Finance")
+            .label("Name")
+            .on_edit(|s: &mut App| match &mut s.ui.bots.dialog {
+                Some(Dialogs::Chat { name, .. }) => name,
+                _ => &mut s.ui.bots.search,
+            })
+            .on_change(|s: &mut App, _: &mut Tx| {
+                if let Some(Dialogs::Chat { name, id, auto }) = &mut s.ui.bots.dialog {
+                    s.session.fleet.conv_title = name.text.clone();
+                    if *auto || id.text.is_empty() {
+                        *id = TextEdit::new(slugify_title(&name.text));
+                        *auto = true;
                     }
-                })
-                .on_submit(|s: &mut App, _: &mut Tx| create_chat(s))
-                .build(k),
-        ));
+                }
+            })
+            .on_submit(|s: &mut App, _: &mut Tx| create_chat(s))
+            .build(k),
+    ));
     let slug = id.text.trim().to_owned();
     let invalid = !slug.is_empty() && !serabot_desktop::valid_slug(&slug);
     body = body.child(field(
@@ -545,20 +546,22 @@ fn new_group(
             let chosen = draft.members.contains(&bot.id);
             let id = bot.id.clone();
             let key = format!("member-{id}");
-            members = members.child(el().key(key).child(
-                Checkbox::new(chosen)
-                    .label(label)
-                    .disabled(!chosen && draft.members.len() >= max)
-                    .on_toggle(move |s: &mut App| {
-                        let list = &mut s.session.new_group.members;
-                        if let Some(at) = list.iter().position(|m| *m == id) {
-                            list.remove(at);
-                        } else if list.len() < serabot_desktop::MAX_TEAM_MEMBERS {
-                            list.push(id.clone());
-                        }
-                    })
-                    .build(k),
-            ));
+            members = members.child(
+                el().key(key).child(
+                    Checkbox::new(chosen)
+                        .label(label)
+                        .disabled(!chosen && draft.members.len() >= max)
+                        .on_toggle(move |s: &mut App| {
+                            let list = &mut s.session.new_group.members;
+                            if let Some(at) = list.iter().position(|m| *m == id) {
+                                list.remove(at);
+                            } else if list.len() < serabot_desktop::MAX_TEAM_MEMBERS {
+                                list.push(id.clone());
+                            }
+                        })
+                        .build(k),
+                ),
+            );
         }
     }
     body = body.child(members);

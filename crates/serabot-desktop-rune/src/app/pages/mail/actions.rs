@@ -135,6 +135,8 @@ pub fn reload(app: &mut App) {
     let generation = m.generation;
     let (account, folder) = (m.account.clone(), m.folder.clone());
     let query = m.active_search.trim().to_owned();
+    // The `mail_messages` job's answer: the folder list and the message list.
+    type FoldersAndMessages = (Option<Vec<String>>, Result<Vec<MailMessageInfo>, String>);
     call(
         app,
         "mail_messages",
@@ -147,7 +149,7 @@ pub fn reload(app: &mut App) {
             };
             Ok((folders, list.map_err(text_err)))
         },
-        move |app, res: Result<(Option<Vec<String>>, Result<Vec<MailMessageInfo>, String>), _>, _| {
+        move |app, res: Result<FoldersAndMessages, _>, _| {
             let m = &mut app.ui.mail;
             if m.generation != generation {
                 return;
@@ -880,7 +882,7 @@ pub fn ask_bot(app: &mut App, instruction: &str) {
     );
     app.session.replace_composer(prompt);
     app.session
-        .open_section(serabot_desktop::session::Section::Chat);
+        .open_page(serabot_desktop::session::Section::Chat);
 }
 
 // ----------------------------------------------------------- selection ----

@@ -131,9 +131,30 @@ fn full(app: &mut App) {
             12_900,
             &today,
         ),
-        item(3, "uploaded", "greenhouse.png", "image/png", 820_000, "2026-03-02"),
-        item(4, "uploaded", "member-list.csv", "text/csv", 2_100, "2026-03-01"),
-        item(5, "generated", "welcome-leaflet.pdf", "application/pdf", 240_000, "2026-02-11"),
+        item(
+            3,
+            "uploaded",
+            "greenhouse.png",
+            "image/png",
+            820_000,
+            "2026-03-02",
+        ),
+        item(
+            4,
+            "uploaded",
+            "member-list.csv",
+            "text/csv",
+            2_100,
+            "2026-03-01",
+        ),
+        item(
+            5,
+            "generated",
+            "welcome-leaflet.pdf",
+            "application/pdf",
+            240_000,
+            "2026-02-11",
+        ),
     ];
     state.collections = vec![Collection {
         id: "col-1".to_owned(),
@@ -141,7 +162,9 @@ fn full(app: &mut App) {
         description: "Plans for the spring season".to_owned(),
     }];
     state.tags.insert(hash(1), vec!["col-1".to_owned()]);
-    state.thumbs.insert(hash(3), Thumb::Ready(picture(240, 160)));
+    state
+        .thumbs
+        .insert(hash(3), Thumb::Ready(picture(240, 160)));
 }
 
 /// A flat drawing standing in for a photo.

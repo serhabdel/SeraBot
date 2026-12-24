@@ -57,7 +57,11 @@ fn commit(s: &mut App) {
 fn entry(s: &App, k: &Kit, item: &QueuedMessage, index: usize, count: usize) -> El {
     let id = item.id;
     let body = row().key(format!("queued-{id}")).role("listitem").w_full();
-    if let Some((_, edit)) = room(s).queue_edit.as_ref().filter(|(editing, _)| *editing == id) {
+    if let Some((_, edit)) = room(s)
+        .queue_edit
+        .as_ref()
+        .filter(|(editing, _)| *editing == id)
+    {
         return body
             .items_center()
             .gap(8.0)
@@ -67,9 +71,7 @@ fn entry(s: &App, k: &Kit, item: &QueuedMessage, index: usize, count: usize) -> 
                     .width(None)
                     .label("Queued message")
                     .autofocus()
-                    .on_edit(|s: &mut App| {
-                        &mut room_mut(s).queue_edit.get_or_insert_default().1
-                    })
+                    .on_edit(|s: &mut App| &mut room_mut(s).queue_edit.get_or_insert_default().1)
                     .on_submit(|s: &mut App, _: &mut Tx| commit(s))
                     .build(k)
                     .grow(1.0)
@@ -93,9 +95,11 @@ fn entry(s: &App, k: &Kit, item: &QueuedMessage, index: usize, count: usize) -> 
     if item.steer {
         facts.push("sent next".to_owned());
     }
-    let mut out = body.min_h(36.0).items_center().gap(4.0).child(
-        line(helpers::preview(&item.text, 160), k.ty.ui, k.c.text_base).grow(1.0),
-    );
+    let mut out = body
+        .min_h(36.0)
+        .items_center()
+        .gap(4.0)
+        .child(line(helpers::preview(&item.text, 160), k.ty.ui, k.c.text_base).grow(1.0));
     if !facts.is_empty() {
         out = out.child(line(facts.join(" · "), k.ty.small, k.c.text_muted));
     }
@@ -109,11 +113,16 @@ fn entry(s: &App, k: &Kit, item: &QueuedMessage, index: usize, count: usize) -> 
             s.session.queue_move(id, false);
         }));
     }
-    out.child(ghost_icon(k, &icons::EDIT, "Edit queued message", move |s| {
-        if let Some(text) = s.session.queue_begin_edit(id) {
-            room_mut(s).queue_edit = Some((id, rune::TextEdit::new(text)));
-        }
-    }))
+    out.child(ghost_icon(
+        k,
+        &icons::EDIT,
+        "Edit queued message",
+        move |s| {
+            if let Some(text) = s.session.queue_begin_edit(id) {
+                room_mut(s).queue_edit = Some((id, rune::TextEdit::new(text)));
+            }
+        },
+    ))
     .child(
         ghost_icon(
             k,

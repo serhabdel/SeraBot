@@ -201,14 +201,13 @@ fn stats(s: &App, k: &Kit) -> El {
             .radius(k.radius.lg)
             .fill(k.c.layer_01)
             .label(format!("{label}: {value}. {hint}"))
-            .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_muted))
-            .child(text(value).font(k.ty.body_medium).color(k.c.text_base))
             .child(
-                text(hint)
+                text(label.to_owned())
                     .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .truncate(),
+                    .color(k.c.text_muted),
             )
+            .child(text(value).font(k.ty.body_medium).color(k.c.text_base))
+            .child(text(hint).font(k.ty.small).color(k.c.text_muted).truncate())
     };
     row()
         .w_full()

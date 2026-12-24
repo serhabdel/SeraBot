@@ -2,8 +2,8 @@
 
 use rune::{El, Key, KeyEvent, LiveRegion, TextEdit, Tx, col, row};
 use rune_kit::{
-    BadgeVariant, Button, ButtonVariant, Dialog, IconButton,
-    IconButtonVariant, Keybind, Kit, Menu, MenuItem, Placement, Popover, ScrollBar as _, Skeleton, TextInput,
+    BadgeVariant, Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Keybind, Kit, Menu,
+    MenuItem, Placement, Popover, ScrollBar as _, Skeleton, TextInput,
 };
 use serabot_desktop::bot_chats;
 use serabot_desktop::chat_compose;
@@ -61,12 +61,18 @@ pub fn view(s: &App, k: &Kit, window: f32, layer: &mut Vec<El>) -> El {
     let title = session.conversation_title();
     let glyph = match &bot {
         Some(bot) => session.bot_avatar(bot),
-        None => title.chars().next().unwrap_or('#').to_uppercase().to_string(),
+        None => title
+            .chars()
+            .next()
+            .unwrap_or('#')
+            .to_uppercase()
+            .to_string(),
     };
-    let mut copy = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(title_popover(s, k, &title, bot.as_deref(), layer));
+    let mut copy =
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(title_popover(s, k, &title, bot.as_deref(), layer));
     if let Some(under) = subtitle(s) {
         copy = copy.child(line(under, k.ty.small, k.c.text_muted).pl(8.0));
     }
@@ -134,7 +140,11 @@ pub fn view(s: &App, k: &Kit, window: f32, layer: &mut Vec<El>) -> El {
 /// What the chat is doing, or what kind of chat it is.
 fn subtitle(s: &App) -> Option<String> {
     let session = &s.session;
-    let running = session.state.task.as_ref().is_some_and(|t| !t.status.terminal());
+    let running = session
+        .state
+        .task
+        .as_ref()
+        .is_some_and(|t| !t.status.terminal());
     if !session.state.approvals.is_empty() {
         return Some("Waiting for your approval".to_owned());
     }
@@ -153,7 +163,7 @@ fn subtitle(s: &App) -> Option<String> {
 fn title_popover(s: &App, k: &Kit, title: &str, bot: Option<&str>, layer: &mut Vec<El>) -> El {
     let open = room(s).popup == Some(Popup::History);
     let trigger = Button::new(title.to_owned())
-        .label(format!("{title}. Other chats"))
+        .help(format!("{title}. Other chats"))
         .variant(ButtonVariant::Ghost)
         .trailing(rune::icon(&icons::CHEVRON_DOWN, 14.0).color(k.c.icon_muted))
         .expanded(open)
@@ -171,10 +181,9 @@ fn title_popover(s: &App, k: &Kit, title: &str, bot: Option<&str>, layer: &mut V
         .min_w(0.0);
     let Some(bot) = bot else {
         return Button::new(title.to_owned())
-            .label(format!("{title}. All conversations"))
             .help("Open all conversations")
             .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut App| s.session.open_section(Section::Conversations))
+            .on_press(|s: &mut App| s.session.open_page(Section::Conversations))
             .build(k)
             .key("chat-title")
             .max_w_full()
@@ -220,8 +229,7 @@ fn history(s: &App, k: &Kit, bot: &str) -> El {
         .key("history-list")
         .w_full()
         .max_h(320.0)
-        .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k);
+        .scroll(rune::ScrollSpec::default());
     if list.is_none() && !state.bot_chats_loaded.contains(bot) {
         rows = rows.child(Skeleton::new().lines(3).build(k));
     }
@@ -242,7 +250,11 @@ fn history(s: &App, k: &Kit, bot: &str) -> El {
                 .items_center()
                 .gap(8.0)
                 .child(line(entry.title.clone(), k.ty.ui, k.c.text_base).grow(1.0))
-                .child(para(entry.relative_time.clone(), k.ty.small, k.c.text_faint));
+                .child(para(
+                    entry.relative_time.clone(),
+                    k.ty.small,
+                    k.c.text_faint,
+                ));
             rows = rows.child(
                 helpers::press_row(k, format!("history-{}", entry.id), entry.active, content)
                     .a11y_selected(entry.active)
@@ -254,7 +266,7 @@ fn history(s: &App, k: &Kit, bot: &str) -> El {
         }
     }
     let new = bot.to_owned();
-    body.child(rows).child(
+    body.child(rows.scroll_bar(k)).child(
         row()
             .w_full()
             .gap(8.0)
@@ -264,7 +276,7 @@ fn history(s: &App, k: &Kit, bot: &str) -> El {
             }))
             .child(button(k, "All conversations", ButtonVariant::Ghost, |s| {
                 close_popup(s);
-                s.session.open_section(Section::Conversations);
+                s.session.open_page(Section::Conversations);
             })),
     )
 }
@@ -336,9 +348,11 @@ fn more_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_toggle(|s: &mut App| toggle_popup(s, Popup::More))
         .on_close(close_popup);
     if let Some(bot) = session.conversation_bot(&session.conversation) {
-        menu = menu.item(MenuItem::new("New chat").icon(&icons::PLUS).on_select(
-            move |s: &mut App| s.session.new_bot_chat(bot.clone()),
-        ));
+        menu = menu.item(
+            MenuItem::new("New chat")
+                .icon(&icons::PLUS)
+                .on_select(move |s: &mut App| s.session.new_bot_chat(bot.clone())),
+        );
     }
     if let Some(parent) = conversation(s).and_then(|chat| chat.branched_from.clone()) {
         menu = menu.item(
@@ -351,8 +365,8 @@ fn more_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .item(
             MenuItem::new("Copy chat as Markdown")
                 .icon(&icons::COPY)
-                .on_select_tx(|s: &mut App, tx: &mut Tx| {
-                    match s.session.conversation_markdown() {
+                .on_select_tx(
+                    |s: &mut App, tx: &mut Tx| match s.session.conversation_markdown() {
                         Some(text) => {
                             tx.copy(text);
                             s.session
@@ -361,8 +375,8 @@ fn more_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         None => s
                             .session
                             .push_toast(ToastTone::Info, "There is nothing to copy yet."),
-                    }
-                }),
+                    },
+                ),
         )
         .item(
             MenuItem::new("Reload")
@@ -373,7 +387,7 @@ fn more_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         menu = menu.item(
             MenuItem::new("Watch the browser")
                 .icon(&icons::GLOBE)
-                .on_select(|s: &mut App| s.session.open_section(Section::Browser)),
+                .on_select(|s: &mut App| s.session.open_page(Section::Browser)),
         );
     }
     if accepts && session.state.connected {
@@ -667,7 +681,11 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
     if open {
         head = head.child(
             line(
-                if count == 1 { "1 pinned message".to_owned() } else { format!("{count} pinned messages") },
+                if count == 1 {
+                    "1 pinned message".to_owned()
+                } else {
+                    format!("{count} pinned messages")
+                },
                 k.ty.ui_medium,
                 k.c.text_base,
             )
@@ -676,10 +694,15 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
         );
     } else {
         head = head.child(
-            helpers::press_row(k, "pinned-newest".into(), false, pin_line(k, &newest.content))
-                .on_press(move |s: &mut App, tx: &mut Tx| feed::jump_to(s, tx, &id))
-                .grow(1.0)
-                .min_w(0.0),
+            helpers::press_row(
+                k,
+                "pinned-newest".into(),
+                false,
+                pin_line(k, &newest.content),
+            )
+            .on_press(move |s: &mut App, tx: &mut Tx| feed::jump_to(s, tx, &id))
+            .grow(1.0)
+            .min_w(0.0),
         );
     }
     let label = match (open, count) {
@@ -689,7 +712,7 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
     };
     head = head.child(
         Button::new(label)
-            .label("Pinned messages")
+            .help("Pinned messages")
             .variant(ButtonVariant::GhostMuted)
             .expanded(open)
             .on_press(|s: &mut App| toggle_popup(s, Popup::Pins))
@@ -703,7 +726,6 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
             .w_full()
             .max_h(180.0)
             .scroll(rune::ScrollSpec::default())
-            .scroll_bar(k)
             .role("list");
         for pin in pins {
             let (go, remove) = (pin.id.clone(), pin.id.clone());
@@ -726,12 +748,14 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
                         .min_w(0.0),
                     )
                     .child(
-                        ghost_icon(k, &icons::X, "Unpin", move |s| s.session.unpin_message(&remove))
-                            .key(format!("unpin-{}", pin.id)),
+                        ghost_icon(k, &icons::X, "Unpin", move |s| {
+                            s.session.unpin_message(&remove)
+                        })
+                        .key(format!("unpin-{}", pin.id)),
                     ),
             );
         }
-        strip = strip.child(list);
+        strip = strip.child(list.scroll_bar(k));
     }
     Some(strip)
 }
@@ -742,7 +766,11 @@ fn pin_line(k: &Kit, content: &str) -> El {
         .items_center()
         .gap(8.0)
         .child(rune::icon(&icons::PIN, 14.0).color(k.c.icon_muted))
-        .child(line(helpers::preview(content, 120), k.ty.ui, k.c.text_muted))
+        .child(line(
+            helpers::preview(content, 120),
+            k.ty.ui,
+            k.c.text_muted,
+        ))
 }
 
 // The index of questions
@@ -757,7 +785,12 @@ fn index_entries(s: &App) -> Vec<IndexEntry> {
             stamp: &m.stamp,
             pinned: m.pinned,
         }),
-        &s.session.state.pins.iter().map(|pin| pin.id.as_str()).collect(),
+        &s.session
+            .state
+            .pins
+            .iter()
+            .map(|pin| pin.id.as_str())
+            .collect(),
     )
 }
 
@@ -808,8 +841,7 @@ fn index_list(s: &App, k: &Kit, entries: &[IndexEntry]) -> El {
         .key("index-list")
         .w_full()
         .max_h(320.0)
-        .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k);
+        .scroll(rune::ScrollSpec::default());
     let shown = chat_index::filter_entries(entries, &room(s).index_query.text);
     if shown.is_empty() {
         list = list.child(para("No question matches.", k.ty.ui, k.c.text_muted).padding(10.0));
@@ -827,12 +859,17 @@ fn index_list(s: &App, k: &Kit, entries: &[IndexEntry]) -> El {
         }
         content = content.child(para(entry.stamp.clone(), k.ty.small, k.c.text_faint));
         list = list.child(
-            helpers::press_row(k, format!("index-{}", entry.message_id), active == Some(at), content)
-                .a11y_selected(active == Some(at))
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    close_popup(s);
-                    feed::jump_to(s, tx, &id);
-                }),
+            helpers::press_row(
+                k,
+                format!("index-{}", entry.message_id),
+                active == Some(at),
+                content,
+            )
+            .a11y_selected(active == Some(at))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                close_popup(s);
+                feed::jump_to(s, tx, &id);
+            }),
         );
     }
     col()
@@ -847,5 +884,5 @@ fn index_list(s: &App, k: &Kit, entries: &[IndexEntry]) -> El {
                 .on_edit(|s: &mut App| &mut room_mut(s).index_query)
                 .build(k),
         )
-        .child(list)
+        .child(list.scroll_bar(k))
 }

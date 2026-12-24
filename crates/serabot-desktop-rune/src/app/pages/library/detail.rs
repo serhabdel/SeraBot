@@ -174,12 +174,7 @@ fn ask_delete(app: &mut App, id: &str) {
     });
 }
 
-fn button(
-    k: &Kit,
-    key: &str,
-    label: &str,
-    on: impl Fn(&mut App, &mut Tx) + 'static,
-) -> El {
+fn button(k: &Kit, key: &str, label: &str, on: impl Fn(&mut App, &mut Tx) + 'static) -> El {
     Button::new(label)
         .variant(ButtonVariant::Neutral)
         .on_press(on)
@@ -238,11 +233,17 @@ fn modes(doc: &Doc) -> Option<[&'static str; 2]> {
     }
 }
 
-fn detail_body(k: &Kit, state: &State, detail: &Detail, item: &LibraryItem, size: (f32, f32)) -> El {
+fn detail_body(
+    k: &Kit,
+    state: &State,
+    detail: &Detail,
+    item: &LibraryItem,
+    size: (f32, f32),
+) -> El {
     let (width, height) = size;
     let mut meta = vec![
         stamp(&item.created_at),
-        bot_library::human_size(item.size_bytes),
+        bot_library::human_size(item.size_bytes).unwrap_or_default(),
         source(item),
     ];
     if let Some(title) = item.conversation_title.as_deref().filter(|t| !t.is_empty()) {
@@ -382,9 +383,12 @@ fn detail_body(k: &Kit, state: &State, detail: &Detail, item: &LibraryItem, size
         s.session.reveal_artifact(hash.clone())
     }));
     let hash = id.clone();
-    actions = actions.child(button(k, "detail-save", "Save to Downloads", move |s, _| {
-        s.session.download_artifact(hash.clone())
-    }));
+    actions = actions.child(button(
+        k,
+        "detail-save",
+        "Save to Downloads",
+        move |s, _| s.session.download_artifact(hash.clone()),
+    ));
     if is_image(item) {
         let hash = id.clone();
         actions = actions.child(button(k, "detail-full", "View full size", move |s, tx| {
@@ -472,7 +476,7 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
         "Image {} of {} · {} · {}",
         at + 1,
         list.len().max(1),
-        bot_library::human_size(item.size_bytes),
+        bot_library::human_size(item.size_bytes).unwrap_or_default(),
         item.day()
     );
     let picture = match &viewer.content {
@@ -484,7 +488,8 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
             .justify_center()
             .child(widgets::muted(k, error)),
         Content::Ready(pixels) => {
-            let (w, h) = (pixels.width() as f32, pixels.height() as f32);
+            let (pw, ph) = pixels.size();
+            let (w, h) = (pw as f32, ph as f32);
             let fit = ((width - 32.0) / w.max(1.0))
                 .min(height / h.max(1.0))
                 .min(1.0);
@@ -494,13 +499,13 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
                 .w_full()
                 .h(height)
                 .scroll_xy()
-                .scroll_bar(k)
                 .child(
                     el().pixels_fit(pixels, SurfaceFit::Fit)
                         .w(w * scale)
                         .h(h * scale)
                         .label(item.label()),
                 )
+                .scroll_bar(k)
         }
     };
     let single = list.len() < 2;
@@ -525,7 +530,9 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
                 .build(k)
                 .key("viewer-next"),
         )
-        .child(button(k, "viewer-out", "Zoom out", |s, _| zoom(s, -ZOOM_STEP)))
+        .child(button(k, "viewer-out", "Zoom out", |s, _| {
+            zoom(s, -ZOOM_STEP)
+        }))
         .child(button(k, "viewer-reset", "Fit", |s, _| zoom(s, 0.0)))
         .child(button(k, "viewer-in", "Zoom in", |s, _| zoom(s, ZOOM_STEP)))
         .child(widgets::muted(
@@ -534,13 +541,19 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
         ));
     let id = item.id.clone();
     let hash = id.clone();
-    bar = bar.child(button(k, "viewer-save", "Save to Downloads", move |s, _| {
-        s.session.download_artifact(hash.clone())
-    }));
+    bar = bar.child(button(
+        k,
+        "viewer-save",
+        "Save to Downloads",
+        move |s, _| s.session.download_artifact(hash.clone()),
+    ));
     let hash = id.clone();
-    bar = bar.child(button(k, "viewer-open", "Open with default app", move |s, _| {
-        s.session.open_artifact(hash.clone())
-    }));
+    bar = bar.child(button(
+        k,
+        "viewer-open",
+        "Open with default app",
+        move |s, _| s.session.open_artifact(hash.clone()),
+    ));
     if item.generated() && !item.conversation_id.is_empty() {
         let conversation = item.conversation_id.clone();
         bar = bar.child(button(k, "viewer-chat", "Go to chat", move |s, _| {
@@ -552,12 +565,7 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
         .gap(8.0)
         .px(16.0)
         .py(8.0)
-        .child(
-            text(meta)
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap(),
-        )
+        .child(text(meta).font(k.ty.small).color(k.c.text_muted).wrap())
         .child(picture)
         .child(bar);
     Dialog::new("library-viewer", item.label())
@@ -588,7 +596,12 @@ fn confirm_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             ),
         ));
     if let Some(error) = &confirm.error {
-        body = body.child(text(error.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap());
+        body = body.child(
+            text(error.clone())
+                .font(k.ty.ui)
+                .color(k.c.danger.fg)
+                .wrap(),
+        );
     }
     let footer = row()
         .w_full()
@@ -612,6 +625,7 @@ fn confirm_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .key("delete-yes"),
         );
     Dialog::alert("library-delete", "Delete this file?")
+        .open(true)
         .width(440.0)
         .child(body)
         .footer(footer)

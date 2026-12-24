@@ -113,13 +113,11 @@ pub fn pick_uploads(tx: &mut Tx) {
         title: "Upload to Library".to_owned(),
         ..FileDialogOptions::default()
     };
-    tx.open_files(options, |app: &mut App, result, tx: &mut Tx| {
-        match result {
-            Ok(Some(paths)) => start_upload(app, tx, paths),
-            Ok(None) => {}
-            Err(error) => {
-                app.ui.library.error = Some(format!("Could not open the file picker. {error}"));
-            }
+    tx.open_files(options, |app: &mut App, result, tx: &mut Tx| match result {
+        Ok(Some(paths)) => start_upload(app, tx, paths),
+        Ok(None) => {}
+        Err(error) => {
+            app.ui.library.error = Some(format!("Could not open the file picker. {error}"));
         }
     });
 }
@@ -158,7 +156,9 @@ pub fn upload_name(path: &std::path::Path) -> Result<String, String> {
         .to_owned();
     if name.is_empty()
         || name.len() > 255
-        || name.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+        || name
+            .chars()
+            .any(|c| c.is_control() || c == '/' || c == '\\')
     {
         return Err(format!("{name}: this file name cannot be used."));
     }
@@ -204,7 +204,9 @@ fn next_upload(app: &mut App, tx: &mut Tx) {
                 Ok((name, mirror)) => {
                     upload.done += 1;
                     if !matches!(mirror.as_str(), "" | "uploaded" | "off") {
-                        upload.notes.push(format!("{name}: OneDrive mirror: {mirror}"));
+                        upload
+                            .notes
+                            .push(format!("{name}: OneDrive mirror: {mirror}"));
                     }
                 }
                 Err(error) => {
@@ -300,11 +302,12 @@ pub fn attach(app: &mut App, tx: &mut Tx, id: &str) {
                     app.session.attach_notice = None;
                     app.ui.library.detail = None;
                     app.ui.library.viewer = None;
-                    app.session.open_section(Section::Chat);
+                    app.session.open_page(Section::Chat);
                 }
-                Err(error) => app
-                    .session
-                    .push_toast(ToastTone::Error, format!("Could not attach to chat: {error}")),
+                Err(error) => app.session.push_toast(
+                    ToastTone::Error,
+                    format!("Could not attach to chat: {error}"),
+                ),
             }
         },
     );
@@ -322,9 +325,10 @@ pub fn index(app: &mut App, tx: &mut Tx, id: String) {
                     .push_toast(ToastTone::Ok, "Indexed for document search.");
                 load(app, tx);
             }
-            Err(error) => app
-                .session
-                .push_toast(ToastTone::Error, format!("Could not index the file. {error}")),
+            Err(error) => app.session.push_toast(
+                ToastTone::Error,
+                format!("Could not index the file. {error}"),
+            ),
         },
     );
 }

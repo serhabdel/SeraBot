@@ -66,10 +66,7 @@ pub fn account(app: &App, k: &Kit) -> Vec<El> {
     let aside = role
         .map(|role| vec![ui::chip(k, Tone::Muted, role)])
         .unwrap_or_default();
-    vec![
-        ui::card(k, "You", "", aside, identity),
-        workspace(app, k),
-    ]
+    vec![ui::card(k, "You", "", aside, identity), workspace(app, k)]
 }
 
 fn workspace(app: &App, k: &Kit) -> El {
@@ -134,12 +131,10 @@ fn export(app: &mut App, tx: &mut Tx) {
     tx.save_file(options, |s: &mut App, result, _| match result {
         Ok(Some(path)) => write_export(s, path),
         Ok(None) => {}
-        Err(error) => s
-            .ui
-            .settings
-            .remote
-            .lock()
-            .fail("workspace", format!("Could not open the save dialog. {error}")),
+        Err(error) => s.ui.settings.remote.lock().fail(
+            "workspace",
+            format!("Could not open the save dialog. {error}"),
+        ),
     });
 }
 
@@ -169,12 +164,10 @@ pub fn pick_import(app: &mut App, tx: &mut Tx, mode: &'static str) {
     tx.open_file(options, move |s: &mut App, result, _| match result {
         Ok(Some(path)) => import(s, path, mode),
         Ok(None) => {}
-        Err(error) => s
-            .ui
-            .settings
-            .remote
-            .lock()
-            .fail("workspace", format!("Could not open the file dialog. {error}")),
+        Err(error) => s.ui.settings.remote.lock().fail(
+            "workspace",
+            format!("Could not open the file dialog. {error}"),
+        ),
     });
 }
 
@@ -185,8 +178,8 @@ fn import(app: &mut App, path: PathBuf, mode: &'static str) {
         "workspace",
         "Could not import the workspace.",
         move |api, _| {
-            let bytes = std::fs::read(&path)
-                .map_err(|e| format!("The file could not be read: {e}."))?;
+            let bytes =
+                std::fs::read(&path).map_err(|e| format!("The file could not be read: {e}."))?;
             api.workspace_import(mode, &bytes)
                 .map_err(|e| e.to_string())
         },

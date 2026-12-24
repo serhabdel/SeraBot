@@ -118,7 +118,9 @@ fn start<T: Send + 'static>(
     let Some(creds) = creds else {
         // Tests answer by hand. A running app is always signed in here.
         if !cfg!(test) {
-            finish(Some(Box::new(Err::<T, String>("Not signed in.".to_owned()))));
+            finish(Some(Box::new(Err::<T, String>(
+                "Not signed in.".to_owned(),
+            ))));
         }
         return;
     };

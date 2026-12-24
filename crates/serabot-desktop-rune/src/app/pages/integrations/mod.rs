@@ -19,9 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rune::{Cx, El, TextEdit, Tx, col, row};
 use rune_kit::{Kit, SegmentedControl, TextInput};
-use serabot_desktop::integrations::{self, COMPOSIO_ID, Entry, Source, Tab, WHATSAPP_PERSONAL_ID};
+use serabot_desktop::integrations::{self, COMPOSIO_ID, Entry, Source, Tab};
 use serabot_desktop::marketplace::StatusFilter;
-use serabot_desktop::session::Section;
 use serabot_desktop::theme::Tone;
 
 use self::parts::note;
@@ -162,7 +161,8 @@ pub fn view(s: &App, k: &Kit, _cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     );
     col()
         .key("integrations")
-        .size_full()
+        .w_full()
+        .h_full()
         .on_mount(|a: &mut App, tx: &mut Tx| {
             if a.session.credentials.is_some() {
                 a.session.load_github();

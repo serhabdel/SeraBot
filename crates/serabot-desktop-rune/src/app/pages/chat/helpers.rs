@@ -131,7 +131,10 @@ pub fn slash_query(text: &str) -> Option<String> {
 }
 
 pub fn insert_mention_text(text: &str, id: &str) -> String {
-    let head = text.rfind('@').and_then(|at| text.get(..at)).unwrap_or(text);
+    let head = text
+        .rfind('@')
+        .and_then(|at| text.get(..at))
+        .unwrap_or(text);
     format!("{head}@{id} ")
 }
 
@@ -175,7 +178,13 @@ pub fn slash_skills(session: &Session, query: &str) -> Vec<(String, String, Stri
         .filter(|skill| {
             skill.id.to_lowercase().contains(&needle) || skill.name.to_lowercase().contains(&needle)
         })
-        .map(|skill| (skill.id.clone(), skill.name.clone(), skill.description.clone()))
+        .map(|skill| {
+            (
+                skill.id.clone(),
+                skill.name.clone(),
+                skill.description.clone(),
+            )
+        })
         .collect()
 }
 
@@ -379,7 +388,11 @@ pub fn press_row(k: &Kit, key: String, active: bool, content: El) -> El {
         .px(10.0)
         .py(6.0)
         .radius(k.radius.sm)
-        .fill(if active { k.c.layer_02 } else { Color::TRANSPARENT })
+        .fill(if active {
+            k.c.layer_02
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(k.c.hover)
         .child(content.grow(1.0).min_w(0.0))
 }

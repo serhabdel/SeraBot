@@ -166,7 +166,6 @@ fn suggestions(s: &App) -> Option<(&'static str, Vec<Suggestion>)> {
     Some(("Bots and connectors", out))
 }
 
-
 fn pick(s: &mut App, tx: &mut Tx, next: String) {
     s.session.replace_composer(next);
     draft_mut(s);
@@ -184,8 +183,8 @@ fn run_slash(s: &mut App, action: SlashAction) {
                 s.session.new_bot_chat(bot);
             }
         }
-        SlashAction::Memory => s.session.open_section(Section::Memory),
-        SlashAction::Vault => s.session.open_section(Section::Vault),
+        SlashAction::Memory => s.session.open_page(Section::Memory),
+        SlashAction::Vault => s.session.open_page(Section::Vault),
         SlashAction::Attach => s.session.pick_attachments(),
         SlashAction::Stop => s.session.stop_turn(),
         SlashAction::Expand => {
@@ -236,7 +235,11 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         let at = room(s).pick.min(last);
         match event.key {
             Key::Down | Key::Up => {
-                let next = if event.key == Key::Down { (at + 1).min(last) } else { at.saturating_sub(1) };
+                let next = if event.key == Key::Down {
+                    (at + 1).min(last)
+                } else {
+                    at.saturating_sub(1)
+                };
                 room_mut(s).pick = next;
                 tx.scroll_into_view(format!("suggestion-{next}"));
                 return true;
@@ -279,7 +282,6 @@ pub fn suggestion_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .shrink()
         .max_h(280.0)
         .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k)
         .padding(4.0);
     if list.is_empty() {
         body = body.child(para("Nothing matches.", k.ty.ui, k.c.text_muted).padding(10.0));
@@ -287,11 +289,12 @@ pub fn suggestion_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let active = room(s).pick.min(list.len().saturating_sub(1));
     for (index, item) in list.into_iter().take(MAX_SUGGESTIONS).enumerate() {
         let next = item.next;
-        let mut content = row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(line(item.title, k.ty.ui, k.c.text_base));
+        let mut content =
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(line(item.title, k.ty.ui, k.c.text_base));
         if !item.detail.is_empty() {
             content = content.child(line(item.detail, k.ty.small, k.c.text_muted).grow(1.0));
         }
@@ -311,8 +314,8 @@ pub fn suggestion_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .radius(k.radius.lg)
             .fill(k.c.layer_01)
             .border(1.0, k.c.border_base)
-            .clip()
-            .child(body),
+            .clip_rounded(k.radius.lg)
+            .child(body.scroll_bar(k)),
     );
 }
 
@@ -336,8 +339,9 @@ fn drop_files(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
             *reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(read);
         });
     if spawned.is_err() {
-        s.session
-            .refuse_files(vec!["The dropped files could not be read. Try the paperclip.".into()]);
+        s.session.refuse_files(vec![
+            "The dropped files could not be read. Try the paperclip.".into(),
+        ]);
         return;
     }
     collect(tx, s.session.conversation.clone(), answer);
@@ -356,7 +360,10 @@ fn read_files(held: chat_compose::Held, paths: &[PathBuf]) -> Read {
             (name.unwrap_or_default(), size)
         })
         .collect();
-    let sizes: Vec<(&str, u64)> = facts.iter().map(|(name, size)| (name.as_str(), *size)).collect();
+    let sizes: Vec<(&str, u64)> = facts
+        .iter()
+        .map(|(name, size)| (name.as_str(), *size))
+        .collect();
     let admission = chat_compose::admit_files(held, &sizes);
     let mut refused = admission.refused;
     let mut picked = Vec::new();
@@ -421,8 +428,8 @@ pub fn dock(s: &App, k: &Kit, window_height: f32) -> El {
                 .max_w(COLUMN)
                 .max_h((window_height * 0.42).max(160.0))
                 .scroll(rune::ScrollSpec::default())
-                .scroll_bar(k)
-                .child(stack),
+                .child(stack)
+                .scroll_bar(k),
         );
     }
     dock.child(writing_box(s, k).w_full().max_w(COLUMN))
@@ -469,17 +476,21 @@ fn send_failure(s: &App, k: &Kit) -> Option<El> {
             s.session.retry_send();
         })),
         ChatAction::Reconnect => Some(
-            Button::new(if s.session.link_retrying { "Reconnecting…" } else { "Reconnect" })
-                .variant(ButtonVariant::Neutral)
-                .disabled(s.session.link_retrying)
-                .on_press(|s: &mut App| s.session.retry_link())
-                .build(k),
+            Button::new(if s.session.link_retrying {
+                "Reconnecting…"
+            } else {
+                "Reconnect"
+            })
+            .variant(ButtonVariant::Neutral)
+            .disabled(s.session.link_retrying)
+            .on_press(|s: &mut App| s.session.retry_link())
+            .build(k),
         ),
         ChatAction::OpenKeys => Some(button(
             k,
             "Open AI providers",
             ButtonVariant::Neutral,
-            |s| s.session.open_section(Section::Providers),
+            |s| s.session.open_page(Section::Providers),
         )),
         ChatAction::None => None,
     };
@@ -500,7 +511,9 @@ fn held_draft(s: &App, k: &Kit) -> Option<El> {
     Some(
         Callout::warning()
             .title("That message may have reached SeraBot")
-            .description("Check the transcript first. The text is kept here if you want it back in the box.")
+            .description(
+                "Check the transcript first. The text is kept here if you want it back in the box.",
+            )
             .action(
                 row()
                     .flex_wrap()
@@ -540,7 +553,7 @@ fn secret_guard(s: &App, k: &Kit) -> Option<El> {
                             .build(k),
                     )
                     .child(button(k, "Open the vault", ButtonVariant::Ghost, |s| {
-                        s.session.open_section(Section::Vault);
+                        s.session.open_page(Section::Vault);
                     })),
             )
             .build(k)
@@ -587,7 +600,11 @@ fn writing_box(s: &App, k: &Kit) -> El {
         .fill(k.c.layer_01)
         .border(
             if dragging { 2.0 } else { 1.0 },
-            if dragging { k.c.border_focus } else { k.c.border_base },
+            if dragging {
+                k.c.border_focus
+            } else {
+                k.c.border_base
+            },
         )
         .on_drop_files(drop_files)
         .on_drop_hover(|s: &mut App, over, _| {
@@ -595,7 +612,11 @@ fn writing_box(s: &App, k: &Kit) -> El {
             room_mut(s).dragging = over;
         });
     if dragging {
-        shell = shell.child(line("Drop files to attach them", k.ty.ui_medium, k.c.text_accent));
+        shell = shell.child(line(
+            "Drop files to attach them",
+            k.ty.ui_medium,
+            k.c.text_accent,
+        ));
     }
     if let Some(held) = files::held(s, k) {
         shell = shell.child(held);
@@ -646,8 +667,16 @@ fn tools(s: &App, k: &Kit, accepts: bool, expanded: bool) -> El {
         )
         .child(
             icon(
-                if expanded { &icons::MINIMIZE } else { &icons::MAXIMIZE },
-                if expanded { "Make the box smaller" } else { "Make the box bigger" },
+                if expanded {
+                    &icons::MINIMIZE
+                } else {
+                    &icons::MAXIMIZE
+                },
+                if expanded {
+                    "Make the box smaller"
+                } else {
+                    "Make the box bigger"
+                },
             )
             .on_press(|s: &mut App, tx: &mut Tx| {
                 let room = room_mut(s);
@@ -717,7 +746,11 @@ fn tools(s: &App, k: &Kit, accepts: bool, expanded: bool) -> El {
 /// Who reads this group.
 fn talking_to(s: &App) -> Vec<String> {
     let state = &s.session.state;
-    let members = state.team.as_ref().map(teams::member_ids).unwrap_or_default();
+    let members = state
+        .team
+        .as_ref()
+        .map(teams::member_ids)
+        .unwrap_or_default();
     if !members.is_empty() {
         return members;
     }
@@ -782,7 +815,11 @@ fn footer(s: &App, k: &Kit) -> El {
             para(
                 format!("Context {percent}% full"),
                 k.ty.small,
-                if percent >= 80 { k.c.warning.fg } else { k.c.text_faint },
+                if percent >= 80 {
+                    k.c.warning.fg
+                } else {
+                    k.c.text_faint
+                },
             )
             .help(format!(
                 "The latest turn used about {} characters. The window is {window} tokens.",

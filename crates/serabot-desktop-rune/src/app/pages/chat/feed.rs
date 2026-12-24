@@ -58,7 +58,6 @@ pub fn view(s: &App, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
-        .scroll_bar(k)
         .on_at_bottom_if(|s: &mut App, at| {
             let newest = s.session.state.messages.last().map(|m| m.id.clone());
             let away = &mut room_mut(s).away_from;
@@ -93,7 +92,10 @@ pub fn view(s: &App, k: &Kit) -> El {
                     // Only the open index marks where the reader is.
                     moved && room.popup == Some(Popup::Index)
                 }),
-        );
+        )
+        // Wrap last: ScrollBar::scroll_bar returns an outer wrapper, so any
+        // .child() after it would land outside the scroll viewport.
+        .scroll_bar(k);
     let mut area = area.child(feed);
     if let Some(pill) = latest_pill(s, k) {
         area = area.child(pill);
@@ -128,12 +130,21 @@ fn draw(s: &App, k: &Kit, entry: &Row) -> El {
 
 fn older(s: &App, k: &Kit) -> El {
     let state = &s.session.state;
-    let body = row().w_full().justify_center().items_center().gap(8.0).min_h(36.0);
+    let body = row()
+        .w_full()
+        .justify_center()
+        .items_center()
+        .gap(8.0)
+        .min_h(36.0);
     if state.older_loading {
         return body
             .role("status")
             .child(Spinner::new().size(14.0).build(k))
-            .child(line("Loading earlier messages…", k.ty.small, k.c.text_muted));
+            .child(line(
+                "Loading earlier messages…",
+                k.ty.small,
+                k.c.text_muted,
+            ));
     }
     let failed = state.older_error.is_some();
     let mut body = body.flex_wrap();
@@ -142,7 +153,11 @@ fn older(s: &App, k: &Kit) -> El {
     }
     body.child(button(
         k,
-        if failed { "Try again" } else { "Load earlier messages" },
+        if failed {
+            "Try again"
+        } else {
+            "Load earlier messages"
+        },
         ButtonVariant::Ghost,
         |s| s.session.load_older_messages(),
     ))
@@ -158,7 +173,7 @@ fn memory_note(k: &Kit, words: &str) -> El {
         .child(rune::icon(&icons::MEMORY, 14.0).color(k.c.text_faint))
         .child(para(helpers::plain(words), k.ty.small, k.c.text_muted))
         .child(button(k, "Open memory", ButtonVariant::Ghost, |s| {
-            s.session.open_section(Section::Memory);
+            s.session.open_page(Section::Memory);
         }))
 }
 
@@ -203,7 +218,7 @@ fn latest_pill(s: &App, k: &Kit) -> Option<El> {
             .justify_center()
             .child(
                 Button::new(words)
-                    .label("Jump to latest")
+                    .help("Jump to latest")
                     .icon(&icons::ARROW_DOWN)
                     .variant(ButtonVariant::Neutral)
                     .on_press(|s: &mut App, tx: &mut Tx| jump_to_latest(s, tx))
@@ -225,10 +240,15 @@ fn empty(s: &App, k: &Kit) -> El {
         .gap(8.0)
         .child(helpers::avatar(
             k,
-            &bot.as_deref().map_or_else(|| "S".to_owned(), |id| session.bot_avatar(id)),
+            &bot.as_deref()
+                .map_or_else(|| "S".to_owned(), |id| session.bot_avatar(id)),
             44.0,
         ))
-        .child(para(format!("Chat with {name}"), crate::app::theme::SECTION_TITLE, k.c.text_base));
+        .child(para(
+            format!("Chat with {name}"),
+            crate::app::theme::SECTION_TITLE,
+            k.c.text_base,
+        ));
     if !accepts {
         return centred_page(body.child(para(
             "This conversation is read-only. Open a bot's chat to send a message.",

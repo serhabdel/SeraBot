@@ -49,7 +49,7 @@ fn no_mailbox_leads_to_setup() {
 
 #[test]
 fn opening_a_message_marks_it_read_and_never_asks_for_remote_content() {
-    let mut rt = rt(|app| inbox(app));
+    let mut rt = rt(inbox);
     press(&mut rt, "mail-row-41");
     assert!(called(&rt, "mail_message"));
     rt.update(|app, tx| {
@@ -66,7 +66,7 @@ fn opening_a_message_marks_it_read_and_never_asks_for_remote_content() {
 
 #[test]
 fn a_refused_flag_change_rolls_back() {
-    let mut rt = rt(|app| inbox(app));
+    let mut rt = rt(inbox);
     rt.update(|app, _| actions::set_flags(app, vec![41], None, Some(true), None));
     assert!(super::logic::is_starred(&rt.state.ui.mail.messages[0]));
     rt.update(|app, tx| answer::<()>(app, tx, "mail_flag", Err("offline".into())));
@@ -75,7 +75,7 @@ fn a_refused_flag_change_rolls_back() {
 
 #[test]
 fn delete_waits_for_undo_and_undo_brings_the_row_back() {
-    let mut rt = rt(|app| inbox(app));
+    let mut rt = rt(inbox);
     rt.update(|app, _| actions::delete(app, vec![39]));
     rt.frame(1.0);
     assert_eq!(uids(&rt), vec![41, 40, 33]);
@@ -102,7 +102,7 @@ fn deleting_from_trash_is_for_good_and_says_so() {
 
 #[test]
 fn a_failed_move_restores_the_row() {
-    let mut rt = rt(|app| inbox(app));
+    let mut rt = rt(inbox);
     rt.update(|app, _| actions::archive(app, vec![39]));
     rt.update(|app, tx| answer::<()>(app, tx, "mail_move", Err("offline".into())));
     assert_eq!(uids(&rt), vec![41, 40, 39, 33]);
@@ -110,7 +110,7 @@ fn a_failed_move_restores_the_row() {
 
 #[test]
 fn keyboard_shortcuts_reach_the_list() {
-    let mut rt = rt(|app| inbox(app));
+    let mut rt = rt(inbox);
     key(&mut rt, Key::Text("j".into()));
     assert!(called(&rt, "mail_message"), "j opens the first message");
     key(&mut rt, Key::Text("?".into()));
@@ -119,7 +119,7 @@ fn keyboard_shortcuts_reach_the_list() {
 
 #[test]
 fn the_compose_shortcut_opens_a_message_and_typing_does_not_trigger_it() {
-    let mut rt = rt(|app| inbox(app));
+    let mut rt = rt(inbox);
     key(&mut rt, Key::Text("c".into()));
     assert!(rt.state.ui.mail.compose.is_some());
     key(&mut rt, Key::Text("#".into()));
@@ -128,7 +128,7 @@ fn the_compose_shortcut_opens_a_message_and_typing_does_not_trigger_it() {
 
 #[test]
 fn sending_needs_a_recipient_and_holds_for_undo() {
-    let mut rt = rt(|app| inbox(app));
+    let mut rt = rt(inbox);
     rt.update(|app, _| {
         compose::start(app, Seed::empty());
         compose::send(app);
@@ -186,7 +186,7 @@ fn ask_bot_fills_the_chat_box_and_sends_nothing() {
 
 #[test]
 fn snoozing_hides_the_row_and_offers_undo() {
-    let mut rt = rt(|app| inbox(app));
+    let mut rt = rt(inbox);
     rt.update(|app, _| actions::snooze(app, vec![39], 1_900_000_000, "Monday".into()));
     assert_eq!(uids(&rt), vec![41, 40, 33]);
     rt.update(|app, tx| answer::<()>(app, tx, "mail_snooze", Ok(())));

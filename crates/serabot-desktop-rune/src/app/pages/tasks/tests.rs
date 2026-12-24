@@ -33,8 +33,7 @@ fn the_editor_checks_what_is_typed() {
     let draft = rt.state.ui.tasks.editing.as_ref().expect("open editor");
     assert_eq!(draft.title.text, "Review the supplier contract");
     assert_eq!(draft.status, "doing");
-    rt.state.ui.tasks.editing.as_mut().expect("draft").due =
-        rune::TextEdit::new("2026-02-30");
+    rt.state.ui.tasks.editing.as_mut().expect("draft").due = rune::TextEdit::new("2026-02-30");
     press(&mut rt, "Save changes");
     assert!(shows(&rt, "Use YYYY-MM-DD"));
     press(&mut rt, "Cancel");

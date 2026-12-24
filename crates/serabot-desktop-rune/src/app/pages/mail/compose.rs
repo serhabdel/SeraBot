@@ -498,7 +498,7 @@ fn ai_assist(app: &mut App) {
     close(app);
     app.session.replace_composer(prompt);
     app.session
-        .open_section(serabot_desktop::session::Section::Chat);
+        .open_page(serabot_desktop::session::Section::Chat);
 }
 
 // ------------------------------------------------------------ recipients ----
@@ -688,7 +688,7 @@ fn recipient_row(k: &Kit, c: &Compose, field: Field, trailing: Option<El>) -> El
                 .role("option")
                 .a11y_selected(i == c.highlight)
                 .focusable(true)
-                .hover_bg(k.c.hover)
+                .hover_fill(k.c.hover)
                 .on_press(move |s: &mut App| pick(s, field, i))
                 .child(
                     text(label)
@@ -723,7 +723,6 @@ fn field_label(k: &Kit, value: &str) -> El {
         .font(k.ty.ui)
         .color(k.c.text_muted)
         .w(52.0)
-        .shrink(0.0)
         .pt(6.0)
 }
 
@@ -906,17 +905,12 @@ fn attachments(k: &Kit, c: &Compose) -> El {
                 let checked = c.attachments.iter().any(|a| a.hash == item.hash);
                 let att = item.clone();
                 list = list.child(
-                    row()
-                        .w_full()
-                        .min_h(36.0)
-                        .items_center()
-                        .px(8.0)
-                        .child(
-                            rune_kit::Checkbox::new(checked)
-                                .label(item.name.clone())
-                                .on_toggle(move |s: &mut App| toggle_library_item(s, att.clone()))
-                                .build(k),
-                        ),
+                    row().w_full().min_h(36.0).items_center().px(8.0).child(
+                        rune_kit::Checkbox::new(checked)
+                            .label(item.name.clone())
+                            .on_toggle(move |s: &mut App| toggle_library_item(s, att.clone()))
+                            .build(k),
+                    ),
                 );
             }
             area = area.child(
@@ -1025,21 +1019,16 @@ fn with(f: impl Fn(&mut Compose) + 'static) -> impl Fn(&mut App) + 'static {
 }
 
 fn format_bar(k: &Kit, c: &Compose) -> El {
-    let mut bar = row()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(4.0)
-        .child(
-            Button::new("Formatted (HTML)")
-                .pressed(c.html)
-                .on_press(with(|c| {
-                    c.html = !c.html;
-                    c.preview = false;
-                    c.link_open = false;
-                }))
-                .build(k),
-        );
+    let mut bar = row().w_full().flex_wrap().items_center().gap(4.0).child(
+        Button::new("Formatted (HTML)")
+            .pressed(c.html)
+            .on_press(with(|c| {
+                c.html = !c.html;
+                c.preview = false;
+                c.link_open = false;
+            }))
+            .build(k),
+    );
     if c.html {
         for (label, snippet) in [
             ("Bold", "<b>bold</b>"),
@@ -1066,7 +1055,9 @@ fn format_bar(k: &Kit, c: &Compose) -> El {
             .child(
                 Button::new("Clear formatting")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(with(|c| c.body = TextEdit::new(strip_html_tags(&c.body.text))))
+                    .on_press(with(|c| {
+                        c.body = TextEdit::new(strip_html_tags(&c.body.text))
+                    }))
                     .build(k),
             )
             .child(
@@ -1133,9 +1124,7 @@ fn message(k: &Kit, m: &State, c: &Compose) -> El {
         area.child(
             TextArea::new(&c.body)
                 .auto_grow(7, 14)
-                .on_edit(|s: &mut App| {
-                    &mut s.ui.mail.compose.as_mut().expect("compose open").body
-                })
+                .on_edit(|s: &mut App| &mut s.ui.mail.compose.as_mut().expect("compose open").body)
                 .label("Message")
                 .placeholder("Write your message")
                 .build(k)
@@ -1143,13 +1132,10 @@ fn message(k: &Kit, m: &State, c: &Compose) -> El {
         )
     };
     let signature = m.status.as_ref().and_then(|status| {
-        let account = status
-            .accounts
-            .iter()
-            .find(|a| match &m.account {
-                Some(label) => &a.account == label,
-                None => a.account.is_empty(),
-            })?;
+        let account = status.accounts.iter().find(|a| match &m.account {
+            Some(label) => &a.account == label,
+            None => a.account.is_empty(),
+        })?;
         account
             .signature
             .clone()
@@ -1225,7 +1211,13 @@ fn later_menu(k: &Kit, c: &Compose) -> El {
             .child(
                 TextInput::new(&c.later_custom)
                     .on_edit(|s: &mut App| {
-                        &mut s.ui.mail.compose.as_mut().expect("compose open").later_custom
+                        &mut s
+                            .ui
+                            .mail
+                            .compose
+                            .as_mut()
+                            .expect("compose open")
+                            .later_custom
                     })
                     .label("Send date and time")
                     .placeholder("YYYY-MM-DD HH:MM")
@@ -1341,12 +1333,7 @@ pub fn dialog(s: &App, k: &Kit, window_h: f32, layer: &mut Vec<El>) {
                     .w_full()
                     .gap(8.0)
                     .items_start()
-                    .child(
-                        text(severity)
-                            .font(k.ty.small_medium)
-                            .color(k.c.warning.fg)
-                            .shrink(0.0),
-                    )
+                    .child(text(severity).font(k.ty.small_medium).color(k.c.warning.fg))
                     .child(
                         text(message)
                             .font(k.ty.small)
@@ -1359,11 +1346,10 @@ pub fn dialog(s: &App, k: &Kit, window_h: f32, layer: &mut Vec<El>) {
         }
     }
 
-    let mut undo = row().items_center().gap(4.0).child(
-        text("Undo send")
-            .font(k.ty.small)
-            .color(k.c.text_muted),
-    );
+    let mut undo = row()
+        .items_center()
+        .gap(4.0)
+        .child(text("Undo send").font(k.ty.small).color(k.c.text_muted));
     let chosen = UNDO_CHOICES.iter().position(|(v, _)| *v == c.delay);
     undo = undo.child(
         rune_kit::SegmentedControl::new(&["Off", "5s", "10s"], chosen)

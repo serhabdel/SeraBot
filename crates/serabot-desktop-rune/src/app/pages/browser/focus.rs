@@ -1,9 +1,7 @@
 //! One browser up close: tabs, address bar, the live page and who drives it.
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
-use rune_kit::{
-    Badge, Button, ButtonVariant, IconButton, Kit, Select, Skeleton, TextInput,
-};
+use rune_kit::{Badge, Button, ButtonVariant, IconButton, Kit, Select, Skeleton, TextInput};
 use serabot_desktop::panel::{host_label, idle_label, idle_timeout_label};
 use serabot_desktop::session::Section;
 use serabot_desktop::{
@@ -184,7 +182,7 @@ fn banner(s: &App, k: &Kit, block: &SigninBlocked) -> El {
                     BannerAction::ConnectGoogle => {
                         s.session.open_google_connector("google_drive");
                     }
-                    BannerAction::Integrations => s.session.open_section(Section::Integrations),
+                    BannerAction::Integrations => s.session.open_page(Section::Integrations),
                 })
                 .build(k),
         );
@@ -219,7 +217,7 @@ fn tabs(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
                 })
                 .build(k)
                 .key(format!("switch-{}", tab.id))
-                .selected(tab.active),
+                .a11y_selected(tab.active),
         );
         if in_control && !only {
             let close = tab.id.clone();
@@ -286,7 +284,11 @@ fn address(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
                 }),
         )
         .child(nav(&icons::CHEVRON_LEFT, "Back", BrowserHistory::Back))
-        .child(nav(&icons::CHEVRON_RIGHT, "Forward", BrowserHistory::Forward))
+        .child(nav(
+            &icons::CHEVRON_RIGHT,
+            "Forward",
+            BrowserHistory::Forward,
+        ))
         .child(nav(&icons::REFRESH, "Reload", BrowserHistory::Reload))
         .child(
             IconButton::new(&icons::GLOBE)
@@ -299,16 +301,13 @@ fn address(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
                 .build(k),
         )
         .child(
-            widgets::icon(
-                if secure { &icons::LOCK } else { &icons::ALERT },
-                14.0,
-                k.c.text_muted,
-            )
-            .label(if secure {
-                "Secure HTTPS connection"
-            } else {
-                "Not HTTPS"
-            }),
+            rune::icon(if secure { &icons::LOCK } else { &icons::ALERT }, 14.0)
+                .color(k.c.text_muted)
+                .label(if secure {
+                    "Secure HTTPS connection"
+                } else {
+                    "Not HTTPS"
+                }),
         )
         .child(
             TextInput::new(&state.address)
@@ -357,8 +356,7 @@ fn actions(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
     let panel = &s.session.panel;
     let busy = panel.control_busy || !info.active;
     let drive = if panel.user_in_control() {
-        Button::new("Give control back")
-            .on_press(|s: &mut App| s.session.panel.hand_back())
+        Button::new("Give control back").on_press(|s: &mut App| s.session.panel.hand_back())
     } else {
         Button::new("Take control").on_press(|s: &mut App| s.session.panel.take_over())
     };
@@ -386,15 +384,20 @@ fn actions(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
             Button::new("Open conversation")
                 .icon(&icons::CHAT)
                 .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut App| s.session.open_section(Section::Chat))
+                .on_press(|s: &mut App| s.session.open_page(Section::Chat))
                 .build(k),
         );
     }
     let driving = match &info.bot {
-        Some(bot) => format!("{} is driving this browser", s.session.bot_display_name(bot)),
+        Some(bot) => format!(
+            "{} is driving this browser",
+            s.session.bot_display_name(bot)
+        ),
         None => "No bot has used this browser yet".to_owned(),
     };
-    line = line.child(widgets::muted(k, &driving)).child(el().grow(1.0));
+    line = line
+        .child(widgets::muted(k, &driving))
+        .child(el().grow(1.0));
     if s.ui.browser.confirm_end {
         line.child(
             text("End this browser?")

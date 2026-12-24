@@ -130,11 +130,7 @@ fn section_text(section: Section) -> (&'static str, &'static str, &'static str) 
             "claude antigravity kiro openai gemini quota",
         ),
         Section::Usage => ("Usage", "Tokens, quotas & latency", "costs budget tokens"),
-        Section::Logs => (
-            "Logs",
-            "Runtime & audit logs",
-            "debug diagnostics errors",
-        ),
+        Section::Logs => ("Logs", "Runtime & audit logs", "debug diagnostics errors"),
         Section::Settings => (
             "Settings",
             "Appearance, folders & server",
@@ -192,18 +188,85 @@ fn entries(app: &App) -> Vec<Entry> {
         );
     }
     for (key, title, detail, keywords, action) in [
-        ("act:new-chat", "New conversation", "Start a fresh thread or room", "new chat thread", Action::NewChat),
-        ("act:new-bot", "New bot", "Create a custom specialist bot", "agent assistant", Action::NewBot),
-        ("act:new-group", "New group", "Assemble bots into a room", "team room", Action::NewGroup),
-        ("act:compose-mail", "Compose email", "Open Mail with a new message", "write send mail", Action::ComposeMail),
-        ("act:refresh-models", "Refresh AI models & quotas", "Ask the providers again", "providers quota", Action::Models),
-        ("act:reconnect", "Reconnect live server stream", "Use when updates stop arriving", "events connection", Action::Reconnect),
-        ("act:toggle-theme", "Toggle Light / Dark theme", "Change the colours", "appearance dark light", Action::Theme),
-        ("act:toggle-motion", "Toggle Reduce motion", "Calmer transitions", "animation accessibility", Action::Motion),
-        ("act:check-updates", "Check for updates", "Look for a newer desktop app", "upgrade version", Action::Updates),
-        ("act:shortcuts", "Keyboard shortcuts", "Keys that work everywhere", "keys help", Action::Shortcuts),
+        (
+            "act:new-chat",
+            "New conversation",
+            "Start a fresh thread or room",
+            "new chat thread",
+            Action::NewChat,
+        ),
+        (
+            "act:new-bot",
+            "New bot",
+            "Create a custom specialist bot",
+            "agent assistant",
+            Action::NewBot,
+        ),
+        (
+            "act:new-group",
+            "New group",
+            "Assemble bots into a room",
+            "team room",
+            Action::NewGroup,
+        ),
+        (
+            "act:compose-mail",
+            "Compose email",
+            "Open Mail with a new message",
+            "write send mail",
+            Action::ComposeMail,
+        ),
+        (
+            "act:refresh-models",
+            "Refresh AI models & quotas",
+            "Ask the providers again",
+            "providers quota",
+            Action::Models,
+        ),
+        (
+            "act:reconnect",
+            "Reconnect live server stream",
+            "Use when updates stop arriving",
+            "events connection",
+            Action::Reconnect,
+        ),
+        (
+            "act:toggle-theme",
+            "Toggle Light / Dark theme",
+            "Change the colours",
+            "appearance dark light",
+            Action::Theme,
+        ),
+        (
+            "act:toggle-motion",
+            "Toggle Reduce motion",
+            "Calmer transitions",
+            "animation accessibility",
+            Action::Motion,
+        ),
+        (
+            "act:check-updates",
+            "Check for updates",
+            "Look for a newer desktop app",
+            "upgrade version",
+            Action::Updates,
+        ),
+        (
+            "act:shortcuts",
+            "Keyboard shortcuts",
+            "Keys that work everywhere",
+            "keys help",
+            Action::Shortcuts,
+        ),
     ] {
-        push(key.into(), title.into(), detail.into(), keywords, "Actions", action);
+        push(
+            key.into(),
+            title.into(),
+            detail.into(),
+            keywords,
+            "Actions",
+            action,
+        );
     }
     let mem0 = session
         .state
@@ -285,7 +348,7 @@ fn matches(app: &App) -> Vec<(Entry, &'static str)> {
             .map(|score| (i64::from(score), entry))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|item| std::cmp::Reverse(item.0));
     scored
         .into_iter()
         .take(MAX_ROWS)
@@ -308,14 +371,14 @@ fn run(app: &mut App, key: &str, action: Action) {
     app.ui.palette = State::default();
     app.session.touch_palette_recent(key);
     match action {
-        Action::Section(section) => app.session.open_section(section),
+        Action::Section(section) => app.session.open_page(section),
         Action::Settings(section) => app.session.open_settings_section(section),
         Action::Bot(id) => {
-            app.session.open_section(Section::Chat);
+            app.session.open_page(Section::Chat);
             app.session.open_bot_chat(id);
         }
         Action::Chat(id) => {
-            app.session.open_section(Section::Chat);
+            app.session.open_page(Section::Chat);
             app.session.open_conversation(id);
         }
         Action::NewChat => bots::open_new_chat(app, None),
@@ -323,7 +386,7 @@ fn run(app: &mut App, key: &str, action: Action) {
         Action::NewGroup => bots::open_new_group(app),
         Action::ComposeMail => {
             app.session.mail_compose_request = true;
-            app.session.open_section(Section::Mail);
+            app.session.open_page(Section::Mail);
         }
         Action::Theme => {
             let next = if app.session.theme == Theme::Dark {
@@ -349,8 +412,10 @@ fn run(app: &mut App, key: &str, action: Action) {
         }
         Action::Models => {
             app.session.refresh_providers();
-            app.session
-                .push_toast(ToastTone::Info, "Refreshing AI providers and quotas\u{2026}");
+            app.session.push_toast(
+                ToastTone::Info,
+                "Refreshing AI providers and quotas\u{2026}",
+            );
         }
         Action::Reconnect => {
             app.session.reconnect_events_now();
@@ -382,7 +447,9 @@ fn on_key(app: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     };
     app.ui.palette.selected = next;
-    tx.scroll_into_view(format!("palette-row-{next}"));
+    if let Some((entry, _)) = matches(app).into_iter().nth(next) {
+        tx.scroll_into_view(format!("palette-{}", entry.key));
+    }
     true
 }
 
@@ -393,13 +460,17 @@ fn title_line(k: &Kit, needle: &str, title: &str) -> El {
             .color(k.c.text_base)
             .truncate();
     }
-    row().children(split_highlights(needle, title).into_iter().map(|(part, hit)| {
-        text(part).font(k.ty.ui_medium).color(if hit {
-            k.c.text_accent
-        } else {
-            k.c.text_base
-        })
-    }))
+    row().children(
+        split_highlights(needle, title)
+            .into_iter()
+            .map(|(part, hit)| {
+                text(part).font(k.ty.ui_medium).color(if hit {
+                    k.c.text_accent
+                } else {
+                    k.c.text_base
+                })
+            }),
+    )
 }
 
 fn body(app: &App, k: &Kit) -> El {
@@ -432,7 +503,7 @@ fn body(app: &App, k: &Kit) -> El {
         let key = entry.key.clone();
         let action = entry.action.clone();
         let mut line = row()
-            .key(format!("palette-row-{at}"))
+            .key(format!("palette-{key}"))
             .w_full()
             .min_h(36.0)
             .items_center()
@@ -457,11 +528,9 @@ fn body(app: &App, k: &Kit) -> El {
                     ),
             );
         if at == selected {
-            line = line.fill(k.c.layer_02).child(
-                text("Enter")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            );
+            line = line
+                .fill(k.c.layer_02)
+                .child(text("Enter").font(k.ty.small).color(k.c.text_muted));
         }
         list = list.child(line);
     }
@@ -481,8 +550,8 @@ fn body(app: &App, k: &Kit) -> El {
                 .w_full()
                 .h(340.0)
                 .scroll(rune::ScrollSpec::default())
-                .scroll_bar(k)
-                .child(list),
+                .child(list)
+                .scroll_bar(k),
         )
         .child(
             text("Arrow keys to move \u{b7} Enter to open \u{b7} Esc to close")
@@ -515,9 +584,8 @@ pub fn overlay(app: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) {
                     .w_full()
                     .gap(12.0)
                     .child(
-                        el().w(140.0).child(
-                            text(keys).font(k.ty.ui_medium).color(k.c.text_base),
-                        ),
+                        el().w(140.0)
+                            .child(text(keys).font(k.ty.ui_medium).color(k.c.text_base)),
                     )
                     .child(widgets::muted(k, what).grow(1.0).min_w(0.0)),
             );
@@ -552,7 +620,9 @@ mod tests {
     #[test]
     fn a_row_opens_its_section_and_closes_the_palette() {
         let mut rt = runtime(SCENES[0].1, (1280.0, 820.0), Theme::Dark);
-        press(&mut rt, "Mail");
+        // The row key, not the label: the rail's Mail tab shares the label and
+        // sits under the palette's modal scrim.
+        press(&mut rt, "palette-sec:Mail");
         assert!(!rt.state.ui.palette.open);
         assert_eq!(rt.state.session.section, Section::Mail);
         assert_eq!(

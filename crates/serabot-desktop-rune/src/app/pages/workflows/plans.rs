@@ -4,7 +4,9 @@ use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Progress, TextInput};
 use serabot_desktop::workflows::{self, ActiveWorkflow};
 
-use super::{Filter, PlanDraft, Selected, avatar, no_match, open_chat, select, shared, status_pill};
+use super::{
+    Filter, PlanDraft, Selected, avatar, no_match, open_chat, select, shared, status_pill,
+};
 use crate::app::{App, icons, widgets};
 
 fn server_steps(plan: &ActiveWorkflow) -> Vec<(String, bool)> {
@@ -305,7 +307,9 @@ fn plan_row(
                         .on_press(add_step)
                         .build(k),
                 )
-                .child(shared::ghost(k, "Cancel", |s| s.ui.workflows.step_add = None)),
+                .child(shared::ghost(k, "Cancel", |s| {
+                    s.ui.workflows.step_add = None
+                })),
         );
     }
 
@@ -332,8 +336,8 @@ fn plan_row(
                             "Rename goal"
                         },
                         move |s| {
-                            s.ui.workflows.goal_edit = (!is_renaming)
-                                .then(|| (ren.clone(), TextEdit::new(goal.clone())));
+                            s.ui.workflows.goal_edit =
+                                (!is_renaming).then(|| (ren.clone(), TextEdit::new(goal.clone())));
                         },
                     )
                     .key(format!("rename-{id}")),

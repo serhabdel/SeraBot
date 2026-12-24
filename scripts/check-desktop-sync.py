@@ -64,7 +64,16 @@ def without_markup_tests(source: str) -> str:
         if any(mark in line for mark in MARKUP for line in block):
             while out and out[-1].strip().startswith("///"):
                 out.pop()
-            if out and out[-1] == "" and i < len(lines) and lines[i] == "":
+            # Drop the separator blank line too, also when the dropped test
+            # was the last item before a closing brace: leaving it behind
+            # would make the Rune copy fail `cargo fmt -- --check` (rustfmt
+            # never keeps a blank line before a closing brace).
+            if (
+                out
+                and out[-1] == ""
+                and i < len(lines)
+                and (lines[i] == "" or lines[i].lstrip().startswith("}"))
+            ):
                 out.pop()
         else:
             out += block

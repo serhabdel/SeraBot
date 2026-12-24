@@ -66,7 +66,15 @@ fn the_banner_leads_to_the_right_place() {
 #[test]
 fn a_point_maps_to_page_pixels() {
     // A 320x200 picture letterboxed in a 640x600 area: drawn 640x400 at y 100.
-    let map = |x, y, drag| map_point((x, y), (640.0, 600.0), (320.0, 200.0), (1280.0, 800.0), drag);
+    let map = |x, y, drag| {
+        map_point(
+            (x, y),
+            (640.0, 600.0),
+            (320.0, 200.0),
+            (1280.0, 800.0),
+            drag,
+        )
+    };
     assert_eq!(map(320.0, 300.0, false), Some((640.0, 400.0)));
     assert_eq!(map(0.0, 100.0, false), Some((0.0, 0.0)));
     assert_eq!(map(320.0, 50.0, false), None);

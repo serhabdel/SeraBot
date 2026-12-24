@@ -97,7 +97,14 @@ fn fingerprint(s: &App, idle: bool, today: &str) -> u64 {
     s.session.conversation_kind().hash(&mut context);
     (idle, today, state.bot_chat_binding).hash(&mut context);
     for bot in &state.listed_bots {
-        (&bot.id, &bot.display_name, &bot.title, &bot.role, &bot.avatar).hash(&mut context);
+        (
+            &bot.id,
+            &bot.display_name,
+            &bot.title,
+            &bot.role,
+            &bot.avatar,
+        )
+            .hash(&mut context);
     }
     for pin in &state.pins {
         (&pin.id, &pin.content).hash(&mut context);
@@ -135,7 +142,13 @@ pub fn messages(s: &App) -> Rc<Vec<Rc<MsgRow>>> {
     );
     let repeats = chat_feed::retry_duplicates(
         &all.iter()
-            .map(|m| (m.role == Role::User, m.content.as_str(), m.attachments.len()))
+            .map(|m| {
+                (
+                    m.role == Role::User,
+                    m.content.as_str(),
+                    m.attachments.len(),
+                )
+            })
             .collect::<Vec<_>>(),
     );
     let mut library = chat_feed::assign_library_to_messages(all, &state.library);
@@ -241,8 +254,8 @@ pub fn build(s: &App) -> Vec<Row> {
     if let Some(note) = memory_note(s) {
         rows.push(Row::MemoryNote(note));
     }
-    for index in 0..=times.len() {
-        rows.extend(resolved[index].drain(..).map(Row::Resolved));
+    for (index, slot) in resolved.iter_mut().enumerate() {
+        rows.extend(slot.drain(..).map(Row::Resolved));
         if let Some(placed) = switches.get_mut(index) {
             rows.extend(placed.drain(..).map(Row::Switch));
         }

@@ -2,9 +2,9 @@
 
 use rune::{FileDialogOptions, Tx};
 use rune_kit::FileTree;
+use serabot_desktop::projects::summarize_diagnostics;
 use serabot_desktop::projects::{self as api, parse_check_command, parse_diagnostics};
 use serabot_desktop::projects::{FileRow, latest_modified_stamp, parse_files, parse_projects};
-use serabot_desktop::projects::summarize_diagnostics;
 use serabot_desktop::session::Section;
 use serde_json::Value;
 
@@ -100,10 +100,9 @@ pub fn reset_project(app: &mut App, slug: Option<String>) {
     state.check_loaded.clear();
     lsp::stop(&mut state.lsp);
     let root = std::mem::take(&mut state.lsp.root);
-    state.lsp = lsp::Lsp {
-        root,
-        ..lsp::Lsp::default()
-    };
+    let mut fresh = lsp::Lsp::default();
+    fresh.root = root;
+    state.lsp = fresh;
 }
 
 /// Loads the files, the last check and the check command of `slug`.
@@ -199,8 +198,7 @@ fn diagnostics(app: &mut App, tx: &mut Tx, slug: String) {
 pub fn create(app: &mut App, tx: &mut Tx) {
     let name = app.ui.projects.new_name.text.trim().to_owned();
     if name.is_empty() {
-        app.ui.projects.error =
-            Some("Enter a project name before creating a folder.".to_owned());
+        app.ui.projects.error = Some("Enter a project name before creating a folder.".to_owned());
         return;
     }
     if app.ui.projects.busy {
@@ -345,7 +343,7 @@ pub fn ask_in_chat(app: &mut App, path: &str) {
     };
     let line = format!("Please review `{}`: ", file.inbox_path);
     app.session.replace_composer(line);
-    app.session.open_section(Section::Chat);
+    app.session.open_page(Section::Chat);
 }
 
 pub fn save_copy(tx: &mut Tx, path: &str) {
@@ -356,13 +354,16 @@ pub fn save_copy(tx: &mut Tx, path: &str) {
         ..FileDialogOptions::default()
     };
     let path = path.to_owned();
-    tx.save_file(options, move |app: &mut App, result, tx: &mut Tx| match result {
-        Ok(Some(target)) => write_copy(app, tx, path, target),
-        Ok(None) => {}
-        Err(error) => {
-            app.ui.projects.error = Some(format!("Could not open the save dialog. {error}"));
-        }
-    });
+    tx.save_file(
+        options,
+        move |app: &mut App, result, tx: &mut Tx| match result {
+            Ok(Some(target)) => write_copy(app, tx, path, target),
+            Ok(None) => {}
+            Err(error) => {
+                app.ui.projects.error = Some(format!("Could not open the save dialog. {error}"));
+            }
+        },
+    );
 }
 
 fn write_copy(app: &mut App, tx: &mut Tx, path: String, target: std::path::PathBuf) {

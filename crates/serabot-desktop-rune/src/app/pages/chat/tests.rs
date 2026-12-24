@@ -33,7 +33,7 @@ fn every_scene_fits() {
 #[test]
 fn nothing_is_approved_before_a_press() {
     let mut rt = open("chat-approval");
-    assert!(shows(&rt, "High risk") || shows(&rt, "High"));
+    assert!(shows(&rt, "Critical risk"));
     assert!(!rt.state.ui.chat.room.busy.contains_key("ap1"));
     // The payload is folded until asked for, and there is no standing approval.
     assert!(!shows(&rt, "\"subject\""));
@@ -128,7 +128,10 @@ fn notes_become_quotes_outside_code() {
     assert!(!md::unfold_notes(source, false, false).contains("> buy tea"));
     // An unclosed note is a note only while it is still arriving.
     assert!(md::unfold_notes(":::hand\nbuy", true, true).contains("> buy"));
-    assert_eq!(md::unfold_notes(":::hand\nbuy", true, false), ":::hand\nbuy");
+    assert_eq!(
+        md::unfold_notes(":::hand\nbuy", true, false),
+        ":::hand\nbuy"
+    );
 }
 
 fn inputs(activity: &Activity) -> Inputs<'_> {
@@ -162,7 +165,10 @@ fn the_live_card_shows_the_most_urgent_thing() {
         delegate: Some(("Ledger".into(), 2)),
         ..inputs(&activity)
     };
-    assert!(matches!(derive(delegating), Live::Delegating { count: 2, .. }));
+    assert!(matches!(
+        derive(delegating),
+        Live::Delegating { count: 2, .. }
+    ));
     let switched = Inputs {
         failover: Some(("A".into(), "B".into())),
         delegate: Some(("Ledger".into(), 1)),

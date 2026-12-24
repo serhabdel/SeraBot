@@ -365,7 +365,10 @@ fn toolbar(
 ) -> El {
     let mut tabs = vec![
         (Tab::Overview, "Workflows".to_owned()),
-        (Tab::Routines, format!("Routines ({})", snapshot.routines.len())),
+        (
+            Tab::Routines,
+            format!("Routines ({})", snapshot.routines.len()),
+        ),
         (
             Tab::Pipelines,
             match &data.pipelines {
@@ -418,9 +421,11 @@ fn toolbar(
 
 fn graph(snapshot: &WorkflowsSnapshot, selected: Option<&Selected>) -> Option<WorkflowGraph> {
     match selected? {
-        Selected::Routine(name) => snapshot.routines.iter().find(|r| &r.name == name).map(|r| {
-            workflows::build_routine_graph(r, &snapshot.sources, &timezone_of(snapshot))
-        }),
+        Selected::Routine(name) => {
+            snapshot.routines.iter().find(|r| &r.name == name).map(|r| {
+                workflows::build_routine_graph(r, &snapshot.sources, &timezone_of(snapshot))
+            })
+        }
         Selected::Source(name) => snapshot
             .sources
             .iter()
@@ -659,7 +664,7 @@ pub(super) fn select(s: &mut App, selected: Selected) {
 
 pub(super) fn open_chat(s: &mut App, conversation: &str) {
     s.session.open_conversation(conversation.to_owned());
-    s.session.open_section(Section::Chat);
+    s.session.open_page(Section::Chat);
 }
 
 pub const SCENES: &[Scene] = &[

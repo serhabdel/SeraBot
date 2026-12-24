@@ -289,7 +289,7 @@ pub fn view(s: &App, k: &Kit, _cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
                     sync.label()
                 ),
                 Some(shared::button(k, "Open Integrations", |s| {
-                    s.session.open_section(Section::Integrations)
+                    s.session.open_page(Section::Integrations)
                 })),
             ));
         }
@@ -330,11 +330,7 @@ fn summary(k: &Kit, s: &App, today: &str) -> El {
         line.push(format!("{} overdue", stats.overdue));
     }
     line.push(format!("{} due today", stats.due_today));
-    line.push(format!(
-        "{} done ({}%)",
-        stats.done,
-        stats.completion_pct()
-    ));
+    line.push(format!("{} done ({}%)", stats.done, stats.completion_pct()));
     line.push(format!("{} upcoming events", stats.upcoming_events));
     let mut block = col()
         .w_full()
@@ -359,7 +355,9 @@ fn sync_bar(s: &App, k: &Kit, sync: &Sync, menus: &mut Vec<El>) -> El {
         .key("sync-provider");
     let mut menu = Menu::new("sync-menu")
         .trigger(trigger)
-        .open_state(&s.ui.tasks.sync_menu, |a: &mut App| &mut a.ui.tasks.sync_menu);
+        .open_state(&s.ui.tasks.sync_menu, |a: &mut App| {
+            &mut a.ui.tasks.sync_menu
+        });
     for (value, label) in SYNC_PROVIDERS {
         menu = menu.item(
             MenuItem::new(label)
@@ -504,12 +502,15 @@ fn toolbar(s: &App, k: &Kit) -> El {
         ];
         let labels = filters.map(TaskStatusFilter::label);
         bar = bar.child(
-            SegmentedControl::new(&labels, filters.iter().position(|f| *f == state.status_filter))
-                .key("status-filter")
-                .label("Status filter")
-                .fit()
-                .on_pick(move |s: &mut App, i, _| s.ui.tasks.status_filter = filters[i])
-                .build(k),
+            SegmentedControl::new(
+                &labels,
+                filters.iter().position(|f| *f == state.status_filter),
+            )
+            .key("status-filter")
+            .label("Status filter")
+            .fit()
+            .on_pick(move |s: &mut App, i, _| s.ui.tasks.status_filter = filters[i])
+            .build(k),
         );
     }
     let dues = [
@@ -541,7 +542,11 @@ fn editor(k: &Kit, draft: &Draft, layer: &mut Vec<El>) {
         col()
             .w_full()
             .gap(4.0)
-            .child(text(label.to_owned()).font(k.ty.small_medium).color(k.c.text_muted))
+            .child(
+                text(label.to_owned())
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            )
             .child(control)
     };
     let statuses = ["todo", "doing", "done"];

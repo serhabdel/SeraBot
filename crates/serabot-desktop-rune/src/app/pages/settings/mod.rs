@@ -162,7 +162,9 @@ fn confirm_run(app: &mut App, tx: &mut rune::Tx) {
         Confirm::DeletePrompt(slash) => tools::delete_prompt(app, slash),
         Confirm::RevokeInvite(id) => members::revoke_invite(app, id),
         Confirm::DisableMember(id, _) => members::set_member(app, id, false),
-        Confirm::RevokeProviderGrant(grantee, provider) => members::revoke_grant(app, grantee, provider),
+        Confirm::RevokeProviderGrant(grantee, provider) => {
+            members::revoke_grant(app, grantee, provider)
+        }
         Confirm::ResetLimits => safety::reset_limits(app),
     }
 }
@@ -272,11 +274,7 @@ fn nav_row(app: &App, k: &Kit, section: SettingsSection) -> El {
         .on_press(move |s: &mut App| open(s, section))
         .child(
             text(section.label())
-                .font(if selected {
-                    k.ty.ui_medium
-                } else {
-                    k.ty.ui
-                })
+                .font(if selected { k.ty.ui_medium } else { k.ty.ui })
                 .color(if selected {
                     k.c.text_base
                 } else {

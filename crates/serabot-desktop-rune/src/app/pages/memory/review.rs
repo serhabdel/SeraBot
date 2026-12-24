@@ -77,8 +77,9 @@ impl Review {
                 let changed = before.map(|job| job(&creds));
                 let result = match changed {
                     Some(Err(message)) => Err(message),
-                    other => api::get_review(&creds)
-                        .map(|value| (api::rows(&value), other.is_some())),
+                    other => {
+                        api::get_review(&creds).map(|value| (api::rows(&value), other.is_some()))
+                    }
                 };
                 let mut data = lock(&shared);
                 data.busy = false;
@@ -153,7 +154,10 @@ pub fn sample() -> Vec<ReviewRow> {
             reason: "duplicate".into(),
             reason_label: api::reason_label("duplicate"),
             detail: String::new(),
-            merge_target: Some(("m1".into(), "Invoices go out on the first working day.".into())),
+            merge_target: Some((
+                "m1".into(),
+                "Invoices go out on the first working day.".into(),
+            )),
         },
     ]
 }

@@ -6,7 +6,10 @@ use app::App;
 use rune::AppSpec;
 
 fn main() {
-    if std::env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
         use std::io::Write;
         let _ = writeln!(
             std::io::stdout(),

@@ -177,7 +177,10 @@ pub fn secret(
     labelled(k, label, line)
 }
 
-/// A centred dialog; Escape and the close button run `close`.
+/// A centred dialog; Escape and the close button run `close`. The panel fits
+/// its content up to the window (minus the layer margin) and the body scrolls
+/// past that, so a long form never spills out of the window; actions that must
+/// stay reachable belong in `footer`.
 pub fn dialog(
     k: &Kit,
     layer: &mut Vec<El>,
@@ -188,7 +191,10 @@ pub fn dialog(
     close: fn(&mut App),
 ) {
     let mut dialog = Dialog::new(key.to_owned(), title.to_owned())
+        .open(true)
         .width(560.0)
+        .fit()
+        .body_scrollable(true)
         .child(col().w_full().gap(12.0).children(content))
         .on_close(move |app: &mut App| close(app));
     if let Some(footer) = footer {
@@ -223,6 +229,7 @@ pub fn confirm(
             accept,
         ));
     Dialog::alert(key.to_owned(), "Are you sure?")
+        .open(true)
         .width(440.0)
         .child(body(k, question))
         .footer(footer)

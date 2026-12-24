@@ -2247,16 +2247,42 @@ impl Session {
             self.open_settings_section(settings_section);
             return;
         }
+        self.open_page(section);
+    }
+
+    /// Opens `section` as a top-level page, with none of the Settings
+    /// deep-link mapping `open_section` applies. The Dioxus console folds
+    /// Memory, Providers, Vault, Usage, Logs and Integrations into Settings;
+    /// the Rune desktop renders them as top-level pages and calls this
+    /// instead, so each arm repeats the load its Settings subsection would
+    /// have triggered.
+    pub fn open_page(&mut self, section: Section) {
+        if self.state.connected && !self.state.unknown_outcome {
+            self.poll_paused = false;
+            self.section_load_error = None;
+        }
         self.section = section;
         self.panel.set_page_open(section == Section::Browser);
-        if section == Section::Settings {
-            self.refresh_status();
-            self.refresh_telegram();
-            self.load_memory_settings();
-            self.trigger_settings_section_load(self.settings_section);
-        }
-        if section == Section::Workflows {
-            self.refresh_workflows();
+        match section {
+            Section::Settings => {
+                self.refresh_status();
+                self.refresh_telegram();
+                self.load_memory_settings();
+                self.trigger_settings_section_load(self.settings_section);
+            }
+            Section::Workflows => self.refresh_workflows(),
+            Section::Memory => self.load_memory_settings(),
+            Section::Vault => {
+                self.panel.ask_vault_list();
+                self.panel.ask_password_managers();
+            }
+            Section::Usage => {
+                self.load_usage_days(self.usage_days);
+                self.refresh_server_health();
+            }
+            Section::Logs => self.refresh_logs(),
+            Section::Integrations => self.refresh_marketplace(),
+            _ => {}
         }
         self.ensure_section_data();
     }
@@ -8351,6 +8377,24 @@ mod tests {
 
         session.open_section(Section::Mail);
         assert!(session.section == Section::Mail);
+    }
+
+    #[test]
+    fn open_page_keeps_every_section_top_level() {
+        let mut session = Session::new();
+        for section in [
+            Section::Memory,
+            Section::Integrations,
+            Section::Providers,
+            Section::Vault,
+            Section::Usage,
+            Section::Logs,
+            Section::Mail,
+            Section::Settings,
+        ] {
+            session.open_page(section);
+            assert_eq!(session.section, section);
+        }
     }
 
     #[test]

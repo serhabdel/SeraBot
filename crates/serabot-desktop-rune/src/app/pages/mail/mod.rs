@@ -219,7 +219,13 @@ fn pump(app: &mut App, tx: &mut Tx) {
         // A deferred action keeps its own timer; only the bar goes.
         m.undo = None;
     }
-    if app.ui.mail.compose.as_ref().is_some_and(compose::Compose::save_due) {
+    if app
+        .ui
+        .mail
+        .compose
+        .as_ref()
+        .is_some_and(compose::Compose::save_due)
+    {
         compose::autosave(app);
     }
     if app.session.mail_compose_request {
@@ -247,9 +253,7 @@ fn pump_element(s: &App, cx: &mut Cx<App>) -> El {
     }
     let mut pump_el = el().w(0.0).h(0.0);
     if needs_pump(s) {
-        pump_el = pump_el
-            .key(format!("mail-pump-{}", m.pumps))
-            .on_mount(pump);
+        pump_el = pump_el.key(format!("mail-pump-{}", m.pumps)).on_mount(pump);
     }
     pump_el
 }
@@ -268,11 +272,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
         let mut panes = row().w_full().grow(1.0).min_h(0.0).items_stretch();
         if !narrow {
             panes = panes
-                .child(
-                    widgets::scroll(k, "mail-folders", list::sidebar(k, m))
-                        .w(196.0)
-                        .shrink(0.0),
-                )
+                .child(widgets::scroll(k, "mail-folders", list::sidebar(k, m)).w(196.0))
                 .child(divider(k));
         }
         panes = panes
@@ -292,7 +292,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
         .on_mount(mounted)
         .on_key(|app: &mut App, event, tx: &mut Tx| actions::on_key(app, event, false, tx))
         .child(header(s, k))
-        .child(el().w_full().h(1.0).shrink(0.0).fill(k.c.border_weak))
+        .child(el().w_full().h(1.0).fill(k.c.border_weak))
         .child(body);
     if let Some(bar) = undo_bar(k, m) {
         root = root.child(bar);
@@ -301,7 +301,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
 }
 
 fn divider(k: &Kit) -> El {
-    el().w(1.0).shrink(0.0).fill(k.c.border_weak)
+    el().w(1.0).fill(k.c.border_weak)
 }
 
 fn header(s: &App, k: &Kit) -> El {
@@ -372,9 +372,14 @@ fn welcome(k: &Kit, m: &State) -> El {
     }
     let connect = Button::new("Connect mailbox")
         .variant(ButtonVariant::Submit)
-        .on_press(|s: &mut App| s.session.open_section(Section::Integrations))
+        .on_press(|s: &mut App| s.session.open_page(Section::Integrations))
         .build(k);
-    let mut body = col().w_full().grow(1.0).items_center().padding(28.0).gap(12.0);
+    let mut body = col()
+        .w_full()
+        .grow(1.0)
+        .items_center()
+        .padding(28.0)
+        .gap(12.0);
     if let Some(err) = &m.error {
         body = body.child(widgets::failed(k, err, actions::enter));
     }
@@ -393,7 +398,6 @@ fn undo_bar(k: &Kit, m: &State) -> Option<El> {
     let entry = m.undo.as_ref()?;
     let mut bar = row()
         .w_full()
-        .shrink(0.0)
         .role("status")
         .items_center()
         .gap(8.0)
@@ -473,10 +477,14 @@ fn snooze_dialog(k: &Kit, m: &State, uids: Vec<u32>, layer: &mut Vec<El>) {
                 .w_full(),
         );
     }
-    let custom = logic::parse_local_datetime(&m.snooze_custom.text, offset).filter(|at| *at > now());
+    let custom =
+        logic::parse_local_datetime(&m.snooze_custom.text, offset).filter(|at| *at > now());
     let target = uids.clone();
     body = body
-        .child(widgets::muted(k, "Or a date and time, like 2026-12-28 09:00"))
+        .child(widgets::muted(
+            k,
+            "Or a date and time, like 2026-12-28 09:00",
+        ))
         .child(
             row()
                 .w_full()
@@ -496,8 +504,7 @@ fn snooze_dialog(k: &Kit, m: &State, uids: Vec<u32>, layer: &mut Vec<El>) {
                         .disabled(custom.is_none())
                         .on_press(move |s: &mut App| {
                             if let Some(at) = custom {
-                                let when =
-                                    serabot_desktop::mail_view::full_date_label(at, offset);
+                                let when = serabot_desktop::mail_view::full_date_label(at, offset);
                                 actions::snooze(s, target.clone(), at, when);
                             }
                         })
@@ -523,8 +530,7 @@ fn shortcuts_dialog(k: &Kit, layer: &mut Vec<El>) {
                     text((*keys).to_owned())
                         .font(k.ty.ui_medium)
                         .color(k.c.text_base)
-                        .w(120.0)
-                        .shrink(0.0),
+                        .w(120.0),
                 )
                 .child(
                     text((*what).to_owned())

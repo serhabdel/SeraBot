@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use base64::Engine as _;
-use rune::{El, ImageCache, Pixels, SurfaceFit, col, el, row, text};
+use rune::{Align, El, ImageCache, Pixels, SurfaceFit, col, el, row, text};
 use rune_kit::{Kit, Markdown, ScrollBar as _};
 use serabot_desktop::ApiClient;
 use serabot_desktop::preview::{DocBlockVisual, PreviewVisual, SheetVisual, SlideVisual};
@@ -122,7 +122,7 @@ pub fn load(client: &ApiClient, hash: &str, extension: &str, image: bool) -> Res
         .artifact_preview(hash)
         .map_err(|e| format!("Preview failed: {e}"))?;
     let (mut raw, mut truncated, visual) = match preview {
-        Some(p) => (p.text.unwrap_or_default(), p.truncated, p.visual),
+        Some(p) => (p.text.unwrap_or_default(), p.truncated, Some(p.visual)),
         None => (String::new(), false, None),
     };
     let mut visual = match visual {
@@ -309,9 +309,13 @@ fn cell(k: &Kit, value: &str, strong: bool, right: bool) -> El {
     }
     body.child(
         text(value.to_owned())
-            .font(if strong { k.ty.small_medium } else { k.ty.small })
+            .font(if strong {
+                k.ty.small_medium
+            } else {
+                k.ty.small
+            })
             .color(k.c.text_base)
-            .ellipsis()
+            .truncate()
             .min_w(0.0),
     )
 }
@@ -366,7 +370,8 @@ fn scrolled(k: &Kit, key: &str, height: f32, content: El) -> El {
 }
 
 fn picture(pixels: &Pixels, max_w: f32) -> El {
-    let (w, h) = (pixels.width() as f32, pixels.height() as f32);
+    let (pw, ph) = pixels.size();
+    let (w, h) = (pw as f32, ph as f32);
     let scale = (max_w / w.max(1.0)).min(1.0);
     el().pixels_fit(pixels, SurfaceFit::Fit)
         .w(w * scale)
@@ -410,7 +415,7 @@ fn document(k: &Kit, blocks: &[DocBlockVisual], pictures: &HashMap<usize, Pixels
 }
 
 fn hex(value: Option<&str>) -> Option<rune::Color> {
-    value.and_then(|v| rune::color::hex(v).ok())
+    value.and_then(rune::color::hex)
 }
 
 /// One slide drawn at `width` points.
@@ -432,7 +437,7 @@ pub fn slide(
         .radius(k.radius.md)
         .border(1.0, k.c.border_weak)
         .fill(background.unwrap_or(k.c.layer_01))
-        .clip();
+        .clip_rounded(k.radius.md);
     if slide.shapes.is_empty() {
         let mut body = col().w(width).padding(20.0).gap(8.0);
         if let Some(title) = &slide.title {
@@ -449,7 +454,7 @@ pub fn slide(
     for (i, shape) in slide.shapes.iter().enumerate() {
         let at = |v: f64| v as f32 * scale;
         let (w, h) = (at(shape.w_pt).max(1.0), at(shape.h_pt).max(1.0));
-        let mut body = col().w(w).h(h).clip();
+        let mut body = col().w(w).h(h).clip_soft(0.0);
         if let Some(fill) = hex(shape.fill_hex.as_deref()) {
             body = body.fill(fill);
         }
@@ -477,8 +482,8 @@ pub fn slide(
                 .wrap()
                 .w_full();
             match shape.align.as_deref() {
-                Some("center" | "ctr") => line = line.text_center(),
-                Some("right" | "r") => line = line.text_right(),
+                Some("center" | "ctr") => line = line.align(Align::Center),
+                Some("right" | "r") => line = line.align(Align::End),
                 _ => {}
             }
             body = body.child(line);
@@ -490,15 +495,7 @@ pub fn slide(
 
 /// The body of a loaded preview. `page` is the slide or sheet picked, `raw`
 /// asks for the plain text instead of the rendered form.
-pub fn body(
-    k: &Kit,
-    doc: &Doc,
-    page: usize,
-    raw: bool,
-    zoom: f32,
-    width: f32,
-    height: f32,
-) -> El {
+pub fn body(k: &Kit, doc: &Doc, page: usize, raw: bool, zoom: f32, width: f32, height: f32) -> El {
     if raw {
         let value = if doc.text.is_empty() {
             "No extracted text available.".to_owned()
@@ -523,8 +520,8 @@ pub fn body(
                         .w_full()
                         .h(height)
                         .scroll_xy()
-                        .scroll_bar(k)
                         .child(slide(k, current, page, pictures, fit * zoom))
+                        .scroll_bar(k)
                 }
                 None => widgets::muted(k, "This presentation has no slides."),
             }

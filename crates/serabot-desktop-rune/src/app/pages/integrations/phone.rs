@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::parts::{self, chip, note, styled};
 use super::{Confirm, inbox, remote};
-use crate::app::{App, widgets};
+use crate::app::{App, theme, widgets};
 
 const RISK: &str = "Unofficial WhatsApp client: the number can be banned. Use a spare number.";
 
@@ -150,13 +150,7 @@ fn act(
 
 pub fn refresh(app: &mut App, tx: &mut Tx) {
     app.ui.integrations.whatsapp.loading = true;
-    remote::run(
-        app,
-        tx,
-        inbox,
-        |c| wa::status(&c),
-        |a, tx, result| apply_status(a, tx, result),
-    );
+    remote::run(app, tx, inbox, |c| wa::status(&c), apply_status);
 }
 
 fn pair(app: &mut App, tx: &mut Tx) {
@@ -278,7 +272,7 @@ pub fn whatsapp(s: &App, k: &Kit) -> El {
         if let Some(code) = value["pairing"]["code"].as_str() {
             out = out.child(
                 text(code.to_owned())
-                    .font(k.ty.heading)
+                    .font(theme::CODE_HERO)
                     .color(k.c.text_base)
                     .label("Pairing code")
                     .selectable(true),
@@ -514,7 +508,7 @@ pub fn telegram(s: &App, k: &Kit) -> El {
             .child(note(k, "Send this command to the SeraBot bot"))
             .child(
                 text(command.clone())
-                    .font(k.ty.code)
+                    .font(k.ty.mono)
                     .color(k.c.text_base)
                     .selectable(true),
             );
@@ -597,7 +591,7 @@ fn open_site(app: &mut App, tx: &mut Tx, target: String) {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("social")
                         .to_owned();
-                    a.session.open_section(Section::Browser);
+                    a.session.open_page(Section::Browser);
                     a.session.panel.focus_session(&session_id);
                 }
                 Err(error) => a.ui.integrations.social.error = Some(error),

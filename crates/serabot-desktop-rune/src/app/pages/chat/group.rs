@@ -15,7 +15,12 @@ const MAX_RULES: usize = 4_000;
 
 pub fn open(s: &mut App) {
     let conversation = s.session.conversation.clone();
-    if s.session.state.team.as_ref().is_none_or(|t| t.conversation_id != conversation) {
+    if s.session
+        .state
+        .team
+        .as_ref()
+        .is_none_or(|t| t.conversation_id != conversation)
+    {
         s.session.refresh_team();
     }
     s.session.open_settings_for_conversation();
@@ -50,7 +55,10 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
 
 fn members(session: &Session, k: &Kit) -> El {
     let state = &session.state;
-    let body = col().w_full().gap(8.0).child(widgets::section_title(k, "Who is in this chat"));
+    let body = col()
+        .w_full()
+        .gap(8.0)
+        .child(widgets::section_title(k, "Who is in this chat"));
     let Some(team) = &state.team else {
         return if state.team_loading {
             body.child(Skeleton::new().lines(3).build(k))
@@ -94,11 +102,15 @@ fn members(session: &Session, k: &Kit) -> El {
                 .child(badge(
                     k,
                     if ready { "Ready" } else { "Off" },
-                    if ready { BadgeVariant::Success } else { BadgeVariant::Neutral },
+                    if ready {
+                        BadgeVariant::Success
+                    } else {
+                        BadgeVariant::Neutral
+                    },
                 ))
                 .child(
                     Button::new("Remove")
-                        .label(format!("Remove {name}"))
+                        .help(format!("Remove {name}"))
                         .variant(ButtonVariant::Ghost)
                         .disabled(state.team_loading)
                         .on_press(move |s: &mut App| s.session.remove_team_member(remove.clone()))
@@ -113,7 +125,7 @@ fn members(session: &Session, k: &Kit) -> El {
         body = body.child(
             member_row(session, k, &id).child(
                 Button::new("Add")
-                    .label(format!("Add {name}"))
+                    .help(format!("Add {name}"))
                     .variant(ButtonVariant::Neutral)
                     .disabled(state.team_loading)
                     .on_press(move |s: &mut App| s.session.add_team_member(add.clone()))
@@ -150,7 +162,11 @@ fn rules(s: &App, k: &Kit) -> El {
     if edit.text != session.team_rules_draft {
         edit.replace_text(&session.team_rules_draft);
     }
-    let saved = session.state.team.as_ref().map_or("", |team| team.rules.trim());
+    let saved = session
+        .state
+        .team
+        .as_ref()
+        .map_or("", |team| team.rules.trim());
     let count = edit.text.trim().chars().count();
     let long = count > MAX_RULES;
     let busy = session.state.team_loading;
@@ -159,7 +175,10 @@ fn rules(s: &App, k: &Kit) -> El {
         .w_full()
         .gap(8.0)
         .child(widgets::section_title(k, "Group rules"))
-        .child(widgets::muted(k, "Every bot in this group reads these before it answers."))
+        .child(widgets::muted(
+            k,
+            "Every bot in this group reads these before it answers.",
+        ))
         .child(
             TextArea::new(&edit)
                 .auto_grow(3, 8)

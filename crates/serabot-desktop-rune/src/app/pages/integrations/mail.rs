@@ -96,7 +96,7 @@ pub fn load(app: &mut App, tx: &mut Tx) {
     );
 }
 
-pub fn view(s: &App, k: &Kit, over: &mut Vec<El>) -> Vec<El> {
+pub fn view(s: &App, k: &Kit, over: &mut Vec<El>) -> (Vec<El>, Option<El>) {
     let mail = &s.ui.integrations.mail;
     let mut head = col().w_full().child(note(
         k,
@@ -241,7 +241,7 @@ pub fn view(s: &App, k: &Kit, over: &mut Vec<El>) -> Vec<El> {
     if connected {
         let mut buttons = vec![parts::button(k, "mail-open", "Open Mail", |a, _| {
             super::sheet::close(a);
-            a.session.open_section(Section::Mail);
+            a.session.open_page(Section::Mail);
         })];
         if mail.form.is_none() {
             buttons.push(parts::ghost(
@@ -253,8 +253,15 @@ pub fn view(s: &App, k: &Kit, over: &mut Vec<El>) -> Vec<El> {
         }
         out.push(parts::actions(buttons));
     }
+    let mut footer = None;
     match &mail.form {
-        Some(f) => out.extend(fields(s, k, f, connected, over)),
+        Some(f) => {
+            // The actions ride in the dialog footer so they stay reachable
+            // while the form fields scroll.
+            let (mut fields, actions) = fields(s, k, f, connected, over);
+            out.append(&mut fields);
+            footer = Some(actions);
+        }
         None if !connected && status.is_some() => {
             // Nothing is connected yet: the form is the first thing to do.
             out.push(parts::actions(vec![parts::primary(
@@ -266,7 +273,7 @@ pub fn view(s: &App, k: &Kit, over: &mut Vec<El>) -> Vec<El> {
         }
         None => {}
     }
-    out
+    (out, footer)
 }
 
 fn security_select(
@@ -290,7 +297,7 @@ fn security_select(
         .build(k, over)
 }
 
-fn fields(s: &App, k: &Kit, f: &Form, connected: bool, over: &mut Vec<El>) -> Vec<El> {
+fn fields(s: &App, k: &Kit, f: &Form, connected: bool, over: &mut Vec<El>) -> (Vec<El>, El) {
     let st = &s.ui.integrations;
     let busy = st.mail.busy;
     let mut out = vec![widgets::section_title(
@@ -463,8 +470,7 @@ fn fields(s: &App, k: &Kit, f: &Form, connected: bool, over: &mut Vec<El>) -> Ve
             a.ui.integrations.mail.error = None;
         }));
     }
-    out.push(parts::actions(buttons));
-    out
+    (out, parts::actions(buttons))
 }
 
 /// The request for the form as typed, or what is wrong with it.
@@ -542,8 +548,7 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
             let reply = client
                 .mail_connect_with_mode(&request, is_update)
                 .map_err(|e| e.to_string());
-            let mut password = zeroize::Zeroizing::new(request.password);
-            zeroize::Zeroize::zeroize(&mut *password);
+            // `request`'s Drop wipes the password when the closure lets it go.
             Ok((reply?, client.mail_status().map_err(|e| e.to_string())))
         },
         |a, _, result| {

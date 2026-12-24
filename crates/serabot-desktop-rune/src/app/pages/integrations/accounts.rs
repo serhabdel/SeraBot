@@ -34,7 +34,7 @@ pub fn flow_panel(
     {
         out = out.child(
             text(code.clone())
-                .font(k.ty.code)
+                .font(k.ty.mono)
                 .color(k.c.text_base)
                 .label("Sign-in code"),
         );
@@ -42,7 +42,7 @@ pub fn flow_panel(
     if let Some(detail) = flow.detail() {
         out = out.child(note(k, &detail));
     }
-    if !flow.is_final() {
+    if !flow.phase.is_final() {
         if flow.phase == FlowPhase::Waiting {
             let remaining = flow.remaining_secs(elapsed);
             out = out
@@ -251,7 +251,8 @@ pub fn tools(s: &App, k: &Kit, slug: &str) -> El {
         ));
     let view = s.session.mcp_ui.tools.as_ref().filter(|v| v.slug == slug);
     if view.is_none() && s.session.credentials.is_some() {
-        head = head.on_mount(move |a: &mut App, _: &mut Tx| a.session.load_plugin_tools(&owned));
+        head = head
+            .on_mount(move |a: &mut App, _: &mut Tx| a.session.load_plugin_tools(owned.clone()));
     }
     let mut out = col()
         .key(format!("tools-{slug}"))
@@ -274,7 +275,7 @@ pub fn tools(s: &App, k: &Kit, slug: &str) -> El {
                     k,
                     "tools-retry",
                     "Try again",
-                    move |a, _| a.session.load_plugin_tools(&slug),
+                    move |a, _| a.session.load_plugin_tools(slug.clone()),
                 )]));
         }
         ToolsState::Ready => {}
@@ -396,6 +397,8 @@ pub fn session_confirms(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .filter(|d| &d.plugin.slug == slug)
             .and_then(|d| d.accounts().iter().find(|a| &a.account_id == account))
             .map_or_else(|| account.clone(), |a| a.title().to_owned());
+        let slug = slug.clone();
+        let account = account.clone();
         parts::confirm(
             k,
             layer,
@@ -405,7 +408,7 @@ pub fn session_confirms(s: &App, k: &Kit, layer: &mut Vec<El>) {
             ),
             "Sign out",
             |a| a.session.cancel_remove_plugin_account(),
-            |a, _| a.session.remove_plugin_account(),
+            move |a, _| a.session.remove_plugin_account(&slug, &account),
         );
     }
     if ui.confirm_disconnect {

@@ -65,9 +65,13 @@ fn rail_item(app: &App, k: &Kit, section: Section) -> El {
         .radius(k.radius.md)
         .center()
         .gap(4.0)
-        .fill(if on { k.c.layer_02 } else { rune::Color::TRANSPARENT })
+        .fill(if on {
+            k.c.layer_02
+        } else {
+            rune::Color::TRANSPARENT
+        })
         .hover_fill(k.c.hover)
-        .on_press(move |s: &mut App| s.session.open_section(section))
+        .on_press(move |s: &mut App| s.session.open_page(section))
         .child(rune::icon(section_icon(section), 20.0).color(ink))
         .child(text(section.label()).font(k.ty.small).color(ink))
 }
@@ -245,12 +249,12 @@ pub fn on_key(app: &mut App, event: &KeyEvent, _tx: &mut Tx) -> bool {
         return false;
     };
     match c {
-        ',' => app.session.open_section(Section::Settings),
+        ',' => app.session.open_page(Section::Settings),
         'k' => pages::palette::toggle(app),
         'b' if app.session.section == Section::Chat => app.shell.sidebar.toggle(),
         '1'..='8' => {
             let index = c as usize - '1' as usize;
-            app.session.open_section(Section::NAV[index]);
+            app.session.open_page(Section::NAV[index]);
         }
         _ => return false,
     }
@@ -289,6 +293,17 @@ pub fn scenes() -> &'static [Scene] {
 pub fn signed_in(app: &mut App, section: Section) {
     app.session.state.connected = true;
     app.session.section = section;
+    // A connected session always carries its user (the console reads /v1/me at
+    // sign-in), and this owner console is admin-only, so scenes start as the
+    // admin. Scenes that mean someone else overwrite `state.user` afterwards
+    // (home's member scene does).
+    app.session.state.user = Some(serabot_desktop::AuthUser {
+        id: "u1".into(),
+        email: "owner@example.invalid".into(),
+        display_name: "Demo Owner".into(),
+        role: "admin".into(),
+        session_expires_at: None,
+    });
 }
 
 /// The chrome itself: the connection banner and a toast of each tone.
@@ -312,6 +327,13 @@ pub mod test_support {
         let mut app = App::offline();
         scene(&mut app);
         app.session.theme = theme;
+        // Scenes exercise the signed-in console, whose admin-gated controls
+        // render only while `Session::can_admin()` holds (ready() && connected).
+        // ready() wants a worker slot; the offline session has none, so give
+        // it one. No request can ever fire: start_request still needs
+        // credentials, which no scene sets, so the worker thread just parks.
+        app.session.worker =
+            Some(serabot_desktop::worker::Worker::start().expect("a parked worker thread"));
         let mut rt = Runtime::new(app, view, size, Env::new(true, 1.0));
         rt.frame(0.0);
         rt.frame(1.0);
@@ -319,7 +341,13 @@ pub mod test_support {
     }
 
     /// Presses the element keyed (or labelled) `name`, as a pointer would.
+    ///
+    /// Tests often mutate `rt.state` directly, which does not mark the view
+    /// dirty on its own (`Runtime::invalidate` does), so re-render first: a
+    /// real pointer would see the current screen, not the previous frame.
     pub fn press(rt: &mut Runtime<App>, name: &str) {
+        rt.invalidate();
+        rt.frame(0.0);
         let found = rt
             .elements()
             .into_iter()

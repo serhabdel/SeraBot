@@ -83,7 +83,10 @@ pub fn destination(summary: &str) -> Option<String> {
 
 fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest).to_owned()
+    rest.split(['/', '?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .to_owned()
 }
 
 fn clean_destination(raw: &str) -> String {
@@ -177,7 +180,11 @@ pub fn view(s: &App, k: &Kit) -> Vec<El> {
             k.ty.small_medium,
             k.c.text_muted,
         ));
-        out.extend(global.into_iter().map(|approval| card(s, k, approval, None)));
+        out.extend(
+            global
+                .into_iter()
+                .map(|approval| card(s, k, approval, None)),
+        );
     }
     out
 }
@@ -237,12 +244,16 @@ fn card(s: &App, k: &Kit, approval: &Approval, bot: Option<&str>) -> El {
         .child(widgets::icon(k, &icons::SHIELD, 16.0))
         .child(line(who.clone(), k.ty.ui_medium, k.c.text_base))
         .child(badge(k, risk_label, risk_variant))
-        .child(badge(k, tool_category(&approval.tool), BadgeVariant::Subtle));
-    head = head.child(
-        text(left)
-            .font(k.ty.small)
-            .color(if expired { k.c.danger.fg } else { k.c.text_muted }),
-    );
+        .child(badge(
+            k,
+            tool_category(&approval.tool),
+            BadgeVariant::Subtle,
+        ));
+    head = head.child(text(left).font(k.ty.small).color(if expired {
+        k.c.danger.fg
+    } else {
+        k.c.text_muted
+    }));
     let mut card = col()
         .key(format!("approval-{}", approval.id))
         .role("group")
@@ -255,11 +266,12 @@ fn card(s: &App, k: &Kit, approval: &Approval, bot: Option<&str>) -> El {
         .border(1.0, k.c.border_base)
         .child(head)
         .child(para(headline, k.ty.ui, k.c.text_base).selectable(true));
-    let mut facts = row().w_full().flex_wrap().items_center().gap(12.0).child(line(
-        approval.tool.clone(),
-        k.ty.mono,
-        k.c.text_muted,
-    ));
+    let mut facts = row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(12.0)
+        .child(line(approval.tool.clone(), k.ty.mono, k.c.text_muted));
     if let Some(target) = destination(headline) {
         facts = facts.child(line(
             format!("Goes to {}", helpers::preview(&target, 80)),

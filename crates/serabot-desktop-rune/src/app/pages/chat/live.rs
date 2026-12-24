@@ -27,13 +27,35 @@ use crate::app::{App, icons};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Live {
     NeedsReview,
-    Approval { label: String, id: String },
-    WaitingModel { line: String, reason: Option<String> },
-    Failover { from: String, to: String },
-    Delegating { to: String, count: usize },
-    Thinking { elapsed: Option<String>, heartbeat: Option<String> },
-    Tool { label: String, heading: Option<String>, position: String, elapsed: Option<String> },
-    Writing { steps: usize },
+    Approval {
+        label: String,
+        id: String,
+    },
+    WaitingModel {
+        line: String,
+        reason: Option<String>,
+    },
+    Failover {
+        from: String,
+        to: String,
+    },
+    Delegating {
+        to: String,
+        count: usize,
+    },
+    Thinking {
+        elapsed: Option<String>,
+        heartbeat: Option<String>,
+    },
+    Tool {
+        label: String,
+        heading: Option<String>,
+        position: String,
+        elapsed: Option<String>,
+    },
+    Writing {
+        steps: usize,
+    },
 }
 
 pub struct Inputs<'a> {
@@ -146,7 +168,10 @@ pub fn active_bot(s: &App) -> Option<String> {
 }
 
 pub fn active_name(s: &App) -> String {
-    active_bot(s).map_or_else(|| "Assistant".to_owned(), |id| s.session.bot_display_name(&id))
+    active_bot(s).map_or_else(
+        || "Assistant".to_owned(),
+        |id| s.session.bot_display_name(&id),
+    )
 }
 
 fn current(s: &App) -> Live {
@@ -160,15 +185,16 @@ fn current(s: &App) -> Live {
                 .is_some_and(|at| (0..=6).contains(&(now_secs - at)))
         })
         .map(|event| {
-            let line = |provider: &Option<String>, account: &Option<String>, model: &Option<String>| {
-                route_line(
-                    &options,
-                    provider.as_deref().unwrap_or(""),
-                    account.as_deref(),
-                    model.as_deref().unwrap_or(""),
-                    None,
-                )
-            };
+            let line =
+                |provider: &Option<String>, account: &Option<String>, model: &Option<String>| {
+                    route_line(
+                        &options,
+                        provider.as_deref().unwrap_or(""),
+                        account.as_deref(),
+                        model.as_deref().unwrap_or(""),
+                        None,
+                    )
+                };
             (
                 line(&event.from_provider, &event.from_account, &event.from_model),
                 line(&event.to_provider, &event.to_account, &event.to_model),
@@ -206,7 +232,7 @@ pub fn streaming_reply(s: &App) -> bool {
         .is_some_and(|message| message.role != Role::User)
 }
 
-fn strip(k: &Kit) -> El {
+fn strip(_k: &Kit) -> El {
     row()
         .key("live-card")
         .role("status")
@@ -233,14 +259,23 @@ pub fn card(s: &App, k: &Kit) -> El {
     }
     match current(s) {
         Live::Thinking { elapsed, heartbeat } => {
-            let mut card = strip(k).child(spin()).child(say(format!("{name} is thinking…")));
+            let mut card = strip(k)
+                .child(spin())
+                .child(say(format!("{name} is thinking…")));
             for value in elapsed.into_iter().chain(heartbeat) {
                 card = card.child(note(value));
             }
             card
         }
-        Live::Tool { label, heading, position, elapsed } => {
-            let mut card = strip(k).child(spin()).child(say(format!("{name} is {label}")));
+        Live::Tool {
+            label,
+            heading,
+            position,
+            elapsed,
+        } => {
+            let mut card = strip(k)
+                .child(spin())
+                .child(say(format!("{name} is {label}")));
             for value in heading.into_iter().chain([position]).chain(elapsed) {
                 card = card.child(note(value));
             }
@@ -273,7 +308,10 @@ pub fn card(s: &App, k: &Kit) -> El {
                 k.ty.ui_medium,
                 k.c.text_base,
             )),
-        Live::WaitingModel { line: words, reason } => {
+        Live::WaitingModel {
+            line: words,
+            reason,
+        } => {
             let mut card = strip(k)
                 .child(rune::icon(&icons::HISTORY, 16.0).color(k.c.warning.fg))
                 .child(para(helpers::plain(&words), k.ty.ui_medium, k.c.text_base));
@@ -347,7 +385,10 @@ fn needs_review(s: &App, k: &Kit) -> El {
 /// The card for a failed turn, when there is something to do about it.
 pub fn failed(s: &App, k: &Kit) -> Option<El> {
     let state = &s.session.state;
-    let task = state.task.as_ref().filter(|t| t.status == TaskStatus::Failed)?;
+    let task = state
+        .task
+        .as_ref()
+        .filter(|t| t.status == TaskStatus::Failed)?;
     if room(s).dismissed_turn.as_deref() == Some(task.id.as_str()) {
         return None;
     }
@@ -484,7 +525,6 @@ pub fn code_box(k: &Kit, key: &str, value: &str) -> El {
         .w_full()
         .max_h(180.0)
         .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k)
         .radius(k.radius.md)
         .fill(k.c.layer_02)
         .child(
@@ -492,6 +532,7 @@ pub fn code_box(k: &Kit, key: &str, value: &str) -> El {
                 .selectable(true)
                 .padding(10.0),
         )
+        .scroll_bar(k)
 }
 
 /// The steps of the turn in progress, while no reply carries them yet.
@@ -574,11 +615,15 @@ fn step_row(s: &App, k: &Kit, task: &str, step: &Step) -> El {
         .or_else(|| step.tool.as_deref().map(tool_heading))
         .unwrap_or_else(|| step.label.clone());
     let (mark, word) = match step.phase {
-        StepPhase::Running | StepPhase::Progress => {
-            (Spinner::new().size(14.0).build(k), "Running")
-        }
-        StepPhase::Done => (rune::icon(&icons::CHECK, 14.0).color(k.c.success.fg), "Done"),
-        StepPhase::Failed => (rune::icon(&icons::ALERT, 14.0).color(k.c.danger.fg), "Failed"),
+        StepPhase::Running | StepPhase::Progress => (Spinner::new().size(14.0).build(k), "Running"),
+        StepPhase::Done => (
+            rune::icon(&icons::CHECK, 14.0).color(k.c.success.fg),
+            "Done",
+        ),
+        StepPhase::Failed => (
+            rune::icon(&icons::ALERT, 14.0).color(k.c.danger.fg),
+            "Failed",
+        ),
         StepPhase::WaitingApproval => (
             rune::icon(&icons::SHIELD, 14.0).color(k.c.warning.fg),
             "Waiting for approval",
@@ -605,13 +650,17 @@ fn step_row(s: &App, k: &Kit, task: &str, step: &Step) -> El {
     if has_details {
         let toggle = key.clone();
         head = head.child(
-            IconButton::new(if open { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN })
-                .label(format!("Details of {title}"))
-                .expanded(open)
-                .variant(IconButtonVariant::Ghost)
-                .side(28.0)
-                .on_press(move |s: &mut App| toggle_open(s, &toggle))
-                .build(k),
+            IconButton::new(if open {
+                &icons::CHEVRON_UP
+            } else {
+                &icons::CHEVRON_DOWN
+            })
+            .label(format!("Details of {title}"))
+            .expanded(open)
+            .variant(IconButtonVariant::Ghost)
+            .side(28.0)
+            .on_press(move |s: &mut App| toggle_open(s, &toggle))
+            .build(k),
         );
     }
     let mut body = col().key(key.clone()).role("listitem").w_full().child(head);
@@ -649,7 +698,11 @@ fn labelled(k: &Kit, name: &str, value: &str) -> El {
 
 fn step_failure(s: &App, k: &Kit, step: &Step, title: &str) -> El {
     let session = &s.session;
-    let idle = session.state.task.as_ref().is_none_or(|t| t.status.terminal());
+    let idle = session
+        .state
+        .task
+        .as_ref()
+        .is_none_or(|t| t.status.terminal());
     let question = session
         .state
         .messages
@@ -680,9 +733,14 @@ fn step_failure(s: &App, k: &Kit, step: &Step, title: &str) -> El {
             );
         }
         StepAction::Keys => {
-            actions = actions.child(button(k, "Open AI providers", ButtonVariant::Neutral, |s| {
-                s.session.open_section(Section::Providers);
-            }));
+            actions = actions.child(button(
+                k,
+                "Open AI providers",
+                ButtonVariant::Neutral,
+                |s| {
+                    s.session.open_page(Section::Providers);
+                },
+            ));
         }
         StepAction::Reconnect => {
             actions = actions.child(button(k, "Reconnect", ButtonVariant::Neutral, |s| {
@@ -781,7 +839,12 @@ pub fn trace(s: &App, k: &Kit, turn: &str, message: &str) -> Option<El> {
     }
     let pills = trace.memory.pills();
     if !pills.is_empty() {
-        let mut memories = col().w_full().gap(4.0).py(6.0).role("list").label("Memories");
+        let mut memories = col()
+            .w_full()
+            .gap(4.0)
+            .py(6.0)
+            .role("list")
+            .label("Memories");
         for (index, pill) in pills.iter().enumerate() {
             use serabot_desktop::turn_trace::MemoryPillRole;
             let word = match pill.role {

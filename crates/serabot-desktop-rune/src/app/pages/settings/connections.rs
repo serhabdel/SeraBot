@@ -6,7 +6,7 @@ use rune::{El, col, row, text};
 use rune_kit::{ButtonVariant, Checkbox, Kit};
 
 use serabot_desktop::local_folders::{BotScope, FolderMode, LocalFolder, notice_is_error};
-use serabot_desktop::session::SettingsSection;
+use serabot_desktop::session::{SettingsSection, ToastTone};
 
 use super::ui::{self, Tone};
 use super::{Confirm, open, watch};
@@ -440,14 +440,21 @@ fn relay_card(app: &App, k: &Kit) -> El {
             }
             body.push(ui::small(
                 k,
-                format!("{streams} open \u{b7} {} sent \u{b7} {} received", bytes(up), bytes(down)),
+                format!(
+                    "{streams} open \u{b7} {} sent \u{b7} {} received",
+                    bytes(up),
+                    bytes(down)
+                ),
             ));
             let mut buttons = vec![ui::neutral(k, "Refresh", load_relay).key("relay-refresh")];
             if enabled {
                 buttons.push(ui::ghost(k, "Stop relaying", |s| set_relay(s, false)));
             }
             body.push(ui::actions(buttons));
-            body.push(ui::small(k, "Provider terms apply to how you use your account."));
+            body.push(ui::small(
+                k,
+                "Provider terms apply to how you use your account.",
+            ));
         }
     }
     ui::card(
@@ -500,7 +507,11 @@ pub fn telegram(app: &App, k: &Kit) -> Vec<El> {
                     body.push(ui::kv(k, "Linked chat", chat));
                 }
                 if let Some(at) = &status.linked_at {
-                    body.push(ui::kv(k, "Linked on", at.get(..10).unwrap_or(at).to_owned()));
+                    body.push(ui::kv(
+                        k,
+                        "Linked on",
+                        at.get(..10).unwrap_or(at).to_owned(),
+                    ));
                 }
                 body.push(ui::actions(vec![
                     ui::button(
@@ -536,10 +547,7 @@ pub fn telegram(app: &App, k: &Kit) -> Vec<El> {
                                 true,
                                 move |s, tx| {
                                     tx.copy(command.clone());
-                                    s.session.push_toast(
-                                        serabot_desktop::theme::ToastTone::Ok,
-                                        "Command copied.",
-                                    );
+                                    s.session.push_toast(ToastTone::Ok, "Command copied.");
                                 },
                             )),
                     );
@@ -675,9 +683,11 @@ pub fn web_search(app: &App, k: &Kit) -> Vec<El> {
         body.push(line);
     }
     body.push(ui::small(k, "API keys are saved on the Integrations page."));
-    body.push(ui::actions(vec![ui::neutral(k, "Open Integrations", |s| {
-        open(s, SettingsSection::Integrations)
-    })]));
+    body.push(ui::actions(vec![ui::neutral(
+        k,
+        "Open Integrations",
+        |s| open(s, SettingsSection::Integrations),
+    )]));
     vec![ui::card(
         k,
         "Web search",

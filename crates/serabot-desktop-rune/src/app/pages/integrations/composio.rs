@@ -1,14 +1,14 @@
 //! The Composio card: the member's key, then the apps linked through it.
 
-use rune::{El, TextEdit, Tx, col, row, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Kit, TextInput};
 use serabot_desktop::ConnectorStatus;
 use serabot_desktop::integrations::COMPOSIO_ID;
 use serabot_desktop::theme::Tone;
 
-use super::parts::{self, chip, note, styled};
 use super::Confirm;
-use crate::app::{App, widgets};
+use super::parts::{self, chip, note, styled};
+use crate::app::App;
 
 pub fn composio_card(s: &App, k: &Kit) -> Vec<El> {
     s.session
@@ -20,7 +20,7 @@ pub fn composio_card(s: &App, k: &Kit) -> Vec<El> {
         .unwrap_or_default()
 }
 
-fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
+pub(super) fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
     let st = &s.ui.integrations;
     let flow = &s.session.panel.composio;
     let connected = c.connected == Some(true);
@@ -51,8 +51,11 @@ fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
             |a| a.ui.integrations.toggle("composio-key"),
             |a, _| save_composio_key(a),
         ));
-        if let Some(hint) = serabot_desktop::composio_flow::key_hint(&st.composio_key.text) {
-            out.push(note(k, hint));
+        if !st.composio_key.text.trim().is_empty() {
+            out.push(note(
+                k,
+                serabot_desktop::composio_flow::key_hint(&st.composio_key.text),
+            ));
         }
         out.push(note(
             k,
@@ -62,7 +65,11 @@ fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
             styled(
                 k,
                 "composio-connect",
-                if flow.busy { "Connecting…" } else { "Connect" },
+                if flow.busy {
+                    "Connecting…"
+                } else {
+                    "Connect"
+                },
                 ButtonVariant::Submit,
                 flow.busy,
                 |a, _| save_composio_key(a),
@@ -147,7 +154,15 @@ fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
         let account = flow.accounts.iter().find(|a| a.toolkit == app.slug);
         let slug = app.slug.clone();
         let trailing = match account {
-            _ if managed => chip(k, Tone::Muted, if account.is_some() { "Available" } else { "Not linked" }),
+            _ if managed => chip(
+                k,
+                Tone::Muted,
+                if account.is_some() {
+                    "Available"
+                } else {
+                    "Not linked"
+                },
+            ),
             Some(account) if account.is_active() => {
                 let ask = Confirm::ComposioUnlink(account.id.clone());
                 row()
@@ -165,10 +180,15 @@ fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
                 .gap(8.0)
                 .items_center()
                 .child(chip(k, Tone::Warn, "Incomplete"))
-                .child(parts::button(k, &format!("link-{slug}"), "Connect again", {
-                    let slug = slug.clone();
-                    move |a, _| a.session.panel.composio_connect(&slug)
-                })),
+                .child(parts::button(
+                    k,
+                    &format!("link-{slug}"),
+                    "Connect again",
+                    {
+                        let slug = slug.clone();
+                        move |a, _| a.session.panel.composio_connect(&slug)
+                    },
+                )),
             None => parts::button(k, &format!("link-{slug}"), "Connect", {
                 let slug = slug.clone();
                 move |a, _| a.session.panel.composio_connect(&slug)
@@ -185,7 +205,12 @@ fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(text(app.name.clone()).font(k.ty.ui).color(k.c.text_base).truncate())
+                        .child(
+                            text(app.name.clone())
+                                .font(k.ty.ui)
+                                .color(k.c.text_base)
+                                .truncate(),
+                        )
                         .child(
                             text(app.description.clone())
                                 .font(k.ty.ui_compact)

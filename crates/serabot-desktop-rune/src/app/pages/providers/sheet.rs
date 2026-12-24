@@ -9,7 +9,7 @@ use serabot_desktop::{ProviderStatus, provider_view};
 
 use super::cards;
 use crate::app::pages::integrations::parts::{self, wipe};
-use crate::app::{App, icons};
+use crate::app::{App, icons, theme};
 
 pub fn copy_button(k: &Kit, key: &str, label: &str, value: String) -> El {
     parts::ghost(k, key, label, move |_, tx| tx.copy(value.clone()))
@@ -173,7 +173,7 @@ fn key_form(
                 .items_center()
                 .child(
                     text("claude setup-token")
-                        .font(k.ty.code)
+                        .font(k.ty.mono)
                         .color(k.c.text_base)
                         .selectable(true)
                         .grow(1.0),
@@ -307,7 +307,7 @@ fn flow_panel(
     if waiting && let Some(code) = &flow.user_code {
         body.push(
             text(code.clone())
-                .font(k.ty.heading)
+                .font(theme::CODE_HERO)
                 .color(k.c.text_base)
                 .label("One-time code")
                 .selectable(true),

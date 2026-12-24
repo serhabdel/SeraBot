@@ -71,7 +71,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     actions = actions.child(
         Button::new("Open chat")
             .variant(ButtonVariant::Submit)
-            .on_press(|s: &mut App| s.session.open_section(Section::Chat))
+            .on_press(|s: &mut App| s.session.open_page(Section::Chat))
             .build(k),
     );
 
@@ -190,14 +190,14 @@ fn glance(k: &Kit, session: &Session, o: Option<&OverviewSummary>, mail: Option<
         .gap(4.0)
         .label("At a glance")
         .child(stat("runs", runs, "active runs".into(), |s| {
-            s.session.open_section(Section::Chat)
+            s.session.open_page(Section::Chat)
         }))
         .child(stat("tasks", open_tasks, "open tasks".into(), |s| {
-            s.session.open_section(Section::Tasks)
+            s.session.open_page(Section::Tasks)
         }));
     if let Some(mail) = mail {
         line = line.child(stat("mail", mail as usize, "unread mail".into(), |s| {
-            s.session.open_section(Section::Mail)
+            s.session.open_page(Section::Mail)
         }));
     }
     if let Some(o) = o {
@@ -212,7 +212,7 @@ fn glance(k: &Kit, session: &Session, o: Option<&OverviewSummary>, mail: Option<
                 "paused",
                 o.paused_routines.len(),
                 "paused routines".into(),
-                |s| s.session.open_section(Section::Workflows),
+                |s| s.session.open_page(Section::Workflows),
             ))
             .child(stat(
                 "skills",
@@ -231,7 +231,7 @@ fn glance(k: &Kit, session: &Session, o: Option<&OverviewSummary>, mail: Option<
                 "reviews",
                 o.pending_memory_reviews,
                 "memory reviews".into(),
-                |s| s.session.open_section(Section::Memory),
+                |s| s.session.open_page(Section::Memory),
             ))
             .child(stat(
                 "evals",
@@ -253,7 +253,7 @@ trait OpenSettings {
 
 impl OpenSettings for Session {
     fn open_settings_section_page(&mut self, section: SettingsSection) {
-        self.open_section(Section::Settings);
+        self.open_page(Section::Settings);
         self.open_settings_section(section);
     }
 }
@@ -345,18 +345,31 @@ fn needs_you(k: &Kit, session: &Session, overview: Option<&OverviewSummary>) -> 
                 title_text(k, &format!("Routine {} is paused", routine.name)),
                 shared::small(
                     k,
-                    format!("{} failures in a row. {reason}", routine.consecutive_failures),
+                    format!(
+                        "{} failures in a row. {reason}",
+                        routine.consecutive_failures
+                    ),
                 ),
-                vec![shared::button(k, "Reset and resume", move |s| {
-                    s.session
-                        .save_workflow_routine(name.clone(), Some(true), None, None);
-                    let creds = s.session.credentials.clone();
-                    s.ui.home.remote.load_overview(creds);
-                })
-                .key(format!("resume-{}", routine.name))],
+                vec![
+                    shared::button(k, "Reset and resume", move |s| {
+                        s.session
+                            .save_workflow_routine(name.clone(), Some(true), None, None);
+                        let creds = s.session.credentials.clone();
+                        s.ui.home.remote.load_overview(creds);
+                    })
+                    .key(format!("resume-{}", routine.name)),
+                ],
             ));
         }
-        let reviews: [(usize, &str, &str, &str, fn(&mut App)); 3] = [
+        // One review queue row: pending count, key, title, detail and the action.
+        type ReviewRow = (
+            usize,
+            &'static str,
+            &'static str,
+            &'static str,
+            fn(&mut App),
+        );
+        let reviews: [ReviewRow; 3] = [
             (
                 overview.pending_skill_proposals,
                 "skills",
@@ -369,7 +382,7 @@ fn needs_you(k: &Kit, session: &Session, overview: Option<&OverviewSummary>) -> 
                 "memory",
                 "Memory reviews waiting",
                 "Check what your bots remembered this week.",
-                |s| s.session.open_section(Section::Memory),
+                |s| s.session.open_page(Section::Memory),
             ),
             (
                 overview.eval_failing_count,
@@ -479,10 +492,9 @@ fn triage(
             k,
             "Urgent mail, WhatsApp and Telegram messages are sorted here.",
         )),
-        Some(feed) if feed.items.is_empty() => body.push(widgets::muted(
-            k,
-            "Nothing needs triage right now.",
-        )),
+        Some(feed) if feed.items.is_empty() => {
+            body.push(widgets::muted(k, "Nothing needs triage right now."))
+        }
         Some(feed) => {
             for item in &feed.items {
                 let (snooze, archive) = (item.id.clone(), item.id.clone());
@@ -577,7 +589,10 @@ fn today(k: &Kit, session: &Session) -> El {
                 .gap(12.0)
                 .px(8.0)
                 .py(8.0)
-                .child(el().w(96.0).child(shared::faint(k, model::event_time(event))))
+                .child(
+                    el().w(96.0)
+                        .child(shared::faint(k, model::event_time(event))),
+                )
                 .child(
                     text(event.title.clone())
                         .font(k.ty.ui)
@@ -603,7 +618,7 @@ fn today(k: &Kit, session: &Session) -> El {
             k,
             format!("today-task-{}", task.id),
             &task.title,
-            |s| s.session.open_section(Section::Tasks),
+            |s| s.session.open_page(Section::Tasks),
             vec![
                 el().w(96.0).child(when),
                 text(task.title.clone())
@@ -628,7 +643,7 @@ fn today(k: &Kit, session: &Session) -> El {
         "Due today",
         None,
         vec![shared::ghost(k, "Open tasks", |s| {
-            s.session.open_section(Section::Tasks)
+            s.session.open_page(Section::Tasks)
         })],
         body,
     )
@@ -664,7 +679,7 @@ fn recent(k: &Kit, session: &Session) -> El {
             &title,
             move |s| {
                 s.session.open_conversation(id.clone());
-                s.session.open_section(Section::Chat);
+                s.session.open_page(Section::Chat);
             },
             vec![
                 copy,
@@ -684,7 +699,7 @@ fn recent(k: &Kit, session: &Session) -> El {
         "Recent conversations",
         None,
         vec![shared::ghost(k, "All chats", |s| {
-            s.session.open_section(Section::Chat)
+            s.session.open_page(Section::Chat)
         })],
         body,
     )
@@ -775,8 +790,7 @@ fn usage(k: &Kit, session: &Session) -> Option<El> {
         "Usage and plan quota",
         None,
         vec![shared::ghost(k, "Full report", |s| {
-            s.session
-                .open_settings_section_page(SettingsSection::Usage)
+            s.session.open_settings_section_page(SettingsSection::Usage)
         })],
         body,
     ))

@@ -72,13 +72,12 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
     if let Some((counter, copied)) = panel.clipboard.clone()
         && counter != s.ui.browser.copied
     {
-        root = root.child(
-            el().key(format!("page-copy-{counter}"))
-                .on_mount(move |s: &mut App, tx: &mut Tx| {
-                    s.ui.browser.copied = counter;
-                    tx.copy(copied.clone());
-                }),
-        );
+        root = root.child(el().key(format!("page-copy-{counter}")).on_mount(
+            move |s: &mut App, tx: &mut Tx| {
+                s.ui.browser.copied = counter;
+                tx.copy(copied.clone());
+            },
+        ));
     }
     if s.ui.browser.choosing {
         let ready = s.ui.browser.chosen.lock().is_ok_and(|c| c.is_some());
@@ -266,10 +265,7 @@ fn card(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
         .hover_fill(k.c.hover)
         .focusable(true)
         .role("button")
-        .label(format!(
-            "Watch {}: {driver}, {host}",
-            info.profile_name
-        ))
+        .label(format!("Watch {}: {driver}, {host}", info.profile_name))
         .on_press(move |s: &mut App| {
             s.ui.browser.confirm_end = false;
             s.ui.browser.new_tab = false;
@@ -284,12 +280,7 @@ fn card(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
                 .truncate(),
         )
         .child(row().gap(6.0).child(Badge::new(driver).build(k)))
-        .child(
-            text(host)
-                .font(k.ty.small)
-                .color(k.c.text_base)
-                .truncate(),
-        )
+        .child(text(host).font(k.ty.small).color(k.c.text_base).truncate())
         .child(
             text(facts.join(" · "))
                 .font(k.ty.small)
@@ -302,9 +293,7 @@ fn card(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
         } else {
             "Sign-in refused"
         };
-        card = card.child(
-            row().child(Badge::new(flag).variant(BadgeVariant::Warning).build(k)),
-        );
+        card = card.child(row().child(Badge::new(flag).variant(BadgeVariant::Warning).build(k)));
     }
     card
 }
@@ -413,12 +402,7 @@ fn profile_row(s: &App, k: &Kit, profile: &BrowserProfile) -> El {
                 TextInput::new(draft)
                     .label("Profile name")
                     .on_edit(|s: &mut App| {
-                        &mut s
-                            .ui
-                            .browser
-                            .rename
-                            .get_or_insert_with(Default::default)
-                            .1
+                        &mut s.ui.browser.rename.get_or_insert_with(Default::default).1
                     })
                     .on_submit(|s: &mut App, _| rename(s))
                     .on_key(|s: &mut App, event, _| {

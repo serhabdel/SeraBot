@@ -7,11 +7,11 @@
 use std::collections::BTreeSet;
 
 use base64::Engine as _;
-use serabot_desktop::{MailMessageInfo, MailStatus};
 use serabot_desktop::bot_library::LibraryItem;
 use serabot_desktop::mail_view::{
     DayBucket, day_bucket, group_threads, local_time_at, parse_mail_date,
 };
+use serabot_desktop::{MailMessageInfo, MailStatus};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MailFilter {
@@ -740,7 +740,6 @@ pub fn update_message_flags_in_list(
     }
 }
 
-
 /// One entry of the rendered list: a day heading or a message row.
 pub enum ListItem {
     Day(&'static str),
@@ -824,7 +823,6 @@ pub fn own_address_of(status: &Option<MailStatus>, account: &Option<String>) -> 
         .unwrap_or_default()
 }
 
-
 /// Send-later choices `(label, unix time)` on the member's own clock.
 pub fn send_later_presets(now: i64, offset_min: i64) -> [(&'static str, i64); 3] {
     let local = now + offset_min * 60;
@@ -837,7 +835,10 @@ pub fn send_later_presets(now: i64, offset_min: i64) -> [(&'static str, i64); 3]
     [
         ("In 1 hour", now + 3600),
         ("Tomorrow 09:00", local_time_at(now, offset_min, 1, 9)),
-        ("Next Monday 09:00", local_time_at(now, offset_min, to_monday, 9)),
+        (
+            "Next Monday 09:00",
+            local_time_at(now, offset_min, to_monday, 9),
+        ),
     ]
 }
 
@@ -863,4 +864,30 @@ pub fn readable_body(msg: &MailMessageInfo) -> String {
 pub fn is_web_link(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// Days since the Unix epoch to a civil (year, month, day), Howard Hinnant's algorithm.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+/// Format a Unix timestamp (seconds) as an RFC 3339 UTC stamp, `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn format_unix_rfc3339(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
 }

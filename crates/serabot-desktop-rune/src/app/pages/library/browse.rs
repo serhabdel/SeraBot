@@ -152,23 +152,21 @@ fn toolbar(s: &App, k: &Kit) -> El {
                 .on_pick(|s: &mut App, i, _| set_mode(s, i == 1))
                 .build(k),
         );
-    let mut second = row()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(8.0)
-        .child(
-            SegmentedControl::new(&kinds, KindFilter::ALL.iter().position(|o| *o == state.kind))
-                .key("library-kind")
-                .label("Kind of file")
-                .fit()
-                .as_tabs()
-                .on_pick(|s: &mut App, i, _| {
-                    s.ui.library.kind = KindFilter::ALL[i];
-                    s.ui.library.shown = PAGE;
-                })
-                .build(k),
-        );
+    let mut second = row().w_full().flex_wrap().items_center().gap(8.0).child(
+        SegmentedControl::new(
+            &kinds,
+            KindFilter::ALL.iter().position(|o| *o == state.kind),
+        )
+        .key("library-kind")
+        .label("Kind of file")
+        .fit()
+        .as_tabs()
+        .on_pick(|s: &mut App, i, _| {
+            s.ui.library.kind = KindFilter::ALL[i];
+            s.ui.library.shown = PAGE;
+        })
+        .build(k),
+    );
     for (i, date) in DateFilter::ALL.into_iter().enumerate() {
         second = second.child(chip(
             k,
@@ -225,7 +223,11 @@ fn tag_names(state: &State, id: &str) -> Vec<String> {
 }
 
 fn origin(item: &LibraryItem) -> &'static str {
-    if item.generated() { "Made by bots" } else { "Uploaded" }
+    if item.generated() {
+        "Made by bots"
+    } else {
+        "Uploaded"
+    }
 }
 
 fn badge_text(item: &LibraryItem) -> String {
@@ -317,14 +319,9 @@ fn list_row(k: &Kit, state: &State, item: &LibraryItem) -> El {
                     text(item.label())
                         .font(k.ty.ui_medium)
                         .color(k.c.text_base)
-                        .ellipsis(),
+                        .truncate(),
                 )
-                .child(
-                    text(meta)
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .ellipsis(),
-                ),
+                .child(text(meta).font(k.ty.small).color(k.c.text_muted).truncate()),
         );
     let id = item.id.clone();
     row()
@@ -352,7 +349,7 @@ fn card(s: &App, k: &Kit, item: &LibraryItem, wants_thumb: bool) -> El {
             .w(inner)
             .h(124.0)
             .radius(k.radius.sm)
-            .clip(),
+            .clip_rounded(k.radius.sm),
         _ => type_tile(k, item, inner, 124.0),
     };
     let id = item.id.clone();
@@ -365,7 +362,7 @@ fn card(s: &App, k: &Kit, item: &LibraryItem, wants_thumb: bool) -> El {
         text(value)
             .font(k.ty.small)
             .color(k.c.text_muted)
-            .ellipsis()
+            .truncate()
             .w_full()
     };
     let face = col()
@@ -383,14 +380,14 @@ fn card(s: &App, k: &Kit, item: &LibraryItem, wants_thumb: bool) -> El {
             text(item.label())
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
-                .ellipsis()
+                .truncate()
                 .w_full(),
         )
         .child(line(format!(
             "{} · {} · {}",
             origin(item),
             item.day(),
-            bot_library::human_size(item.size_bytes)
+            bot_library::human_size(item.size_bytes).unwrap_or_default()
         )))
         .child(line(title))
         .child(line(tag_names(state, &item.id).join(", ")));
