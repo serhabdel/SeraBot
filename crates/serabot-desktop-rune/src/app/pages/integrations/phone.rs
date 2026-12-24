@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::parts::{self, chip, note, styled};
 use super::{Confirm, inbox, remote};
-use crate::app::{theme, App, widgets};
+use crate::app::{App, theme, widgets};
 
 const RISK: &str = "Unofficial WhatsApp client: the number can be banned. Use a spare number.";
 
@@ -150,13 +150,7 @@ fn act(
 
 pub fn refresh(app: &mut App, tx: &mut Tx) {
     app.ui.integrations.whatsapp.loading = true;
-    remote::run(
-        app,
-        tx,
-        inbox,
-        |c| wa::status(&c),
-        |a, tx, result| apply_status(a, tx, result),
-    );
+    remote::run(app, tx, inbox, |c| wa::status(&c), apply_status);
 }
 
 fn pair(app: &mut App, tx: &mut Tx) {

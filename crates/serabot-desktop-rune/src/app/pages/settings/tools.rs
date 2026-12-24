@@ -185,9 +185,7 @@ fn proposals_card(app: &App, k: &Kit) -> El {
                                 "Save & Publish",
                                 ButtonVariant::Submit,
                                 !busy,
-                                move |s| {
-                                    approve(s, approve_id.clone(), approve_slug.clone(), true)
-                                },
+                                move |s| approve(s, approve_id.clone(), approve_slug.clone(), true),
                             ),
                             ui::ghost(k, "Cancel Edit", |s| s.ui.settings.tools.editing = None),
                         ]));
@@ -201,8 +199,7 @@ fn proposals_card(app: &App, k: &Kit) -> El {
                                 .w_full(),
                         );
                     }
-                    let (edit, drop_id, show) =
-                        (item.id.clone(), item.id.clone(), item.id.clone());
+                    let (edit, drop_id, show) = (item.id.clone(), item.id.clone(), item.id.clone());
                     block = block.child(ui::actions(vec![
                         ui::row_button(
                             k,
@@ -593,13 +590,9 @@ fn prompts_card(app: &App, k: &Kit) -> El {
         "weekly-report",
         |s| &mut s.ui.settings.tools.slash,
     ));
-    body.push(ui::field(
-        k,
-        "Title",
-        &forms.title,
-        "Weekly report",
-        |s| &mut s.ui.settings.tools.title,
-    ));
+    body.push(ui::field(k, "Title", &forms.title, "Weekly report", |s| {
+        &mut s.ui.settings.tools.title
+    }));
     body.push(ui::field(
         k,
         "Preferred bot (optional)",
@@ -611,13 +604,7 @@ fn prompts_card(app: &App, k: &Kit) -> El {
         &mut s.ui.settings.tools.prompt
     }));
     body.push(ui::actions(vec![
-        ui::button(
-            k,
-            "Save prompt",
-            ButtonVariant::Neutral,
-            !busy,
-            save_prompt,
-        ),
+        ui::button(k, "Save prompt", ButtonVariant::Neutral, !busy, save_prompt),
         ui::ghost(k, "Clear", clear_prompt),
     ]));
     ui::card(

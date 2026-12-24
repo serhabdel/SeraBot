@@ -243,13 +243,11 @@ fn chat_row(app: &App, k: &Kit, chat: &ConversationSummary, archived: bool) -> E
             .map_or(chat.normalized_kind(), |(_, label)| *label)
             .to_owned(),
     ];
-    if let Some(parent) = chat.parent_id.as_deref().and_then(|parent| {
-        session
-            .state
-            .conversations
-            .iter()
-            .find(|c| c.id == parent)
-    }) {
+    if let Some(parent) = chat
+        .parent_id
+        .as_deref()
+        .and_then(|parent| session.state.conversations.iter().find(|c| c.id == parent))
+    {
         meta.push(format!("in {}", session.conversation_label(parent)));
     }
     meta.push(chat.updated_at.get(..10).unwrap_or_default().to_owned());
@@ -362,10 +360,8 @@ fn chat_row(app: &App, k: &Kit, chat: &ConversationSummary, archived: bool) -> E
                     .on_press(|s: &mut App, tx: &mut Tx| {
                         if let Some(markdown) = s.session.conversation_markdown() {
                             tx.copy(markdown);
-                            s.session.push_toast(
-                                ToastTone::Ok,
-                                "Copied conversation as Markdown.",
-                            );
+                            s.session
+                                .push_toast(ToastTone::Ok, "Copied conversation as Markdown.");
                         }
                     })
                     .build(k),
@@ -419,8 +415,8 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
         );
 
     let mut filters = row().w_full().gap(4.0).flex_wrap();
-    let chips = std::iter::once((None, "All"))
-        .chain(KINDS.iter().map(|(key, label)| (Some(*key), *label)));
+    let chips =
+        std::iter::once((None, "All")).chain(KINDS.iter().map(|(key, label)| (Some(*key), *label)));
     for (key, label) in chips {
         let count = state
             .conversations
@@ -463,7 +459,10 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
                 return true;
             }
             let parent = c.parent_id.as_deref().unwrap_or_default();
-            session.conversation_label(c).to_lowercase().contains(&needle)
+            session
+                .conversation_label(c)
+                .to_lowercase()
+                .contains(&needle)
                 || session
                     .conversation_list_subtitle(c)
                     .to_lowercase()

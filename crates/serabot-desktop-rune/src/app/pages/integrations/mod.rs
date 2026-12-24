@@ -19,9 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rune::{Cx, El, TextEdit, Tx, col, row};
 use rune_kit::{Kit, SegmentedControl, TextInput};
-use serabot_desktop::integrations::{self, COMPOSIO_ID, Entry, Source, Tab, WHATSAPP_PERSONAL_ID};
+use serabot_desktop::integrations::{self, COMPOSIO_ID, Entry, Source, Tab};
 use serabot_desktop::marketplace::StatusFilter;
-use serabot_desktop::session::Section;
 use serabot_desktop::theme::Tone;
 
 use self::parts::note;

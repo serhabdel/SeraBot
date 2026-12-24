@@ -13,7 +13,12 @@ use super::{Confirm, watch};
 use crate::app::App;
 
 const USES: [u32; 4] = [1, 2, 5, 10];
-const HOURS: [(u32, &str); 4] = [(24, "1 day"), (72, "3 days"), (168, "7 days"), (720, "30 days")];
+const HOURS: [(u32, &str); 4] = [
+    (24, "1 day"),
+    (72, "3 days"),
+    (168, "7 days"),
+    (720, "30 days"),
+];
 const CATEGORIES: [(&str, &str); 6] = [
     ("", "All"),
     ("approval.*", "Approvals"),
@@ -84,9 +89,12 @@ pub fn load_members(app: &mut App) {
 }
 
 pub fn revoke_invite(app: &mut App, id: String) {
-    change(app, "Could not revoke the invite.", "Invite revoked.", move |api| {
-        api.revoke_invite(&id).map_err(|e| e.to_string())
-    });
+    change(
+        app,
+        "Could not revoke the invite.",
+        "Invite revoked.",
+        move |api| api.revoke_invite(&id).map_err(|e| e.to_string()),
+    );
 }
 
 pub fn set_member(app: &mut App, id: String, enable: bool) {
@@ -106,10 +114,15 @@ pub fn set_member(app: &mut App, id: String, enable: bool) {
 }
 
 pub fn revoke_grant(app: &mut App, grantee: String, provider: String) {
-    change(app, "Could not revoke access.", "Access revoked.", move |api| {
-        api.revoke_admin_grant(&grantee, &provider)
-            .map_err(|e| e.to_string())
-    });
+    change(
+        app,
+        "Could not revoke access.",
+        "Access revoked.",
+        move |api| {
+            api.revoke_admin_grant(&grantee, &provider)
+                .map_err(|e| e.to_string())
+        },
+    );
 }
 
 fn create_invite(app: &mut App) {
@@ -152,10 +165,15 @@ fn grant_access(app: &mut App) {
             .fail("members", "Choose a member and type a provider id.");
         return;
     };
-    change(app, "Could not grant access.", "Access granted.", move |api| {
-        api.create_admin_grant(&grantee, &provider)
-            .map_err(|e| e.to_string())
-    });
+    change(
+        app,
+        "Could not grant access.",
+        "Access granted.",
+        move |api| {
+            api.create_admin_grant(&grantee, &provider)
+                .map_err(|e| e.to_string())
+        },
+    );
 }
 
 fn member_name(user: &CircleUser) -> String {
@@ -294,9 +312,13 @@ fn invitations(app: &App, k: &Kit) -> El {
                 .w_full(),
         );
         body.push(ui::actions(vec![
-            ui::button_tx(k, "Copy code", ButtonVariant::Neutral, true, move |_, tx| {
-                tx.copy(copy_code.clone())
-            }),
+            ui::button_tx(
+                k,
+                "Copy code",
+                ButtonVariant::Neutral,
+                true,
+                move |_, tx| tx.copy(copy_code.clone()),
+            ),
             ui::button_tx(
                 k,
                 "Copy instructions",
@@ -435,7 +457,11 @@ fn provider_access(app: &App, k: &Kit) -> El {
         if !known.is_empty() {
             body.push(ui::small(k, format!("Available: {}", known.join(", "))));
         }
-        body.push(ui::actions(vec![ui::neutral(k, "Grant access", grant_access)]));
+        body.push(ui::actions(vec![ui::neutral(
+            k,
+            "Grant access",
+            grant_access,
+        )]));
     }
     for grant in data.provider_grants.iter().flatten().filter(|g| g.active) {
         let (grantee, provider) = (grant.grantee.clone(), grant.provider.clone());
@@ -526,12 +552,12 @@ fn export_audit(_: &mut App, tx: &mut Tx) {
     tx.save_file(options, |s: &mut App, result, _| match result {
         Ok(Some(path)) => write_audit(s, path),
         Ok(None) => {}
-        Err(error) => s
-            .ui
-            .settings
-            .remote
-            .lock()
-            .fail("audit", format!("Could not open the save dialog. {error}")),
+        Err(error) => {
+            s.ui.settings
+                .remote
+                .lock()
+                .fail("audit", format!("Could not open the save dialog. {error}"))
+        }
     });
 }
 
@@ -565,11 +591,7 @@ fn matches(entry: &AuditEntry, needle: &str) -> bool {
 }
 
 fn audit_row(k: &Kit, entry: &AuditEntry) -> El {
-    let when = entry
-        .at
-        .get(..16)
-        .unwrap_or(&entry.at)
-        .replace('T', " ");
+    let when = entry.at.get(..16).unwrap_or(&entry.at).replace('T', " ");
     let tool = entry
         .tool
         .as_deref()

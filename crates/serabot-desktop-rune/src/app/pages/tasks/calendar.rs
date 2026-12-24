@@ -155,7 +155,11 @@ fn month(s: &App, k: &Kit, today: &str) -> El {
                 .gap(2.0)
                 .padding(4.0)
                 .radius(k.radius.sm)
-                .fill(if is_selected { k.c.layer_02 } else { k.c.layer_01 })
+                .fill(if is_selected {
+                    k.c.layer_02
+                } else {
+                    k.c.layer_01
+                })
                 .border(
                     1.0,
                     if is_today {

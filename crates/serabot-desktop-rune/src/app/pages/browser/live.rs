@@ -140,7 +140,9 @@ pub fn modifiers(mods: Mods) -> Vec<Modifier> {
 pub enum KeyAction {
     Send(BrowserInput),
     /// Copy the page's selection; `then` is sent too (cut).
-    Copy { then: Option<BrowserInput> },
+    Copy {
+        then: Option<BrowserInput>,
+    },
     /// Leave it: the paste handler carries the text.
     Paste,
 }
@@ -343,13 +345,8 @@ fn stage(s: &App, k: &Kit, info: &BrowserSessionInfo, in_control: bool) -> El {
         return picture;
     }
     let size = id.clone();
-    let (press, hover, wheel, keys, paste) = (
-        id.clone(),
-        id.clone(),
-        id.clone(),
-        id.clone(),
-        id.clone(),
-    );
+    let (press, hover, wheel, keys, paste) =
+        (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
     let cursor = info.cursor.as_deref().and_then(css_cursor);
     picture
         .label("Live page. You are in control: click, drag, scroll and type here.")
@@ -406,20 +403,22 @@ fn stage(s: &App, k: &Kit, info: &BrowserSessionInfo, in_control: bool) -> El {
             );
             true
         })
-        .on_key_preview(move |s: &mut App, event: &KeyEvent, _| match key_action(event) {
-            Some(KeyAction::Send(input)) => {
-                send(s, &keys, input);
-                true
-            }
-            Some(KeyAction::Copy { then }) => {
-                s.session.copy_from_page(&keys);
-                if let Some(input) = then {
+        .on_key_preview(
+            move |s: &mut App, event: &KeyEvent, _| match key_action(event) {
+                Some(KeyAction::Send(input)) => {
                     send(s, &keys, input);
+                    true
                 }
-                true
-            }
-            Some(KeyAction::Paste) | None => false,
-        })
+                Some(KeyAction::Copy { then }) => {
+                    s.session.copy_from_page(&keys);
+                    if let Some(input) = then {
+                        send(s, &keys, input);
+                    }
+                    true
+                }
+                Some(KeyAction::Paste) | None => false,
+            },
+        )
         .on_paste(move |s: &mut App, pasted: &str, _| {
             for text in text_chunks(pasted) {
                 send(s, &paste, BrowserInput::Text { text });
@@ -447,10 +446,7 @@ fn card(k: &Kit, title: &str) -> El {
 }
 
 fn say(k: &Kit, value: impl Into<String>) -> El {
-    text(value.into())
-        .font(k.ty.ui)
-        .color(k.c.text_base)
-        .wrap()
+    text(value.into()).font(k.ty.ui).color(k.c.text_base).wrap()
 }
 
 fn dialog_card(s: &App, k: &Kit, info: &BrowserSessionInfo, in_control: bool) -> Option<El> {
@@ -536,8 +532,8 @@ fn choose_file(s: &mut App) {
                 .unwrap_or_default();
             // Check the size before reading anything.
             let max = serabot_desktop::MAX_CHOOSER_BYTES as u64;
-            let fits = std::fs::metadata(&path)
-                .is_ok_and(|m| m.is_file() && (1..=max).contains(&m.len()));
+            let fits =
+                std::fs::metadata(&path).is_ok_and(|m| m.is_file() && (1..=max).contains(&m.len()));
             let bytes = if fits {
                 std::fs::read(&path).unwrap_or_default()
             } else {
@@ -664,7 +660,14 @@ pub fn view(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
             Button::new("Take control to save").on_press(|s: &mut App| s.session.panel.take_over())
         };
         block = block.child(
-            ask.child(row().child(action.variant(ButtonVariant::Neutral).build(k).key("download"))),
+            ask.child(
+                row().child(
+                    action
+                        .variant(ButtonVariant::Neutral)
+                        .build(k)
+                        .key("download"),
+                ),
+            ),
         );
     }
     let popup = panel

@@ -5,9 +5,7 @@
 
 use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, TextInput};
-use serabot_desktop::chat_cards::{
-    self, CardBody, CardView, MAX_ANSWER, QuestionCard, SecretCard,
-};
+use serabot_desktop::chat_cards::{self, CardBody, CardView, MAX_ANSWER, QuestionCard, SecretCard};
 use serabot_desktop::session::Section;
 use zeroize::Zeroizing;
 
@@ -86,7 +84,11 @@ fn question_card(s: &App, k: &Kit, card: &CardView, question: &QuestionCard) -> 
                 .gap(8.0)
                 .items_center()
                 .child(avatar(k, &s.session.bot_avatar(&card.bot), 24.0))
-                .child(line(format!("{name} asks"), k.ty.small_medium, k.c.text_muted)),
+                .child(line(
+                    format!("{name} asks"),
+                    k.ty.small_medium,
+                    k.c.text_muted,
+                )),
         )
         .child(para(question.question.clone(), k.ty.body_medium, k.c.text_base).selectable(true));
     if let Some(context) = &question.context {
@@ -158,7 +160,11 @@ fn question_card(s: &App, k: &Kit, card: &CardView, question: &QuestionCard) -> 
                 k.c.danger.fg,
             )
         } else {
-            para(format!("{chars} of {MAX_ANSWER} characters"), k.ty.small, k.c.text_muted)
+            para(
+                format!("{chars} of {MAX_ANSWER} characters"),
+                k.ty.small,
+                k.c.text_muted,
+            )
         });
     }
     body.child(
@@ -228,7 +234,10 @@ fn secret_card(s: &App, k: &Kit, card: &CardView, secret: &SecretCard) -> El {
         .child(facts);
     if secret.replaces {
         body = body.child(para(
-            format!("This replaces the entry named “{}” in your vault.", secret.name),
+            format!(
+                "This replaces the entry named “{}” in your vault.",
+                secret.name
+            ),
             k.ty.ui,
             k.c.warning.fg,
         ));
@@ -250,56 +259,71 @@ fn secret_card(s: &App, k: &Kit, card: &CardView, secret: &SecretCard) -> El {
         .key(format!("secret-{}", card.id))
         .grow(1.0)
         .min_w(0.0);
-    let eye = IconButton::new(if field.shown { &icons::EYE_OFF } else { &icons::EYE })
-        .label(if field.shown { "Hide what I typed" } else { "Show what I typed" })
-        .variant(IconButtonVariant::Ghost)
-        .side(32.0)
-        .disabled(busy)
-        .on_press(move |s: &mut App| {
-            let field = room_mut(s).secrets.entry(show_id.clone()).or_default();
-            field.shown = !field.shown;
-        })
-        .build(k);
-    body.child(row().w_full().gap(8.0).items_center().child(input).child(eye))
-        .child(para(
-            format!(
-                "Stored encrypted in your vault. Neither {name} nor any AI model can read the value."
+    let eye = IconButton::new(if field.shown {
+        &icons::EYE_OFF
+    } else {
+        &icons::EYE
+    })
+    .label(if field.shown {
+        "Hide what I typed"
+    } else {
+        "Show what I typed"
+    })
+    .variant(IconButtonVariant::Ghost)
+    .side(32.0)
+    .disabled(busy)
+    .on_press(move |s: &mut App| {
+        let field = room_mut(s).secrets.entry(show_id.clone()).or_default();
+        field.shown = !field.shown;
+    })
+    .build(k);
+    body.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(input)
+            .child(eye),
+    )
+    .child(para(
+        format!(
+            "Stored encrypted in your vault. Neither {name} nor any AI model can read the value."
+        ),
+        k.ty.small,
+        k.c.text_muted,
+    ))
+    .child(
+        row()
+            .w_full()
+            .flex_wrap()
+            .gap(8.0)
+            .child(
+                Button::new(if busy { "Saving…" } else { "Save to vault" })
+                    .variant(ButtonVariant::Submit)
+                    .disabled(busy || field.edit.text.is_empty())
+                    .on_press(move |s: &mut App| save_secret(s, &save_id))
+                    .build(k)
+                    .key(format!("save-secret-{}", card.id)),
+            )
+            .child(
+                Button::new("Decline")
+                    .variant(ButtonVariant::Neutral)
+                    .disabled(busy)
+                    .on_press(move |s: &mut App| {
+                        room_mut(s).secrets.remove(&decline_id);
+                        mark_busy(s, &decline_id);
+                        s.session.decline_card(decline_id.clone());
+                    })
+                    .build(k)
+                    .key(format!("decline-card-{}", card.id)),
+            )
+            .child(
+                Button::new("Open vault")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut App| s.session.open_section(Section::Vault))
+                    .build(k),
             ),
-            k.ty.small,
-            k.c.text_muted,
-        ))
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(8.0)
-                .child(
-                    Button::new(if busy { "Saving…" } else { "Save to vault" })
-                        .variant(ButtonVariant::Submit)
-                        .disabled(busy || field.edit.text.is_empty())
-                        .on_press(move |s: &mut App| save_secret(s, &save_id))
-                        .build(k)
-                        .key(format!("save-secret-{}", card.id)),
-                )
-                .child(
-                    Button::new("Decline")
-                        .variant(ButtonVariant::Neutral)
-                        .disabled(busy)
-                        .on_press(move |s: &mut App| {
-                            room_mut(s).secrets.remove(&decline_id);
-                            mark_busy(s, &decline_id);
-                            s.session.decline_card(decline_id.clone());
-                        })
-                        .build(k)
-                        .key(format!("decline-card-{}", card.id)),
-                )
-                .child(
-                    Button::new("Open vault")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut App| s.session.open_section(Section::Vault))
-                        .build(k),
-                ),
-        )
+    )
 }
 
 fn fact(k: &Kit, name: &str, value: &str) -> El {

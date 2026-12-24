@@ -94,34 +94,30 @@ fn card(
     let expanded = state.expanded.contains(&id);
     let count = pipeline.steps.len();
 
-    let mut head = row()
-        .w_full()
-        .items_center()
-        .gap(12.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(pipeline.name.clone())
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base)
-                        .wrap(),
-                )
-                .child(shared::small(
-                    k,
-                    format!(
-                        "{count} steps{}{}",
-                        if pipeline.enabled { "" } else { " · disabled" },
-                        if pipeline.description.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · {}", pipeline.description)
-                        }
-                    ),
-                )),
-        );
+    let mut head = row().w_full().items_center().gap(12.0).child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(
+                text(pipeline.name.clone())
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .wrap(),
+            )
+            .child(shared::small(
+                k,
+                format!(
+                    "{count} steps{}{}",
+                    if pipeline.enabled { "" } else { " · disabled" },
+                    if pipeline.description.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", pipeline.description)
+                    }
+                ),
+            )),
+    );
     if let Some(latest) = latest {
         head = head.child(run_status(k, &latest.status));
     }
@@ -136,11 +132,15 @@ fn card(
                 .key(format!("run-{id}")),
         )
         .child(
-            shared::ghost(k, if expanded { "Hide log" } else { "Show log" }, move |s| {
-                if !s.ui.workflows.expanded.remove(&steps_id) {
-                    s.ui.workflows.expanded.insert(steps_id.clone());
-                }
-            })
+            shared::ghost(
+                k,
+                if expanded { "Hide log" } else { "Show log" },
+                move |s| {
+                    if !s.ui.workflows.expanded.remove(&steps_id) {
+                        s.ui.workflows.expanded.insert(steps_id.clone());
+                    }
+                },
+            )
             .key(format!("steps-{id}")),
         )
         .child(
@@ -253,9 +253,7 @@ fn card(
                             .on_press(move |s: &mut App| {
                                 s.ui.workflows.confirm = None;
                                 let creds = s.session.credentials.clone();
-                                s.ui.workflows
-                                    .remote
-                                    .delete_pipeline(creds, delete.clone());
+                                s.ui.workflows.remote.delete_pipeline(creds, delete.clone());
                             })
                             .build(k)
                             .key(format!("confirm-{id}")),

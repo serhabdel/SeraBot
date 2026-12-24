@@ -39,7 +39,6 @@ fn nav_row(
         .key(key)
         .w_full()
         .h(36.0)
-        
         .items_center()
         .gap(8.0)
         .px(8.0)
@@ -110,12 +109,12 @@ pub fn sidebar(k: &Kit, m: &State) -> El {
     let unread = m.messages.iter().filter(|x| is_unread(x)).count();
     for folder in &m.folders {
         let (glyph, label) = folder_icon_and_label(folder);
-        let badge = if folder.eq_ignore_ascii_case("INBOX") && m.folder.eq_ignore_ascii_case("INBOX")
-        {
-            unread
-        } else {
-            0
-        };
+        let badge =
+            if folder.eq_ignore_ascii_case("INBOX") && m.folder.eq_ignore_ascii_case("INBOX") {
+                unread
+            } else {
+                0
+            };
         let target = folder.clone();
         side = side.child(nav_row(
             k,
@@ -269,20 +268,18 @@ pub fn pane(s: &App, k: &Kit, narrow: bool) -> El {
             SegmentedControl::new(&["All", "Unread", "Starred"], Some(selected))
                 .label("Show")
                 .on_pick(|s: &mut App, i, _| {
-                    s.ui.mail.filter = [MailFilter::All, MailFilter::Unread, MailFilter::Starred]
-                        [i.min(2)];
+                    s.ui.mail.filter =
+                        [MailFilter::All, MailFilter::Unread, MailFilter::Starred][i.min(2)];
                 })
                 .build(k),
         ),
     );
     if let Some(err) = &m.error {
-        pane = pane.child(
-            row()
-                .w_full()
-                .px(8.0)
-                .pb(8.0)
-                .child(widgets::failed(k, err, actions::reload)),
-        );
+        pane = pane.child(row().w_full().px(8.0).pb(8.0).child(widgets::failed(
+            k,
+            err,
+            actions::reload,
+        )));
     }
     pane.child(widgets::scroll(k, "mail-rows", rows(k, m)))
 }
@@ -323,8 +320,8 @@ fn toolbar(k: &Kit, m: &State, narrow: bool) -> El {
                 .build(k),
         );
     }
-    let can_save = !m.active_search.is_empty()
-        && !m.saved.iter().any(|x| x.query == m.active_search);
+    let can_save =
+        !m.active_search.is_empty() && !m.saved.iter().any(|x| x.query == m.active_search);
     if can_save {
         top = top.child(
             IconButton::new(&icons::PLUS)
@@ -377,7 +374,12 @@ fn toolbar(k: &Kit, m: &State, narrow: bool) -> El {
                 .on_press(actions::reload)
                 .build(k),
         );
-    col().w_full().gap(6.0).padding(8.0).child(top).child(second)
+    col()
+        .w_full()
+        .gap(6.0)
+        .padding(8.0)
+        .child(top)
+        .child(second)
 }
 
 fn search_help(k: &Kit) -> El {
@@ -404,8 +406,7 @@ fn search_help(k: &Kit) -> El {
                     text(filter)
                         .font(k.ty.small_medium)
                         .color(k.c.text_base)
-                        .w(148.0)
-                        ,
+                        .w(148.0),
                 )
                 .child(text(meaning).font(k.ty.small).color(k.c.text_muted)),
         );
@@ -497,7 +498,10 @@ fn rows(k: &Kit, m: &State) -> El {
                 "Try fewer words, or search the whole mailbox from another folder.",
             )
         } else if m.filter != MailFilter::All {
-            ("Nothing here with this filter.", "Choose All to see every message.")
+            (
+                "Nothing here with this filter.",
+                "Choose All to see every message.",
+            )
         } else {
             ("You are all caught up.", "No messages in this folder.")
         };
@@ -516,9 +520,7 @@ fn rows(k: &Kit, m: &State) -> El {
     for item in items {
         list = list.child(match item {
             ListItem::Day(label) => heading(k, label),
-            ListItem::Row(msg, info) => {
-                message_row(k, m, &msg, info, order.clone(), time, offset)
-            }
+            ListItem::Row(msg, info) => message_row(k, m, &msg, info, order.clone(), time, offset),
         });
     }
     list
@@ -561,16 +563,10 @@ fn message_row(
         top = top.child(
             text("Unread")
                 .font(k.ty.small_medium)
-                .color(k.c.text_accent)
-                ,
+                .color(k.c.text_accent),
         );
     }
-    top = top.child(
-        text(when)
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-            ,
-    );
+    top = top.child(text(when).font(k.ty.small).color(k.c.text_faint));
     let mut second = row()
         .w_full()
         .items_center()
@@ -600,7 +596,6 @@ fn message_row(
     let avatar = col()
         .w(28.0)
         .h(28.0)
-        
         .items_center()
         .justify_center()
         .radius(14.0)
@@ -650,7 +645,10 @@ fn message_row(
         .items_center()
         .gap(4.0)
         .role("listitem")
-        .child(el().pl(if info.is_child { 16.0 } else { 0.0 }).child(toggle))
+        .child(
+            el().pl(if info.is_child { 16.0 } else { 0.0 })
+                .child(toggle),
+        )
         .child(press);
     if info.count > 1 {
         let key = msg.thread_key.clone();
@@ -700,13 +698,11 @@ fn virtual_header(k: &Kit, title: &str, narrow: bool) -> El {
 fn virtual_list(k: &Kit, m: &State, header: El, rows: El) -> El {
     let mut body = col().w_full().grow(1.0).min_h(0.0).child(header);
     if let Some(err) = &m.error {
-        body = body.child(
-            row()
-                .w_full()
-                .px(8.0)
-                .pb(8.0)
-                .child(widgets::failed(k, err, actions::reload)),
-        );
+        body = body.child(row().w_full().px(8.0).pb(8.0).child(widgets::failed(
+            k,
+            err,
+            actions::reload,
+        )));
     }
     body.child(widgets::scroll(k, "mail-rows", rows))
 }
@@ -774,12 +770,7 @@ fn scheduled(k: &Kit, m: &State, narrow: bool) -> El {
                             .grow(1.0)
                             .min_w(0.0),
                     )
-                    .child(
-                        text(status.0)
-                            .font(k.ty.small_medium)
-                            .color(status.1)
-                            ,
-                    ),
+                    .child(text(status.0).font(k.ty.small_medium).color(status.1)),
             )
             .child(
                 text(subject)
@@ -835,8 +826,7 @@ fn snoozed(k: &Kit, m: &State, narrow: bool) -> El {
                         .child(
                             text(full_date_label(item.wake_at, offset))
                                 .font(k.ty.small)
-                                .color(k.c.text_faint)
-                                ,
+                                .color(k.c.text_faint),
                         ),
                 )
                 .child(

@@ -4,11 +4,7 @@ use super::SCENES;
 use crate::app::shell::test_support::{press, renders, runtime, shows};
 
 fn scene(name: &str) -> fn(&mut crate::app::App) {
-    SCENES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .expect("scene")
-        .1
+    SCENES.iter().find(|(n, _)| *n == name).expect("scene").1
 }
 
 #[test]

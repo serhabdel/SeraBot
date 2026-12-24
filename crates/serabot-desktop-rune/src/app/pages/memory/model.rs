@@ -168,7 +168,12 @@ pub fn facet_choices(entries: &[MemoryEntry], name: impl Fn(&str) -> String) -> 
         if !kind.is_empty() {
             *kinds.entry(kind).or_insert(0) += 1;
         }
-        match entry.bot.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        match entry
+            .bot
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+        {
             Some(bot) => *bots.entry(bot).or_insert(0) += 1,
             None => general += 1,
         }
@@ -211,7 +216,12 @@ pub fn summary(stats: Option<&MemoryStatsView>, entries: &[MemoryEntry], today: 
     let count = |f: &dyn Fn(&MemoryEntry) -> bool| entries.iter().filter(|m| f(m)).count() as i64;
     let mut per_bot: BTreeMap<&str, usize> = BTreeMap::new();
     for entry in entries {
-        if let Some(bot) = entry.bot.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        if let Some(bot) = entry
+            .bot
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+        {
             *per_bot.entry(bot).or_insert(0) += 1;
         }
     }
@@ -266,24 +276,25 @@ pub fn sample_stats() -> MemoryStatsView {
 }
 
 pub fn sample() -> Vec<MemoryEntry> {
-    let entry = |id: &str, kind: &str, content: &str, origin: &str, status: &str, bot: Option<&str>| {
-        MemoryEntry {
-            id: id.into(),
-            kind: kind.into(),
-            content: content.into(),
-            source: "operator:desktop".into(),
-            created_at: "2026-12-20T09:14:00Z".into(),
-            updated_at: "2026-12-20T09:14:00Z".into(),
-            origin: origin.into(),
-            status: status.into(),
-            bot: bot.map(str::to_owned),
-            importance: 0.7,
-            last_recalled_at: Some("2026-12-22T16:02:00Z".into()),
-            recall_count: 4,
-            scope: String::new(),
-            expires_at: None,
-        }
-    };
+    let entry =
+        |id: &str, kind: &str, content: &str, origin: &str, status: &str, bot: Option<&str>| {
+            MemoryEntry {
+                id: id.into(),
+                kind: kind.into(),
+                content: content.into(),
+                source: "operator:desktop".into(),
+                created_at: "2026-12-20T09:14:00Z".into(),
+                updated_at: "2026-12-20T09:14:00Z".into(),
+                origin: origin.into(),
+                status: status.into(),
+                bot: bot.map(str::to_owned),
+                importance: 0.7,
+                last_recalled_at: Some("2026-12-22T16:02:00Z".into()),
+                recall_count: 4,
+                scope: String::new(),
+                expires_at: None,
+            }
+        };
     vec![
         entry(
             "m1",

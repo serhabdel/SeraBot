@@ -29,7 +29,10 @@ fn every_scene_draws() {
 fn the_list_opens_each_group() {
     let mut rt = scene("settings");
     press(&mut rt, "settings-nav-Appearance");
-    assert_eq!(rt.state.session.settings_section, SettingsSection::Appearance);
+    assert_eq!(
+        rt.state.session.settings_section,
+        SettingsSection::Appearance
+    );
     assert!(shows(&rt, "Reduce motion"));
     press(&mut rt, "reduce-motion");
     assert!(rt.state.session.prefs.reduce_motion);

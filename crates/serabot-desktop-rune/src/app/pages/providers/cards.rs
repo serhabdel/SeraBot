@@ -16,7 +16,7 @@ pub fn title(provider: &ProviderStatus) -> String {
     provider_view::card_title(provider, branding::brand_label(&provider.kind))
 }
 
-pub fn card(s: &App, k: &Kit, p: &ProviderStatus, layer: &mut Vec<El>) -> El {
+pub fn card(s: &App, k: &Kit, p: &ProviderStatus, layer: &mut [El]) -> El {
     let session = &s.session;
     let can_write = session.can_admin();
     let admin = session.is_admin();

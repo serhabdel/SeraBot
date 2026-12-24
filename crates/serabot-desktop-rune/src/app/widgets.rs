@@ -31,7 +31,12 @@ pub fn page_with(
     if let Some(actions) = actions {
         head = head.child(actions);
     }
-    let mut body = col().w_full().max_w(1080.0).gap(20.0).padding(28.0).child(head);
+    let mut body = col()
+        .w_full()
+        .max_w(1080.0)
+        .gap(20.0)
+        .padding(28.0)
+        .child(head);
     for block in blocks {
         body = body.child(block);
     }
@@ -53,7 +58,10 @@ pub fn scroll(k: &Kit, key: &str, content: El) -> El {
 
 /// Wrapped secondary text.
 pub fn muted(k: &Kit, value: &str) -> El {
-    text(value.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap()
+    text(value.to_owned())
+        .font(k.ty.ui)
+        .color(k.c.text_muted)
+        .wrap()
 }
 
 pub fn section_title(k: &Kit, value: &str) -> El {
@@ -87,7 +95,11 @@ pub fn empty(k: &Kit, glyph: &'static Icon, title: &str, detail: &str, action: O
         .gap(8.0)
         .py(48.0)
         .child(icon(k, glyph, 28.0))
-        .child(text(title.to_owned()).font(k.ty.body_medium).color(k.c.text_base))
+        .child(
+            text(title.to_owned())
+                .font(k.ty.body_medium)
+                .color(k.c.text_base),
+        )
         .child(
             text(detail.to_owned())
                 .font(k.ty.ui)

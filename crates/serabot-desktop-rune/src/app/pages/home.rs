@@ -345,18 +345,31 @@ fn needs_you(k: &Kit, session: &Session, overview: Option<&OverviewSummary>) -> 
                 title_text(k, &format!("Routine {} is paused", routine.name)),
                 shared::small(
                     k,
-                    format!("{} failures in a row. {reason}", routine.consecutive_failures),
+                    format!(
+                        "{} failures in a row. {reason}",
+                        routine.consecutive_failures
+                    ),
                 ),
-                vec![shared::button(k, "Reset and resume", move |s| {
-                    s.session
-                        .save_workflow_routine(name.clone(), Some(true), None, None);
-                    let creds = s.session.credentials.clone();
-                    s.ui.home.remote.load_overview(creds);
-                })
-                .key(format!("resume-{}", routine.name))],
+                vec![
+                    shared::button(k, "Reset and resume", move |s| {
+                        s.session
+                            .save_workflow_routine(name.clone(), Some(true), None, None);
+                        let creds = s.session.credentials.clone();
+                        s.ui.home.remote.load_overview(creds);
+                    })
+                    .key(format!("resume-{}", routine.name)),
+                ],
             ));
         }
-        let reviews: [(usize, &str, &str, &str, fn(&mut App)); 3] = [
+        // One review queue row: pending count, key, title, detail and the action.
+        type ReviewRow = (
+            usize,
+            &'static str,
+            &'static str,
+            &'static str,
+            fn(&mut App),
+        );
+        let reviews: [ReviewRow; 3] = [
             (
                 overview.pending_skill_proposals,
                 "skills",
@@ -479,10 +492,9 @@ fn triage(
             k,
             "Urgent mail, WhatsApp and Telegram messages are sorted here.",
         )),
-        Some(feed) if feed.items.is_empty() => body.push(widgets::muted(
-            k,
-            "Nothing needs triage right now.",
-        )),
+        Some(feed) if feed.items.is_empty() => {
+            body.push(widgets::muted(k, "Nothing needs triage right now."))
+        }
         Some(feed) => {
             for item in &feed.items {
                 let (snooze, archive) = (item.id.clone(), item.id.clone());
@@ -577,7 +589,10 @@ fn today(k: &Kit, session: &Session) -> El {
                 .gap(12.0)
                 .px(8.0)
                 .py(8.0)
-                .child(el().w(96.0).child(shared::faint(k, model::event_time(event))))
+                .child(
+                    el().w(96.0)
+                        .child(shared::faint(k, model::event_time(event))),
+                )
                 .child(
                     text(event.title.clone())
                         .font(k.ty.ui)
@@ -775,8 +790,7 @@ fn usage(k: &Kit, session: &Session) -> Option<El> {
         "Usage and plan quota",
         None,
         vec![shared::ghost(k, "Full report", |s| {
-            s.session
-                .open_settings_section_page(SettingsSection::Usage)
+            s.session.open_settings_section_page(SettingsSection::Usage)
         })],
         body,
     ))

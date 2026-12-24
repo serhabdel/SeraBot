@@ -106,11 +106,7 @@ fn banner(k: &Kit, key: &str, value: &str, danger: bool, close: fn(&mut App)) ->
         .child(
             text(value.to_owned())
                 .font(k.ty.ui)
-                .color(if danger {
-                    k.c.danger.fg
-                } else {
-                    k.c.text_base
-                })
+                .color(if danger { k.c.danger.fg } else { k.c.text_base })
                 .wrap()
                 .grow(1.0)
                 .min_w(0.0),
@@ -188,7 +184,13 @@ fn confirm_dialog(k: &Kit, state: &State, layer: &mut Vec<El>) {
         );
     Dialog::alert("project-confirm", title)
         .width(440.0)
-        .child(col().w_full().px(16.0).py(8.0).child(widgets::muted(k, &detail)))
+        .child(
+            col()
+                .w_full()
+                .px(16.0)
+                .py(8.0)
+                .child(widgets::muted(k, &detail)),
+        )
         .footer(footer)
         .on_close(|s: &mut App| s.ui.projects.confirm = None)
         .build(k, layer);
@@ -198,25 +200,20 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     let state = &s.ui.projects;
     let (width, height) = cx.window_size();
     let wide = width >= 1200.0;
-    let actions = row()
-        .gap(8.0)
-        .items_center()
-        .child(
-            Button::new("Refresh")
-                .variant(ButtonVariant::Neutral)
-                .leading(rune::icon(&icons::REFRESH, 16.0))
-                .disabled(state.loading)
-                .on_press(|s: &mut App, tx: &mut Tx| load::projects(s, tx))
-                .build(k)
-                .key("projects-refresh"),
-        );
+    let actions = row().gap(8.0).items_center().child(
+        Button::new("Refresh")
+            .variant(ButtonVariant::Neutral)
+            .leading(rune::icon(&icons::REFRESH, 16.0))
+            .disabled(state.loading)
+            .on_press(|s: &mut App, tx: &mut Tx| load::projects(s, tx))
+            .build(k)
+            .key("projects-refresh"),
+    );
     let mut blocks = Vec::new();
     if let Some(error) = &state.load_error {
-        blocks.push(
-            banner(k, "projects-load-error", error, true, |s| {
-                s.ui.projects.load_error = None
-            }),
-        );
+        blocks.push(banner(k, "projects-load-error", error, true, |s| {
+            s.ui.projects.load_error = None
+        }));
     }
     if let Some(error) = &state.error {
         blocks.push(banner(k, "projects-error", error, true, |s| {

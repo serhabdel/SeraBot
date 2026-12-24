@@ -251,7 +251,8 @@ pub fn tools(s: &App, k: &Kit, slug: &str) -> El {
         ));
     let view = s.session.mcp_ui.tools.as_ref().filter(|v| v.slug == slug);
     if view.is_none() && s.session.credentials.is_some() {
-        head = head.on_mount(move |a: &mut App, _: &mut Tx| a.session.load_plugin_tools(owned.clone()));
+        head = head
+            .on_mount(move |a: &mut App, _: &mut Tx| a.session.load_plugin_tools(owned.clone()));
     }
     let mut out = col()
         .key(format!("tools-{slug}"))

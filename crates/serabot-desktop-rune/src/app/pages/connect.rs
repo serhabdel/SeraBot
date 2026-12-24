@@ -46,25 +46,23 @@ pub const SCENES: &[Scene] = &[
 
 fn banner(k: &Kit, message: &str, error: bool) -> El {
     let tone = if error { &k.c.danger } else { &k.c.warning };
-    el()
-        .w_full()
+    el().w_full()
         .role(if error { "alert" } else { "status" })
         .padding(10.0)
         .radius(k.radius.md)
         .fill(tone.bg)
-        .child(
-            text(message.to_owned())
-                .font(k.ty.ui)
-                .color(tone.fg)
-                .wrap(),
-        )
+        .child(text(message.to_owned()).font(k.ty.ui).color(tone.fg).wrap())
 }
 
 fn field(k: &Kit, label: &str, input: El, hint: Option<(&str, bool)>) -> El {
     let mut body = col()
         .w_full()
         .gap(4.0)
-        .child(text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(
+            text(label.to_owned())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
         .child(input);
     if let Some((value, error)) = hint {
         let color = if error { k.c.danger.fg } else { k.c.text_muted };
@@ -85,34 +83,31 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
     let phase = session.sign_in.phase;
     let busy = session.sign_in.busy() || session.connecting;
     let server = session.server.trim().to_owned();
-    let server_invalid =
-        !server.is_empty() && serabot_desktop::validate_endpoint(&server).is_err();
+    let server_invalid = !server.is_empty() && serabot_desktop::validate_endpoint(&server).is_err();
     let invite = &session.sign_in.invite_code;
     let invite_invalid = invite.chars().count() > 128 || invite.chars().any(char::is_control);
     let can_sign_in = !busy && !server.is_empty() && !server_invalid && !invite_invalid;
 
-    let mut body = col()
-        .w_full()
-        .max_w(420.0)
-        .gap(14.0)
-        .padding(24.0)
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(
-                    text(format!("SeraBot Desktop \u{b7} v{}", env!("CARGO_PKG_VERSION")))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
-                )
-                .child(
-                    text("SeraBot")
-                        .font(theme::PAGE_TITLE)
-                        .color(k.c.text_base)
-                        .role("heading"),
-                )
-                .child(widgets::muted(k, "Sign in to your private bot workspace")),
-        );
+    let mut body = col().w_full().max_w(420.0).gap(14.0).padding(24.0).child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(
+                text(format!(
+                    "SeraBot Desktop \u{b7} v{}",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+            )
+            .child(
+                text("SeraBot")
+                    .font(theme::PAGE_TITLE)
+                    .color(k.c.text_base)
+                    .role("heading"),
+            )
+            .child(widgets::muted(k, "Sign in to your private bot workspace")),
+    );
 
     let mut input = TextInput::new(&ui.server)
         .placeholder("https://bot.seradyx.tech")
@@ -208,8 +203,7 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
             invite_input = invite_input.read_only(true);
         }
         let mut line = row().w_full().items_center().gap(8.0).child(
-            el()
-                .key("connect-invite")
+            el().key("connect-invite")
                 .grow(1.0)
                 .min_w(0.0)
                 .on_mount(|s: &mut App, _| {
@@ -299,11 +293,15 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
         .wrap(),
     );
 
-    col().w_full().h_full().fill(k.c.bg_base).child(widgets::scroll(
-        k,
-        "connect-scroll",
-        col().w_full().items_center().py(24.0).child(body),
-    ))
+    col()
+        .w_full()
+        .h_full()
+        .fill(k.c.bg_base)
+        .child(widgets::scroll(
+            k,
+            "connect-scroll",
+            col().w_full().items_center().py(24.0).child(body),
+        ))
 }
 
 #[cfg(test)]

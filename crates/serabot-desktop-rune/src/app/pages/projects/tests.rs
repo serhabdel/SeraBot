@@ -8,11 +8,7 @@ use crate::app::App;
 use crate::app::shell::test_support::{press, renders, runtime, shows};
 
 fn open(name: &str) -> Runtime<App> {
-    let scene = SCENES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .expect("scene")
-        .1;
+    let scene = SCENES.iter().find(|(n, _)| *n == name).expect("scene").1;
     runtime(scene, (1280.0, 820.0), Theme::Dark)
 }
 

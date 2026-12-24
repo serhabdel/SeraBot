@@ -72,7 +72,13 @@ pub fn open(app: &mut App, tx: &mut Tx, path: String, line: Option<u64>) {
         return;
     };
     app.ui.projects.tree.select(&path);
-    if app.ui.projects.open.as_ref().is_some_and(|o| o.path == path) {
+    if app
+        .ui
+        .projects
+        .open
+        .as_ref()
+        .is_some_and(|o| o.path == path)
+    {
         if let Some(line) = line {
             jump(app, tx, line);
         }
@@ -270,19 +276,22 @@ fn file_actions(k: &Kit, path: &str) -> El {
     row()
         .gap(4.0)
         .flex_wrap()
-        .child(button("Ask in chat", "file-ask").on_press(move |s: &mut App| {
-            load::ask_in_chat(s, &ask)
-        }))
+        .child(
+            button("Ask in chat", "file-ask")
+                .on_press(move |s: &mut App| load::ask_in_chat(s, &ask)),
+        )
         .child(
             button("Save copy", "file-copy")
                 .on_press(move |_: &mut App, tx: &mut Tx| load::save_copy(tx, &copy)),
         )
-        .child(button("Delete", "file-delete").on_press(move |s: &mut App| {
-            s.ui.projects.confirm = Some(Confirm::DeleteFile(delete.clone()))
-        }))
+        .child(
+            button("Delete", "file-delete").on_press(move |s: &mut App| {
+                s.ui.projects.confirm = Some(Confirm::DeleteFile(delete.clone()))
+            }),
+        )
 }
 
-fn file_info(k: &Kit, file: Option<&FileRow>) -> String {
+fn file_info(_k: &Kit, file: Option<&FileRow>) -> String {
     file.map_or_else(String::new, |f| {
         format!("{} · {}", format_bytes(f.size_bytes), f.mime)
     })
@@ -322,15 +331,11 @@ pub fn pane(s: &App, k: &Kit, height: f32) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(
-            text(badge)
-                .font(k.ty.small_medium)
-                .color(if open.dirty() {
-                    k.c.warning.fg
-                } else {
-                    k.c.text_muted
-                }),
-        )
+        .child(text(badge).font(k.ty.small_medium).color(if open.dirty() {
+            k.c.warning.fg
+        } else {
+            k.c.text_muted
+        }))
         .child(
             Button::new("Save")
                 .variant(ButtonVariant::Submit)

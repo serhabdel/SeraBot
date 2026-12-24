@@ -205,8 +205,16 @@ pub(super) fn todo(s: &App, k: &Kit, today: &str) -> Vec<El> {
 fn board_card(k: &Kit, task: &TaskEntry, today: &str, confirm: Option<&str>) -> El {
     let mut buttons = row().w_full().items_center().gap(4.0);
     for (target, glyph, side) in [
-        (model::left_status(&task.status), &icons::CHEVRON_LEFT, "left"),
-        (model::right_status(&task.status), &icons::CHEVRON_RIGHT, "right"),
+        (
+            model::left_status(&task.status),
+            &icons::CHEVRON_LEFT,
+            "left",
+        ),
+        (
+            model::right_status(&task.status),
+            &icons::CHEVRON_RIGHT,
+            "right",
+        ),
     ] {
         let Some(target) = target else { continue };
         let id = task.id.clone();

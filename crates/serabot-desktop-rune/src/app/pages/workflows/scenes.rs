@@ -64,14 +64,18 @@ pub(super) fn full(app: &mut App) {
             done: 1,
             total: 3,
             updated_at: None,
-            items: ["Collect last year's figures", "Draft the summary", "Send for review"]
-                .iter()
-                .enumerate()
-                .map(|(i, title)| WorkflowPlanStep {
-                    title: (*title).to_owned(),
-                    done: i == 0,
-                })
-                .collect(),
+            items: [
+                "Collect last year's figures",
+                "Draft the summary",
+                "Send for review",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, title)| WorkflowPlanStep {
+                title: (*title).to_owned(),
+                done: i == 0,
+            })
+            .collect(),
         }],
         routines_supported: true,
         sources_supported: true,

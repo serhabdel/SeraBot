@@ -65,10 +65,7 @@ pub fn save_limits(app: &mut App) {
             typed.to_owned()
         }
     };
-    let calls = pick(
-        &app.ui.settings.safety.calls,
-        view.max_tool_calls_per_turn,
-    );
+    let calls = pick(&app.ui.settings.safety.calls, view.max_tool_calls_per_turn);
     let rounds = pick(&app.ui.settings.safety.rounds, view.max_tool_rounds);
     if calls == view.max_tool_calls_per_turn.to_string()
         && rounds == view.max_tool_rounds.to_string()
@@ -116,28 +113,32 @@ pub fn limits_card(app: &App, k: &Kit) -> El {
                 ),
                 |s, _| discard_limits(s),
             ));
-            body.push(ui::body(k, serabot_desktop::media_view::limits_summary(view)));
+            body.push(ui::body(
+                k,
+                serabot_desktop::media_view::limits_summary(view),
+            ));
             if let Some(error) = &state.turn_limits_error {
                 body.push(ui::error(k, error));
             }
-            let input = |label: &str, edit: &TextEdit, current: usize, max: usize, lens: ui::Lens| {
-                col().w(220.0).gap(4.0).child(
-                    rune_kit::Field::new()
-                        .label(format!("{label} (up to {max})"))
-                        .control(
-                            rune_kit::TextInput::new(edit)
-                                .label(label.to_owned())
-                                .placeholder(current.to_string())
-                                .width(None)
-                                .on_edit(lens)
-                                .on_change(|s: &mut App, _| mark(s))
-                                .on_submit(|s: &mut App, _| save_limits(s))
-                                .build(k)
-                                .key(format!("input-{label}")),
-                        )
-                        .build(k),
-                )
-            };
+            let input =
+                |label: &str, edit: &TextEdit, current: usize, max: usize, lens: ui::Lens| {
+                    col().w(220.0).gap(4.0).child(
+                        rune_kit::Field::new()
+                            .label(format!("{label} (up to {max})"))
+                            .control(
+                                rune_kit::TextInput::new(edit)
+                                    .label(label.to_owned())
+                                    .placeholder(current.to_string())
+                                    .width(None)
+                                    .on_edit(lens)
+                                    .on_change(|s: &mut App, _| mark(s))
+                                    .on_submit(|s: &mut App, _| save_limits(s))
+                                    .build(k)
+                                    .key(format!("input-{label}")),
+                            )
+                            .build(k),
+                    )
+                };
             body.push(
                 row()
                     .w_full()
@@ -425,43 +426,39 @@ fn grants_card(app: &App, k: &Kit) -> El {
         for grant in grants {
             let id = grant.id.clone();
             body.push(
-                col()
-                    .w_full()
-                    .gap(8.0)
-                    .child(ui::divider(k))
-                    .child(
-                        row()
-                            .w_full()
-                            .items_center()
-                            .gap(12.0)
-                            .child(
-                                col()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .gap(2.0)
-                                    .child(ui::strong(k, grant.tool.clone()))
-                                    .child(ui::small(
-                                        k,
-                                        format!(
-                                            "Destination: {} \u{b7} {} \u{b7} since {}",
-                                            grant_destination_label(grant),
-                                            short_hash(&grant.canonical_hash),
-                                            grant.created_at.get(..10).unwrap_or(&grant.created_at),
-                                        ),
-                                    )),
-                            )
-                            .child(ui::row_button(
-                                k,
-                                format!("revoke-{id}"),
-                                "Revoke",
-                                ButtonVariant::Neutral,
-                                true,
-                                move |s| {
-                                    s.ui.settings.confirm =
-                                        Some(Confirm::RevokeStandingGrant(id.clone()))
-                                },
-                            )),
-                    ),
+                col().w_full().gap(8.0).child(ui::divider(k)).child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(12.0)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(ui::strong(k, grant.tool.clone()))
+                                .child(ui::small(
+                                    k,
+                                    format!(
+                                        "Destination: {} \u{b7} {} \u{b7} since {}",
+                                        grant_destination_label(grant),
+                                        short_hash(&grant.canonical_hash),
+                                        grant.created_at.get(..10).unwrap_or(&grant.created_at),
+                                    ),
+                                )),
+                        )
+                        .child(ui::row_button(
+                            k,
+                            format!("revoke-{id}"),
+                            "Revoke",
+                            ButtonVariant::Neutral,
+                            true,
+                            move |s| {
+                                s.ui.settings.confirm =
+                                    Some(Confirm::RevokeStandingGrant(id.clone()))
+                            },
+                        )),
+                ),
             );
         }
     }
@@ -523,7 +520,14 @@ fn triage_act(app: &mut App, id: String, archive: bool) {
         move |data, (feed, trackers)| {
             data.triage = Some(feed);
             data.trackers = trackers;
-            data.ok("triage", if archive { "Archived." } else { "Snoozed for 1h." });
+            data.ok(
+                "triage",
+                if archive {
+                    "Archived."
+                } else {
+                    "Snoozed for 1h."
+                },
+            );
         },
     );
 }
@@ -542,7 +546,11 @@ fn triage_card(app: &App, k: &Kit) -> El {
         None => body.push(ui::small(k, "Nothing loaded yet. Press Refresh.")),
         Some(feed) => {
             body.push(ui::actions(vec![
-                ui::chip(k, Tone::Danger, format!("{} critical", feed.counts.critical)),
+                ui::chip(
+                    k,
+                    Tone::Danger,
+                    format!("{} critical", feed.counts.critical),
+                ),
                 ui::chip(k, Tone::Warn, format!("{} elevated", feed.counts.elevated)),
                 ui::chip(k, Tone::Muted, format!("{} standard", feed.counts.standard)),
             ]));
@@ -559,7 +567,10 @@ fn triage_card(app: &App, k: &Kit) -> El {
                         .child(ui::strong(k, item.subject.clone()))
                         .child(ui::small(
                             k,
-                            format!("{} \u{b7} {} \u{b7} {}", item.channel, item.urgency, item.snippet),
+                            format!(
+                                "{} \u{b7} {} \u{b7} {}",
+                                item.channel, item.urgency, item.snippet
+                            ),
                         ))
                         .child(ui::actions(vec![
                             ui::row_button(
@@ -660,27 +671,27 @@ fn parse_cents(raw: &str) -> Option<i64> {
 fn save_budget(app: &mut App) {
     let forms = &app.ui.settings.safety;
     let Some(cents) = parse_cents(&forms.budget.text) else {
-        app.ui
-            .settings
-            .remote
-            .lock()
-            .fail("budget", "Enter the monthly budget as a number, like 25 or 25.50.");
+        app.ui.settings.remote.lock().fail(
+            "budget",
+            "Enter the monthly budget as a number, like 25 or 25.50.",
+        );
         return;
     };
     let mode = MODES[forms.budget_mode.unwrap_or(0).min(2)];
     let provider = forms.fallback_provider.text.trim().to_owned();
     let model = forms.fallback_model.text.trim().to_owned();
     if mode == BudgetMode::DowngradeRoutines && (provider.is_empty() || model.is_empty()) {
-        app.ui.settings.remote.lock().fail(
-            "budget",
-            "Downgrading needs a fallback provider and model.",
-        );
+        app.ui
+            .settings
+            .remote
+            .lock()
+            .fail("budget", "Downgrading needs a fallback provider and model.");
         return;
     }
     let input = BudgetPolicyInput {
         mode: mode.as_str(),
         monthly_budget_cents: cents,
-        fallback_route: (!provider.is_empty() && !model.is_empty()).then(|| FallbackRouteBody {
+        fallback_route: (!provider.is_empty() && !model.is_empty()).then_some(FallbackRouteBody {
             provider,
             model,
             account: None,
@@ -764,7 +775,11 @@ fn budget_card(app: &App, k: &Kit) -> El {
                     |s| &mut s.ui.settings.safety.fallback_model,
                 ));
             }
-            body.push(ui::actions(vec![ui::neutral(k, "Save budget", save_budget)]));
+            body.push(ui::actions(vec![ui::neutral(
+                k,
+                "Save budget",
+                save_budget,
+            )]));
         }
     }
     ui::card(
@@ -777,13 +792,13 @@ fn budget_card(app: &App, k: &Kit) -> El {
 }
 
 pub fn view(app: &App, k: &Kit) -> Vec<El> {
-    let mut blocks = Vec::new();
-    blocks.push(approvals_card(app, k));
-    blocks.push(grants_card(app, k));
-    blocks.push(rules::boundaries_card(app, k));
-    blocks.push(rules::evals_card(app, k));
-    blocks.push(limits_card(app, k));
-    blocks.push(triage_card(app, k));
-    blocks.push(budget_card(app, k));
-    blocks
+    vec![
+        approvals_card(app, k),
+        grants_card(app, k),
+        rules::boundaries_card(app, k),
+        rules::evals_card(app, k),
+        limits_card(app, k),
+        triage_card(app, k),
+        budget_card(app, k),
+    ]
 }

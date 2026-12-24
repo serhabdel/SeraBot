@@ -18,7 +18,10 @@ pub fn view(s: &App, k: &Kit, message: &MsgRow) -> El {
     // Only the newest reply can still be growing.
     let streaming = running
         && message.last_reply
-        && state.messages.last().is_some_and(|last| last.id == message.id);
+        && state
+            .messages
+            .last()
+            .is_some_and(|last| last.id == message.id);
     let needle = room(s)
         .find
         .as_ref()
@@ -41,16 +44,22 @@ pub fn view(s: &App, k: &Kit, message: &MsgRow) -> El {
                     .py(10.0)
                     .radius(k.radius.lg)
                     .fill(k.c.layer_02)
-                    .child(md::view(s, k, &message.id, &message.content, false, &needle)),
+                    .child(md::view(
+                        s,
+                        k,
+                        &message.id,
+                        &message.content,
+                        false,
+                        &needle,
+                    )),
             ),
         );
         if !message.files.is_empty() {
-            body = body.child(
-                row()
-                    .w_full()
-                    .justify_end()
-                    .child(files::attached(s, k, &message.files)),
-            );
+            body = body.child(row().w_full().justify_end().child(files::attached(
+                s,
+                k,
+                &message.files,
+            )));
         }
     } else {
         if let Some(trace) = message
@@ -82,12 +91,11 @@ pub fn view(s: &App, k: &Kit, message: &MsgRow) -> El {
 
 /// A date between two messages.
 fn day_line(k: &Kit, day: &str) -> El {
-    row()
-        .w_full()
-        .justify_center()
-        .pt(12.0)
-        .pb(4.0)
-        .child(line(day.to_owned(), k.ty.small_medium, k.c.text_muted))
+    row().w_full().justify_center().pt(12.0).pb(4.0).child(line(
+        day.to_owned(),
+        k.ty.small_medium,
+        k.c.text_muted,
+    ))
 }
 
 fn speaker(s: &App, k: &Kit, message: &MsgRow) -> El {
@@ -214,20 +222,30 @@ fn actions(s: &App, k: &Kit, message: &MsgRow) -> El {
     );
     let id = message.id.clone();
     bar = bar.child(
-        action(k, &icons::BRANCH, "Start a new chat from here", move |s, _| {
-            s.session.branch_from_message(&id);
-        })
+        action(
+            k,
+            &icons::BRANCH,
+            "Start a new chat from here",
+            move |s, _| {
+                s.session.branch_from_message(&id);
+            },
+        )
         .key(format!("branch-{}", message.id)),
     );
     bar = bar.child(if room(s).added_tasks.contains(&message.id) {
         done(k, "Task added")
     } else {
         let (id, text) = (message.id.clone(), message.content.clone());
-        action(k, &icons::PLUS, "Create a task from this message", move |s, _| {
-            s.session
-                .add_task(chat_compose::task_title_from_message(&text), None);
-            room_mut(s).added_tasks.insert(id.clone());
-        })
+        action(
+            k,
+            &icons::PLUS,
+            "Create a task from this message",
+            move |s, _| {
+                s.session
+                    .add_task(chat_compose::task_title_from_message(&text), None);
+                room_mut(s).added_tasks.insert(id.clone());
+            },
+        )
         .key(format!("task-{}", message.id))
     });
     if !message.user {
@@ -235,18 +253,28 @@ fn actions(s: &App, k: &Kit, message: &MsgRow) -> El {
             done(k, "Saved to memory")
         } else {
             let (id, text) = (message.id.clone(), message.content.clone());
-            action(k, &icons::MEMORY, "Save this reply to memory", move |s, _| {
-                if let Some(content) = helpers::pin_memory_content(&text)
-                    && s.session.pin_memory(content)
-                {
-                    room_mut(s).pinned_memory.insert(id.clone());
-                }
-            })
+            action(
+                k,
+                &icons::MEMORY,
+                "Save this reply to memory",
+                move |s, _| {
+                    if let Some(content) = helpers::pin_memory_content(&text)
+                        && s.session.pin_memory(content)
+                    {
+                        room_mut(s).pinned_memory.insert(id.clone());
+                    }
+                },
+            )
             .key(format!("remember-{}", message.id))
         });
     }
     let line = row().w_full();
-    if message.user { line.justify_end() } else { line }.child(bar)
+    if message.user {
+        line.justify_end()
+    } else {
+        line
+    }
+    .child(bar)
 }
 
 /// Sends the last question again. A draft in the box would be replaced, so that takes a

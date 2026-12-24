@@ -73,7 +73,11 @@ fn ranked(s: &App, all: Vec<PickerRow>) -> Vec<PickerRow> {
     let prefs = &s.session.prefs;
     let mut kept: Vec<(i32, usize, PickerRow)> = all
         .into_iter()
-        .filter(|row| pick.provider.as_ref().is_none_or(|only| *only == row.provider))
+        .filter(|row| {
+            pick.provider
+                .as_ref()
+                .is_none_or(|only| *only == row.provider)
+        })
         .filter_map(|row| {
             let score = if needle.is_empty() {
                 0
@@ -84,13 +88,15 @@ fn ranked(s: &App, all: Vec<PickerRow>) -> Vec<PickerRow> {
                     &[(&row.title, 3), (&row.model, 2), (&provider, 1)],
                 )?
             };
-            let order =
-                match picker_search::standing(&row.value, &prefs.favorite_models, &prefs.recent_models)
-                {
-                    Standing::Favorite(at) => at,
-                    Standing::Recent(at) => 1_000 + at,
-                    Standing::Other => 1_000_000,
-                };
+            let order = match picker_search::standing(
+                &row.value,
+                &prefs.favorite_models,
+                &prefs.recent_models,
+            ) {
+                Standing::Favorite(at) => at,
+                Standing::Recent(at) => 1_000 + at,
+                Standing::Other => 1_000_000,
+            };
             Some((score, order, row))
         })
         .collect();
@@ -118,7 +124,12 @@ fn auto_shown(s: &App) -> bool {
 /// Writes the choice to the draft, and to the server when its policy allows it.
 fn apply(s: &mut App) {
     let draft = s.session.state.draft.clone();
-    if s.session.state.catalog.as_ref().is_some_and(|catalog| catalog.allows(&draft)) {
+    if s.session
+        .state
+        .catalog
+        .as_ref()
+        .is_some_and(|catalog| catalog.allows(&draft))
+    {
         s.session.apply_model(draft);
     }
 }
@@ -214,7 +225,9 @@ pub fn chip(s: &App, k: &Kit, narrow: bool, layer: &mut Vec<El>) -> El {
         helpers::short_model(&draft.model)
     };
     let trigger = Button::new(label)
-        .help(format!("Model: {full}. Pick the model for your next message."))
+        .help(format!(
+            "Model: {full}. Pick the model for your next message."
+        ))
         .variant(ButtonVariant::GhostMuted)
         .trailing(rune::icon(&icons::CHEVRON_DOWN, 14.0).color(k.c.icon_muted))
         .expanded(open)
@@ -253,7 +266,11 @@ fn panel(s: &App, k: &Kit) -> El {
                 k.ty.ui_medium,
                 k.c.text_base,
             ))
-            .child(para("Ask the admin to allow more models.", k.ty.ui, k.c.text_muted));
+            .child(para(
+                "Ask the admin to allow more models.",
+                k.ty.ui,
+                k.c.text_muted,
+            ));
     }
     let mut providers: Vec<String> = Vec::new();
     for row in &all {
@@ -335,7 +352,12 @@ fn panel(s: &App, k: &Kit) -> El {
 
 fn provider_filter(s: &App, k: &Kit, providers: &[String]) -> El {
     let picked = room(s).model.provider.clone();
-    let mut out = row().w_full().flex_wrap().gap(4.0).role("group").label("Provider");
+    let mut out = row()
+        .w_full()
+        .flex_wrap()
+        .gap(4.0)
+        .role("group")
+        .label("Provider");
     let choices = std::iter::once(None).chain(providers.iter().cloned().map(Some));
     for choice in choices {
         let label = choice
@@ -345,7 +367,11 @@ fn provider_filter(s: &App, k: &Kit, providers: &[String]) -> El {
         let key = format!("provider-{}", choice.as_deref().unwrap_or("all"));
         out = out.child(
             Button::new(label)
-                .variant(if on { ButtonVariant::Neutral } else { ButtonVariant::GhostMuted })
+                .variant(if on {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::GhostMuted
+                })
                 .pressed(on)
                 .on_press(move |s: &mut App| {
                     let model = &mut room_mut(s).model;
@@ -432,7 +458,11 @@ fn accounts(s: &App, k: &Kit) -> Option<El> {
         let on = now == id;
         out = out.child(
             Button::new(label)
-                .variant(if on { ButtonVariant::Neutral } else { ButtonVariant::GhostMuted })
+                .variant(if on {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::GhostMuted
+                })
                 .pressed(on)
                 .on_press(move |s: &mut App| choose_account(s, &provider, &id))
                 .build(k),
@@ -448,7 +478,10 @@ fn thinking_row(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let labels: Vec<&str> = segments.iter().map(|segment| segment.label).collect();
-    let values: Vec<String> = segments.iter().map(|segment| segment.value.clone()).collect();
+    let values: Vec<String> = segments
+        .iter()
+        .map(|segment| segment.value.clone())
+        .collect();
     Some(
         col()
             .w_full()

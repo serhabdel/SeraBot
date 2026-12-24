@@ -5,9 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use rune::{Cx, El, ImageCache, Pixels, SurfaceFit, col, row};
-use rune_kit::{
-    BadgeVariant, ButtonVariant, Callout, Dialog, Kit, ScrollBar as _, Skeleton,
-};
+use rune_kit::{BadgeVariant, ButtonVariant, Callout, Dialog, Kit, ScrollBar as _, Skeleton};
 use serabot_desktop::preview::{ArtifactPreview, DocBlockVisual, PreviewVisual};
 
 use super::helpers::{self, badge, button, line, para};
@@ -79,7 +77,11 @@ fn dialog_width(cx: &Cx<App>) -> f32 {
 fn content(k: &Kit, cx: &mut Cx<App>, hash: &str, preview: &ArtifactPreview) -> El {
     let mut body = col().w_full().gap(16.0);
     if preview.truncated {
-        body = body.child(badge(k, "Only the first part is shown", BadgeVariant::Neutral));
+        body = body.child(badge(
+            k,
+            "Only the first part is shown",
+            BadgeVariant::Neutral,
+        ));
     }
     let plain = || preview.text.clone().unwrap_or_default();
     match &preview.visual {
@@ -94,15 +96,17 @@ fn content(k: &Kit, cx: &mut Cx<App>, hash: &str, preview: &ArtifactPreview) -> 
             }
             body
         }
-        PreviewVisual::Pptx { slide_count, slides } => {
+        PreviewVisual::Pptx {
+            slide_count,
+            slides,
+        } => {
             for slide in slides {
                 let mut copy = col().w_full().gap(6.0);
                 if let Some(title) = &slide.title {
                     copy = copy.child(para(title.clone(), k.ty.body_medium, k.c.text_base));
                 }
-                copy = copy.child(
-                    para(slide.text.clone(), k.ty.body, k.c.text_base).selectable(true),
-                );
+                copy =
+                    copy.child(para(slide.text.clone(), k.ty.body, k.c.text_base).selectable(true));
                 body = body.child(sheet(
                     k,
                     &format!("Slide {} of {slide_count}", slide.slide),
@@ -137,7 +141,9 @@ fn content(k: &Kit, cx: &mut Cx<App>, hash: &str, preview: &ArtifactPreview) -> 
                 })
                 .build(k),
         ),
-        PreviewVisual::PlainText => body.child(code_box(k, "preview-text", &plain()).max_h(f32::MAX)),
+        PreviewVisual::PlainText => {
+            body.child(code_box(k, "preview-text", &plain()).max_h(f32::MAX))
+        }
     }
 }
 
@@ -154,7 +160,11 @@ fn doc_block(k: &Kit, block: &DocBlockVisual) -> El {
     match block {
         DocBlockVisual::Heading { level, text } => para(
             text.clone(),
-            if *level <= 1 { crate::app::theme::SECTION_TITLE } else { k.ty.body_medium },
+            if *level <= 1 {
+                crate::app::theme::SECTION_TITLE
+            } else {
+                k.ty.body_medium
+            },
             k.c.text_base,
         ),
         DocBlockVisual::Paragraph { text } => {
@@ -168,7 +178,8 @@ fn doc_block(k: &Kit, block: &DocBlockVisual) -> El {
             .child(para(text.clone(), k.ty.body, k.c.text_base).grow(1.0)),
         DocBlockVisual::Table { rows } => grid(k, rows),
         DocBlockVisual::Image { alt, .. } => para(
-            alt.clone().unwrap_or_else(|| "Picture in the document".to_owned()),
+            alt.clone()
+                .unwrap_or_else(|| "Picture in the document".to_owned()),
             k.ty.small,
             k.c.text_muted,
         ),
@@ -179,13 +190,23 @@ fn doc_block(k: &Kit, block: &DocBlockVisual) -> El {
 pub fn grid(k: &Kit, rows: &[Vec<String>]) -> El {
     let mut table = col().role("table");
     for (index, cells) in rows.iter().take(MAX_ROWS).enumerate() {
-        let mut out = row().role("row").border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
+        let mut out = row()
+            .role("row")
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
         for cell in cells.iter().take(MAX_COLS) {
             out = out.child(
                 line(
                     helpers::preview(cell, 80),
-                    if index == 0 { k.ty.small_medium } else { k.ty.small },
-                    if index == 0 { k.c.text_base } else { k.c.text_muted },
+                    if index == 0 {
+                        k.ty.small_medium
+                    } else {
+                        k.ty.small
+                    },
+                    if index == 0 {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    },
                 )
                 .w(128.0)
                 .px(8.0)
@@ -231,8 +252,7 @@ fn decode(data_url: &str) -> Option<Pixels> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(body.trim())
         .ok()?;
-    let image =
-        ImageCache::new(Arc::new(|| {})).load_resized(bytes, PICTURE, 1.0, SurfaceFit::Fit);
+    let image = ImageCache::new(Arc::new(|| {})).load_resized(bytes, PICTURE, 1.0, SurfaceFit::Fit);
     image.wait().ok()?;
     Some(image.pixels().clone())
 }

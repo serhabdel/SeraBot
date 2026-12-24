@@ -63,10 +63,14 @@ pub struct SenderForm {
 }
 
 fn account_status(m: &State) -> Option<&MailAccountStatus> {
-    m.status.as_ref()?.accounts.iter().find(|a| match &m.account {
-        Some(label) => &a.account == label,
-        None => a.account.is_empty(),
-    })
+    m.status
+        .as_ref()?
+        .accounts
+        .iter()
+        .find(|a| match &m.account {
+            Some(label) => &a.account == label,
+            None => a.account.is_empty(),
+        })
 }
 
 fn edit(value: Option<&str>) -> TextEdit {
@@ -153,7 +157,9 @@ pub fn save_signature(app: &mut App) {
     f.saving = true;
     f.error = None;
     let logo = f.logo.clone();
-    let source = f.source.then(|| (f.html.text.clone(), f.plain.text.clone()));
+    let source = f
+        .source
+        .then(|| (f.html.text.clone(), f.plain.text.clone()));
     let fields = f.fields();
     let acct = account.clone();
     call(
@@ -301,8 +307,7 @@ fn field(
             text(label.to_owned())
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
-                .w(92.0)
-                ,
+                .w(92.0),
         )
         .child(
             TextInput::new(value)
@@ -598,7 +603,10 @@ pub fn sender_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(field(
             k,
             "From address",
-            &format!("Defaults to {}", username.as_deref().unwrap_or("your login")),
+            &format!(
+                "Defaults to {}",
+                username.as_deref().unwrap_or("your login")
+            ),
             &f.from,
             |s| &mut s.ui.mail.sender.from,
         ))
@@ -684,8 +692,7 @@ pub fn sender_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                             text(check.status.clone())
                                 .font(k.ty.small_medium)
                                 .color(color)
-                                .w(52.0)
-                                ,
+                                .w(52.0),
                         )
                         .child(detail),
                 );

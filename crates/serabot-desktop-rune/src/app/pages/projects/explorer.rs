@@ -60,11 +60,10 @@ pub fn cards(k: &Kit, state: &State) -> El {
                 .gap(2.0)
                 .padding(10.0)
                 .radius(k.radius.md)
-                .border(if on { 2.0 } else { 1.0 }, if on {
-                    k.c.text_accent
-                } else {
-                    k.c.border_weak
-                })
+                .border(
+                    if on { 2.0 } else { 1.0 },
+                    if on { k.c.text_accent } else { k.c.border_weak },
+                )
                 .hover_fill(k.c.hover)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     if s.ui.projects.selected.as_deref() != Some(pick.as_str()) {
@@ -124,7 +123,10 @@ pub fn breadcrumbs(k: &Kit, state: &State) -> El {
         .and_then(|s| state.modified.get(s).and_then(Option::as_deref))
         .or_else(|| summary.and_then(|s| s.finished_at.as_deref()))
     {
-        facts.push(format!("Updated {}", format_relative_stamp(raw, now_secs())));
+        facts.push(format!(
+            "Updated {}",
+            format_relative_stamp(raw, now_secs())
+        ));
     }
     line.child(col().grow(1.0).min_w(0.0)).child(
         text(facts.join(" · "))

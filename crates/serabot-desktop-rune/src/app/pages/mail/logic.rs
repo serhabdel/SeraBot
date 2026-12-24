@@ -7,11 +7,11 @@
 use std::collections::BTreeSet;
 
 use base64::Engine as _;
-use serabot_desktop::{MailMessageInfo, MailStatus};
 use serabot_desktop::bot_library::LibraryItem;
 use serabot_desktop::mail_view::{
     DayBucket, day_bucket, group_threads, local_time_at, parse_mail_date,
 };
+use serabot_desktop::{MailMessageInfo, MailStatus};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MailFilter {
@@ -740,7 +740,6 @@ pub fn update_message_flags_in_list(
     }
 }
 
-
 /// One entry of the rendered list: a day heading or a message row.
 pub enum ListItem {
     Day(&'static str),
@@ -824,7 +823,6 @@ pub fn own_address_of(status: &Option<MailStatus>, account: &Option<String>) -> 
         .unwrap_or_default()
 }
 
-
 /// Send-later choices `(label, unix time)` on the member's own clock.
 pub fn send_later_presets(now: i64, offset_min: i64) -> [(&'static str, i64); 3] {
     let local = now + offset_min * 60;
@@ -837,7 +835,10 @@ pub fn send_later_presets(now: i64, offset_min: i64) -> [(&'static str, i64); 3]
     [
         ("In 1 hour", now + 3600),
         ("Tomorrow 09:00", local_time_at(now, offset_min, 1, 9)),
-        ("Next Monday 09:00", local_time_at(now, offset_min, to_monday, 9)),
+        (
+            "Next Monday 09:00",
+            local_time_at(now, offset_min, to_monday, 9),
+        ),
     ]
 }
 

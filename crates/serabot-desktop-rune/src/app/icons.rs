@@ -42,6 +42,7 @@ pub static STOP: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M7 7h10v10H7z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+#[allow(dead_code)] // catalog entry for a page not written yet
 pub static MIC: Icon = Icon {
     name: "sb-mic",
     view: 24.0,
@@ -182,11 +183,13 @@ pub static TRASH: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+#[allow(dead_code)] // catalog entry for a page not written yet
 pub static MOON: Icon = Icon {
     name: "sb-moon",
     view: 24.0,
     body: r#"<path d="M20 14a8 8 0 1 1-10-10 7 7 0 0 0 10 10z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+#[allow(dead_code)] // catalog entry for a page not written yet
 pub static SUN: Icon = Icon {
     name: "sb-sun",
     view: 24.0,
@@ -227,11 +230,13 @@ pub static CONNECTORS: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0V8zM12 18v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+#[allow(dead_code)] // catalog entry for a page not written yet
 pub static APPROVALS: Icon = Icon {
     name: "sb-approvals",
     view: 24.0,
     body: r#"<path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12l3 3 5-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+#[allow(dead_code)] // catalog entry for a page not written yet
 pub static FLEET: Icon = Icon {
     name: "sb-fleet",
     view: 24.0,
@@ -302,11 +307,13 @@ pub static EYE_OFF: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M3 3l18 18M10.6 6.1A9.7 9.7 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 7.7A16.6 16.6 0 0 0 2 12s4 7 10 7a9.7 9.7 0 0 0 4.1-.9M9.9 9.9a3 3 0 0 0 4.2 4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+#[allow(dead_code)] // catalog entry for a page not written yet
 pub static PANEL: Icon = Icon {
     name: "sb-panel",
     view: 24.0,
     body: r#"<path d="M4 5h16v14H4zM15 5v14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+#[allow(dead_code)] // catalog entry for a page not written yet
 pub static THEME: Icon = Icon {
     name: "sb-theme",
     view: 24.0,

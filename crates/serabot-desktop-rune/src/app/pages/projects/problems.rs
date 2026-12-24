@@ -111,7 +111,12 @@ fn entry(k: &Kit, state: &State, i: usize, diag: &DiagRow) -> El {
         .gap(2.0)
         .padding(8.0)
         .radius(k.radius.md)
-        .child(text(head.clone()).font(k.ty.small_medium).color(colour).wrap())
+        .child(
+            text(head.clone())
+                .font(k.ty.small_medium)
+                .color(colour)
+                .wrap(),
+        )
         .child(
             text(diag.message.clone())
                 .font(k.ty.small)
@@ -200,7 +205,12 @@ pub fn panel(s: &App, k: &Kit) -> El {
         .child(widgets::muted(k, "Check command"))
         .child(command);
     if let Some(error) = &summary.error_message {
-        panel = panel.child(text(error.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap());
+        panel = panel.child(
+            text(error.clone())
+                .font(k.ty.ui)
+                .color(k.c.danger.fg)
+                .wrap(),
+        );
     }
     if state.check_busy {
         return panel.child(widgets::muted(k, "Running project check"));

@@ -633,8 +633,7 @@ fn add_key(app: &mut App, id: &str) {
         if let Some(role) = slot.strip_prefix(&prefix)
             && !edit.text.trim().is_empty()
         {
-            app.session
-                .set_connector_value(id, role, edit.text.clone());
+            app.session.set_connector_value(id, role, edit.text.clone());
             parts::wipe(edit);
             any = true;
         }

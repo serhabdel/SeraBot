@@ -324,5 +324,4 @@ mod tests {
             conversation: old.conversation.clone()
         }));
     }
-
 }

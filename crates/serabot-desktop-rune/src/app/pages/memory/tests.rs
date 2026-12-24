@@ -15,12 +15,18 @@ fn scenes_draw() {
 fn editing_and_forgetting_ask_first() {
     let mut rt = runtime(scene("memory"), (1280.0, 2000.0), Theme::Dark);
     press(&mut rt, "delete-m1");
-    assert_eq!(rt.state.session.memory.delete_confirm.as_deref(), Some("m1"));
+    assert_eq!(
+        rt.state.session.memory.delete_confirm.as_deref(),
+        Some("m1")
+    );
     press(&mut rt, "keep-m1");
     assert_eq!(rt.state.session.memory.delete_confirm, None);
     press(&mut rt, "edit-m1");
     assert_eq!(rt.state.session.memory.editing.as_deref(), Some("m1"));
-    assert_eq!(rt.state.ui.memory.edit.text, "Invoices go out on the first working day.");
+    assert_eq!(
+        rt.state.ui.memory.edit.text,
+        "Invoices go out on the first working day."
+    );
     press(&mut rt, "cancel-m1");
     assert_eq!(rt.state.session.memory.editing, None);
 }

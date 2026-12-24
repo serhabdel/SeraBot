@@ -164,7 +164,12 @@ pub fn connect(app: &mut App, tx: &mut Tx) {
     if app.ui.projects.lsp.busy {
         return;
     }
-    let binary = app.session.prefs.rust_analyzer_path.clone().map(PathBuf::from);
+    let binary = app
+        .session
+        .prefs
+        .rust_analyzer_path
+        .clone()
+        .map(PathBuf::from);
     app.ui.projects.lsp.busy = true;
     app.ui.projects.lsp.status = Some("Starting rust-analyzer".to_owned());
     let open = app
@@ -336,8 +341,7 @@ fn preview_rename(app: &mut App, tx: &mut Tx) {
                     return Ok(buffer.clone());
                 }
                 let bytes = api::download(&creds, &slug, target)?;
-                String::from_utf8(bytes)
-                    .map_err(|_| format!("File '{target}' is not valid UTF-8."))
+                String::from_utf8(bytes).map_err(|_| format!("File '{target}' is not valid UTF-8."))
             })
         },
         |state, preview| {
@@ -483,14 +487,26 @@ pub fn bar(k: &Kit, state: &State) -> El {
                 260.0,
                 |s| &mut s.ui.projects.lsp.root,
             ))
-            .child(button(k, "lsp-browse", "Browse", lsp.busy, |_, tx| browse(tx)))
+            .child(button(k, "lsp-browse", "Browse", lsp.busy, |_, tx| {
+                browse(tx)
+            }))
             .child(button(k, "lsp-connect", "Connect LSP", lsp.busy, connect));
     } else {
         line = line
-            .child(button(k, "lsp-disconnect", "Disconnect", lsp.busy, |s, _| {
-                disconnect(s)
-            }))
-            .child(button(k, "lsp-refresh", "Refresh diagnostics", lsp.busy, refresh));
+            .child(button(
+                k,
+                "lsp-disconnect",
+                "Disconnect",
+                lsp.busy,
+                |s, _| disconnect(s),
+            ))
+            .child(button(
+                k,
+                "lsp-refresh",
+                "Refresh diagnostics",
+                lsp.busy,
+                refresh,
+            ));
     }
     let mut bar = col()
         .w_full()
@@ -518,11 +534,28 @@ pub fn bar(k: &Kit, state: &State) -> El {
                     &mut s.ui.projects.lsp.col
                 }))
                 .child(button(k, "lsp-hover", "Hover", lsp.busy, hover))
-                .child(button(k, "lsp-definition", "Definition", lsp.busy, definition))
-                .child(button(k, "lsp-references", "References", lsp.busy, references))
-                .child(field(k, "lsp-rename", "New symbol name", &lsp.rename, 180.0, |s| {
-                    &mut s.ui.projects.lsp.rename
-                }))
+                .child(button(
+                    k,
+                    "lsp-definition",
+                    "Definition",
+                    lsp.busy,
+                    definition,
+                ))
+                .child(button(
+                    k,
+                    "lsp-references",
+                    "References",
+                    lsp.busy,
+                    references,
+                ))
+                .child(field(
+                    k,
+                    "lsp-rename",
+                    "New symbol name",
+                    &lsp.rename,
+                    180.0,
+                    |s| &mut s.ui.projects.lsp.rename,
+                ))
                 .child(button(
                     k,
                     "lsp-preview",
@@ -543,9 +576,13 @@ pub fn bar(k: &Kit, state: &State) -> El {
                     .color(k.c.text_base)
                     .wrap(),
             )
-            .child(button(k, "lsp-hover-close", "Close hover", false, |s, _| {
-                s.ui.projects.lsp.hover = None
-            }));
+            .child(button(
+                k,
+                "lsp-hover-close",
+                "Close hover",
+                false,
+                |s, _| s.ui.projects.lsp.hover = None,
+            ));
     }
     for (i, place) in lsp.refs.iter().take(50).enumerate() {
         let next = Next::File(place.file.clone(), Some(u64::from(place.line)));
@@ -570,7 +607,13 @@ pub fn bar(k: &Kit, state: &State) -> El {
                 .child(button(k, "lsp-cancel", "Cancel", lsp.busy, |s, _| {
                     s.ui.projects.lsp.preview = None
                 }))
-                .child(button(k, "lsp-apply", "Apply rename", lsp.busy, apply_rename)),
+                .child(button(
+                    k,
+                    "lsp-apply",
+                    "Apply rename",
+                    lsp.busy,
+                    apply_rename,
+                )),
         );
     }
     bar

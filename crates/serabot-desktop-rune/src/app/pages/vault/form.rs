@@ -148,11 +148,7 @@ fn field(k: &Kit, name: &str, control: El, hint: Option<String>, error: bool) ->
         block = block.child(
             text(hint)
                 .font(k.ty.small)
-                .color(if error {
-                    k.c.danger.fg
-                } else {
-                    k.c.text_muted
-                })
+                .color(if error { k.c.danger.fg } else { k.c.text_muted })
                 .wrap(),
         );
     }
@@ -350,27 +346,23 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key(format!("domain-{domain}")),
         );
     }
-    let websites = col()
-        .w_full()
-        .gap(6.0)
-        .child(chips)
-        .child(
-            TextInput::new(&fields.domain)
-                .label("Add a website")
-                .placeholder("example.com, then Enter")
-                .on_edit(|s: &mut App| &mut s.ui.vault.form.domain)
-                .on_change(|s: &mut App, _| {
-                    let draft = s.ui.vault.form.domain.text.clone();
-                    if draft.ends_with([',', ' ']) {
-                        commit_domain(s);
-                    } else if let Some(form) = self::form(s) {
-                        form.domain_draft = draft;
-                    }
-                })
-                .on_submit(|s: &mut App, _: &mut Tx| commit_domain(s))
-                .build(k)
-                .w_full(),
-        );
+    let websites = col().w_full().gap(6.0).child(chips).child(
+        TextInput::new(&fields.domain)
+            .label("Add a website")
+            .placeholder("example.com, then Enter")
+            .on_edit(|s: &mut App| &mut s.ui.vault.form.domain)
+            .on_change(|s: &mut App, _| {
+                let draft = s.ui.vault.form.domain.text.clone();
+                if draft.ends_with([',', ' ']) {
+                    commit_domain(s);
+                } else if let Some(form) = self::form(s) {
+                    form.domain_draft = draft;
+                }
+            })
+            .on_submit(|s: &mut App, _: &mut Tx| commit_domain(s))
+            .build(k)
+            .w_full(),
+    );
     body = body.child(field(
         k,
         "Websites",

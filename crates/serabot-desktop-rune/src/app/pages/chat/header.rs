@@ -2,8 +2,8 @@
 
 use rune::{El, Key, KeyEvent, LiveRegion, TextEdit, Tx, col, row};
 use rune_kit::{
-    BadgeVariant, Button, ButtonVariant, Dialog, IconButton,
-    IconButtonVariant, Keybind, Kit, Menu, MenuItem, Placement, Popover, ScrollBar as _, Skeleton, TextInput,
+    BadgeVariant, Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Keybind, Kit, Menu,
+    MenuItem, Placement, Popover, ScrollBar as _, Skeleton, TextInput,
 };
 use serabot_desktop::bot_chats;
 use serabot_desktop::chat_compose;
@@ -61,12 +61,18 @@ pub fn view(s: &App, k: &Kit, window: f32, layer: &mut Vec<El>) -> El {
     let title = session.conversation_title();
     let glyph = match &bot {
         Some(bot) => session.bot_avatar(bot),
-        None => title.chars().next().unwrap_or('#').to_uppercase().to_string(),
+        None => title
+            .chars()
+            .next()
+            .unwrap_or('#')
+            .to_uppercase()
+            .to_string(),
     };
-    let mut copy = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(title_popover(s, k, &title, bot.as_deref(), layer));
+    let mut copy =
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(title_popover(s, k, &title, bot.as_deref(), layer));
     if let Some(under) = subtitle(s) {
         copy = copy.child(line(under, k.ty.small, k.c.text_muted).pl(8.0));
     }
@@ -134,7 +140,11 @@ pub fn view(s: &App, k: &Kit, window: f32, layer: &mut Vec<El>) -> El {
 /// What the chat is doing, or what kind of chat it is.
 fn subtitle(s: &App) -> Option<String> {
     let session = &s.session;
-    let running = session.state.task.as_ref().is_some_and(|t| !t.status.terminal());
+    let running = session
+        .state
+        .task
+        .as_ref()
+        .is_some_and(|t| !t.status.terminal());
     if !session.state.approvals.is_empty() {
         return Some("Waiting for your approval".to_owned());
     }
@@ -241,7 +251,11 @@ fn history(s: &App, k: &Kit, bot: &str) -> El {
                 .items_center()
                 .gap(8.0)
                 .child(line(entry.title.clone(), k.ty.ui, k.c.text_base).grow(1.0))
-                .child(para(entry.relative_time.clone(), k.ty.small, k.c.text_faint));
+                .child(para(
+                    entry.relative_time.clone(),
+                    k.ty.small,
+                    k.c.text_faint,
+                ));
             rows = rows.child(
                 helpers::press_row(k, format!("history-{}", entry.id), entry.active, content)
                     .a11y_selected(entry.active)
@@ -335,9 +349,11 @@ fn more_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_toggle(|s: &mut App| toggle_popup(s, Popup::More))
         .on_close(close_popup);
     if let Some(bot) = session.conversation_bot(&session.conversation) {
-        menu = menu.item(MenuItem::new("New chat").icon(&icons::PLUS).on_select(
-            move |s: &mut App| s.session.new_bot_chat(bot.clone()),
-        ));
+        menu = menu.item(
+            MenuItem::new("New chat")
+                .icon(&icons::PLUS)
+                .on_select(move |s: &mut App| s.session.new_bot_chat(bot.clone())),
+        );
     }
     if let Some(parent) = conversation(s).and_then(|chat| chat.branched_from.clone()) {
         menu = menu.item(
@@ -350,8 +366,8 @@ fn more_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .item(
             MenuItem::new("Copy chat as Markdown")
                 .icon(&icons::COPY)
-                .on_select_tx(|s: &mut App, tx: &mut Tx| {
-                    match s.session.conversation_markdown() {
+                .on_select_tx(
+                    |s: &mut App, tx: &mut Tx| match s.session.conversation_markdown() {
                         Some(text) => {
                             tx.copy(text);
                             s.session
@@ -360,8 +376,8 @@ fn more_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         None => s
                             .session
                             .push_toast(ToastTone::Info, "There is nothing to copy yet."),
-                    }
-                }),
+                    },
+                ),
         )
         .item(
             MenuItem::new("Reload")
@@ -666,7 +682,11 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
     if open {
         head = head.child(
             line(
-                if count == 1 { "1 pinned message".to_owned() } else { format!("{count} pinned messages") },
+                if count == 1 {
+                    "1 pinned message".to_owned()
+                } else {
+                    format!("{count} pinned messages")
+                },
                 k.ty.ui_medium,
                 k.c.text_base,
             )
@@ -675,10 +695,15 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
         );
     } else {
         head = head.child(
-            helpers::press_row(k, "pinned-newest".into(), false, pin_line(k, &newest.content))
-                .on_press(move |s: &mut App, tx: &mut Tx| feed::jump_to(s, tx, &id))
-                .grow(1.0)
-                .min_w(0.0),
+            helpers::press_row(
+                k,
+                "pinned-newest".into(),
+                false,
+                pin_line(k, &newest.content),
+            )
+            .on_press(move |s: &mut App, tx: &mut Tx| feed::jump_to(s, tx, &id))
+            .grow(1.0)
+            .min_w(0.0),
         );
     }
     let label = match (open, count) {
@@ -725,8 +750,10 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
                         .min_w(0.0),
                     )
                     .child(
-                        ghost_icon(k, &icons::X, "Unpin", move |s| s.session.unpin_message(&remove))
-                            .key(format!("unpin-{}", pin.id)),
+                        ghost_icon(k, &icons::X, "Unpin", move |s| {
+                            s.session.unpin_message(&remove)
+                        })
+                        .key(format!("unpin-{}", pin.id)),
                     ),
             );
         }
@@ -741,7 +768,11 @@ fn pin_line(k: &Kit, content: &str) -> El {
         .items_center()
         .gap(8.0)
         .child(rune::icon(&icons::PIN, 14.0).color(k.c.icon_muted))
-        .child(line(helpers::preview(content, 120), k.ty.ui, k.c.text_muted))
+        .child(line(
+            helpers::preview(content, 120),
+            k.ty.ui,
+            k.c.text_muted,
+        ))
 }
 
 // The index of questions
@@ -756,7 +787,12 @@ fn index_entries(s: &App) -> Vec<IndexEntry> {
             stamp: &m.stamp,
             pinned: m.pinned,
         }),
-        &s.session.state.pins.iter().map(|pin| pin.id.as_str()).collect(),
+        &s.session
+            .state
+            .pins
+            .iter()
+            .map(|pin| pin.id.as_str())
+            .collect(),
     )
 }
 
@@ -826,12 +862,17 @@ fn index_list(s: &App, k: &Kit, entries: &[IndexEntry]) -> El {
         }
         content = content.child(para(entry.stamp.clone(), k.ty.small, k.c.text_faint));
         list = list.child(
-            helpers::press_row(k, format!("index-{}", entry.message_id), active == Some(at), content)
-                .a11y_selected(active == Some(at))
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    close_popup(s);
-                    feed::jump_to(s, tx, &id);
-                }),
+            helpers::press_row(
+                k,
+                format!("index-{}", entry.message_id),
+                active == Some(at),
+                content,
+            )
+            .a11y_selected(active == Some(at))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                close_popup(s);
+                feed::jump_to(s, tx, &id);
+            }),
         );
     }
     col()

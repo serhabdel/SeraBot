@@ -99,9 +99,27 @@ fn talk(app: &mut App) {
     base(app);
     let state = &mut app.session.state;
     state.messages = from(json!([
-        message("m1", "user", "Can you keep an eye on the harbor bookings?", "2026-03-04T16:02:00Z", None),
-        message("m2", "assistant", "Yes. I will read the report every Monday and tell you what changed.", "2026-03-04T16:02:20Z", None),
-        message("m3", "user", "What changed in March?", &at("09:12"), Some("t1")),
+        message(
+            "m1",
+            "user",
+            "Can you keep an eye on the harbor bookings?",
+            "2026-03-04T16:02:00Z",
+            None
+        ),
+        message(
+            "m2",
+            "assistant",
+            "Yes. I will read the report every Monday and tell you what changed.",
+            "2026-03-04T16:02:20Z",
+            None
+        ),
+        message(
+            "m3",
+            "user",
+            "What changed in March?",
+            &at("09:12"),
+            Some("t1")
+        ),
         message("m4", "assistant", LONG_REPLY, &at("09:13"), Some("t1")),
     ]));
     state.messages[2].attachments = from(json!([
@@ -112,13 +130,22 @@ fn talk(app: &mut App) {
          "content": "Yes. I will read the report every Monday and tell you what changed."}
     ]));
     for (kind, payload) in [
-        ("turn.context", json!({"turn_id": "t1", "conversation_id": MAIN,
-            "prompt_chars_est": 88_000, "window": 200_000, "percent": 11, "active_packs": ["office"]})),
-        ("turn.step", step("t1", "c1", "searching your documents", "rag_search", "done")),
-        ("turn.memory", json!({"turn_id": "t1", "conversation_id": MAIN, "task_id": "task-t1",
+        (
+            "turn.context",
+            json!({"turn_id": "t1", "conversation_id": MAIN,
+            "prompt_chars_est": 88_000, "window": 200_000, "percent": 11, "active_packs": ["office"]}),
+        ),
+        (
+            "turn.step",
+            step("t1", "c1", "searching your documents", "rag_search", "done"),
+        ),
+        (
+            "turn.memory",
+            json!({"turn_id": "t1", "conversation_id": MAIN, "task_id": "task-t1",
             "recalled": [{"id": "k1", "kind": "fact", "origin": "explicit",
                           "excerpt": "Weekly numbers start on Monday"}],
-            "recalled_total": 1})),
+            "recalled_total": 1}),
+        ),
     ] {
         state.turns.apply(kind, &payload);
     }
@@ -147,7 +174,11 @@ fn task(app: &mut App, status: &str) {
 fn running(app: &mut App) {
     talk(app);
     app.session.state.messages.push(from(message(
-        "m5", "user", "Compare that with last year and make a chart.", &at("09:20"), Some("t2"),
+        "m5",
+        "user",
+        "Compare that with last year and make a chart.",
+        &at("09:20"),
+        Some("t2"),
     )));
     task(app, "running");
     for (call, label, tool, phase) in [
@@ -282,10 +313,15 @@ pub const SCENES: &[Scene] = &[
                     sheets: vec![SheetVisual {
                         name: "March".into(),
                         range: "A1:C4".into(),
-                        rows: [["Week", "Nights", "Rate"], ["10", "41", "118"], ["11", "46", "121"], ["12", "52", "121"]]
-                            .iter()
-                            .map(|row| row.iter().map(|cell| (*cell).to_owned()).collect())
-                            .collect(),
+                        rows: [
+                            ["Week", "Nights", "Rate"],
+                            ["10", "41", "118"],
+                            ["11", "46", "121"],
+                            ["12", "52", "121"],
+                        ]
+                        .iter()
+                        .map(|row| row.iter().map(|cell| (*cell).to_owned()).collect())
+                        .collect(),
                         truncated: false,
                     }],
                 },

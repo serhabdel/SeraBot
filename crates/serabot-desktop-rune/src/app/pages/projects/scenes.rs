@@ -51,7 +51,8 @@ pub const SCENES: &[Scene] = &[
     }),
 ];
 
-pub const SOURCE: &str = "fn main() {\n    let beds = 4;\n    println!(\"Beds to prepare: {}\", beds);\n}\n";
+pub const SOURCE: &str =
+    "fn main() {\n    let beds = 4;\n    println!(\"Beds to prepare: {}\", beds);\n}\n";
 
 fn base(app: &mut App) {
     shell::signed_in(app, Section::Projects);
@@ -122,7 +123,5 @@ fn full(app: &mut App) {
         },
     ];
     let summary = problems::summary(state, false);
-    state
-        .summaries
-        .insert("garden-tracker".to_owned(), summary);
+    state.summaries.insert("garden-tracker".to_owned(), summary);
 }

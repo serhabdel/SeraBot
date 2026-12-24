@@ -350,7 +350,7 @@ fn overlays(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .providers
             .iter()
             .find(|p| &p.id == id)
-            .map(|p| cards::title(p))
+            .map(cards::title)
             .unwrap_or_else(|| id.clone());
         let target = id.clone();
         parts::confirm(

@@ -40,12 +40,7 @@ pub(super) fn wake_in(cx: &Cx<App>, ms: i64) {
 
 /// An invisible element that runs `run` once every `secs` seconds while it is
 /// on screen: its key changes with the clock, so it mounts again.
-pub(super) fn every(
-    cx: &Cx<App>,
-    name: &str,
-    secs: u64,
-    run: impl Fn(&mut App) + 'static,
-) -> El {
+pub(super) fn every(cx: &Cx<App>, name: &str, secs: u64, run: impl Fn(&mut App) + 'static) -> El {
     let elapsed = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
@@ -97,9 +92,17 @@ fn seed(app: &mut App) {
 
 fn sample() -> Vec<LogEntry> {
     let lines = [
-        ("info", "serabot::runtime", "Turn started for the research bot"),
+        (
+            "info",
+            "serabot::runtime",
+            "Turn started for the research bot",
+        ),
         ("debug", "serabot::gateway", "Tool call allowed: fetch_url"),
-        ("warn", "serabot::route_chain", "Model route failed over to the second choice"),
+        (
+            "warn",
+            "serabot::route_chain",
+            "Model route failed over to the second choice",
+        ),
         ("info", "serabot::scheduler", "Routine ran on time"),
         (
             "error",
@@ -220,7 +223,10 @@ fn toolbar(s: &App, k: &Kit, filtered: &[LogEntry]) -> El {
     labels.extend(logs::LEVELS);
     let selected = match level {
         None => 0,
-        Some(value) => logs::LEVELS.iter().position(|l| *l == value).map_or(0, |i| i + 1),
+        Some(value) => logs::LEVELS
+            .iter()
+            .position(|l| *l == value)
+            .map_or(0, |i| i + 1),
     };
     let levels = SegmentedControl::new(&labels, Some(selected))
         .key("logs-level")
@@ -458,7 +464,11 @@ fn line(k: &Kit, i: usize, entry: &LogEntry, wrap: bool, done: bool) -> El {
         .child(message)
         .child(
             IconButton::new(if done { &icons::CHECK } else { &icons::COPY })
-                .label(if done { "Copied log line" } else { "Copy log line" })
+                .label(if done {
+                    "Copied log line"
+                } else {
+                    "Copy log line"
+                })
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.copy(plain.clone());
                     s.ui.logs.copied = Some((i, Instant::now()));

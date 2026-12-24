@@ -9,11 +9,7 @@ use crate::app::App;
 use crate::app::shell::test_support::{press, renders, runtime, shows};
 
 fn open(name: &str) -> Runtime<App> {
-    let scene = SCENES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .expect("scene")
-        .1;
+    let scene = SCENES.iter().find(|(n, _)| *n == name).expect("scene").1;
     runtime(scene, (1280.0, 820.0), Theme::Dark)
 }
 
@@ -38,7 +34,12 @@ fn a_failed_delete_keeps_the_file_and_says_why() {
     let mut rt = open("library-delete");
     press(&mut rt, "delete-yes");
     let confirm = rt.state.ui.library.confirm.as_ref().expect("still open");
-    assert!(confirm.error.as_deref().is_some_and(|e| e.contains(NOT_SIGNED_IN)));
+    assert!(
+        confirm
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains(NOT_SIGNED_IN))
+    );
     assert_eq!(rt.state.ui.library.items.len(), 5);
 }
 

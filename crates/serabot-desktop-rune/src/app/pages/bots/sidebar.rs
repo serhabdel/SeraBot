@@ -142,9 +142,7 @@ fn item_row(app: &App, k: &Kit, item: Item, layer: &mut Vec<El>) -> El {
                 el().grow(1.0).min_w(0.0).child(
                     TextInput::new(edit)
                         .label(format!("Rename {}", item.title))
-                        .on_edit(|s: &mut App| {
-                            &mut s.ui.bots.rename.get_or_insert_default().1
-                        })
+                        .on_edit(|s: &mut App| &mut s.ui.bots.rename.get_or_insert_default().1)
                         .on_submit(|s: &mut App, _: &mut Tx| finish_rename(s))
                         .on_key(|s: &mut App, event, _: &mut Tx| {
                             let escape = event.key == rune::Key::Escape;
@@ -241,8 +239,8 @@ fn item_row(app: &App, k: &Kit, item: Item, layer: &mut Vec<El>) -> El {
             .variant(IconButtonVariant::Ghost)
             .side(28.0)
             .on_press(move |s: &mut App| {
-                s.ui.bots.menu = (s.ui.bots.menu.as_deref() != Some(toggle.as_str()))
-                    .then(|| toggle.clone());
+                s.ui.bots.menu =
+                    (s.ui.bots.menu.as_deref() != Some(toggle.as_str())).then(|| toggle.clone());
             })
             .build(k);
         let mut menu = Menu::new(menu_key)
@@ -361,11 +359,7 @@ fn bot_item(app: &App, entry: &BotRow<'_>) -> Item {
             }
             role
         });
-    if let Some(activity) = session
-        .state
-        .working
-        .activity_of(&bot.id, Instant::now())
-    {
+    if let Some(activity) = session.state.working.activity_of(&bot.id, Instant::now()) {
         subtitle = activity.label();
     }
     if !bot.enabled {
@@ -435,15 +429,13 @@ fn recent_chats(app: &App, k: &Kit, bot: &str, list: &mut Vec<El>, layer: &mut V
     if !active || live.len() < 2 {
         return;
     }
-    list.push(
-        el().pl(16.0).child(heading(
-            app,
-            k,
-            "Recent chats",
-            Some(live.len().to_string()),
-            Some("recent"),
-        )),
-    );
+    list.push(el().pl(16.0).child(heading(
+        app,
+        k,
+        "Recent chats",
+        Some(live.len().to_string()),
+        Some("recent"),
+    )));
     if app.ui.bots.collapsed.contains("recent") {
         return;
     }
@@ -468,8 +460,7 @@ fn recent_chats(app: &App, k: &Kit, bot: &str, list: &mut Vec<El>, layer: &mut V
             active: &chat.id == current,
             depth: 1,
             conversation: Some(chat.id.clone()),
-            menu: (!chat.primary)
-                .then(|| (RowKind::Thread { archived: false }, chat.id.clone())),
+            menu: (!chat.primary).then(|| (RowKind::Thread { archived: false }, chat.id.clone())),
             open: Open::Conversation(chat.id.clone()),
             new_chat: None,
         };
@@ -495,8 +486,7 @@ fn new_menu(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let trigger = Button::new("New")
         .variant(ButtonVariant::Neutral)
         .on_press(|s: &mut App| {
-            s.ui.bots.menu =
-                (s.ui.bots.menu.as_deref() != Some("new")).then(|| "new".to_owned());
+            s.ui.bots.menu = (s.ui.bots.menu.as_deref() != Some("new")).then(|| "new".to_owned());
         })
         .build(k)
         .key("new-menu")
@@ -509,11 +499,14 @@ fn new_menu(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         for bot in app.session.state.listed_bots.iter().filter(|b| b.enabled) {
             let id = bot.id.clone();
             menu = menu.item(
-                MenuItem::new(format!("Chat with {}", app.session.bot_display_name(&bot.id)))
-                    .on_select(move |s: &mut App| {
-                        s.ui.bots.menu = None;
-                        s.session.open_bot_chat(id.clone());
-                    }),
+                MenuItem::new(format!(
+                    "Chat with {}",
+                    app.session.bot_display_name(&bot.id)
+                ))
+                .on_select(move |s: &mut App| {
+                    s.ui.bots.menu = None;
+                    s.session.open_bot_chat(id.clone());
+                }),
             );
         }
         let entry = |label: &str, run: fn(&mut App)| {
@@ -751,16 +744,19 @@ fn rows(app: &App, k: &Kit, needle: &str, list: &mut Vec<El>, layer: &mut Vec<El
         list.push(heading(app, k, &title, None, Some(&name)));
         if !app.ui.bots.collapsed.contains(&name) {
             for (child, depth) in children {
-                list.push(item_row(app, k, thread_item(app, child, depth, false), layer));
+                list.push(item_row(
+                    app,
+                    k,
+                    thread_item(app, child, depth, false),
+                    layer,
+                ));
             }
         }
     }
 
     let mut roots: Vec<&&ConversationSummary> = others
         .iter()
-        .filter(|c| {
-            c.parent_id.is_none() && c.normalized_kind() != "section" && label_matches(c)
-        })
+        .filter(|c| c.parent_id.is_none() && c.normalized_kind() != "section" && label_matches(c))
         .collect();
     roots.sort_by(|a, b| {
         (b.id.starts_with("room:"), &b.updated_at).cmp(&(a.id.starts_with("room:"), &a.updated_at))

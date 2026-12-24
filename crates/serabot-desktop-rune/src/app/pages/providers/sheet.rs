@@ -9,7 +9,7 @@ use serabot_desktop::{ProviderStatus, provider_view};
 
 use super::cards;
 use crate::app::pages::integrations::parts::{self, wipe};
-use crate::app::{theme, App, icons};
+use crate::app::{App, icons, theme};
 
 pub fn copy_button(k: &Kit, key: &str, label: &str, value: String) -> El {
     parts::ghost(k, key, label, move |_, tx| tx.copy(value.clone()))

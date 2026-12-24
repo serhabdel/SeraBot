@@ -199,7 +199,6 @@ fn strip_html_tags_removes_style_head_and_formats_tables_and_entities() {
     );
 }
 
-
 #[test]
 fn composer_conversion_escapes_addresses_and_keeps_tags() {
     let (plain, html) = compose_to_body_and_html("Hello\nWorld", false);
@@ -246,7 +245,11 @@ fn signature_builder_and_inline_images() {
     assert_eq!(found.len(), 1);
     let rewritten = apply_signature_image_replacements(
         &html,
-        &[(found[0].val_start, found[0].val_end, "cid:signature-logo@serabot".to_owned())],
+        &[(
+            found[0].val_start,
+            found[0].val_end,
+            "cid:signature-logo@serabot".to_owned(),
+        )],
     );
     assert_eq!(rewritten, "<img src=\"cid:signature-logo@serabot\">");
 }

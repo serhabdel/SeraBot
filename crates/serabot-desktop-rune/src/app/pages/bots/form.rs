@@ -172,7 +172,10 @@ fn identity(app: &App, k: &Kit, bot: &str) -> El {
             s.ui.bots.form.instructions = TextEdit::new(&draft.instructions);
         })
         .child(picture)
-        .child(widgets::muted(k, "The picture is saved as soon as you choose it."))
+        .child(widgets::muted(
+            k,
+            "The picture is saved as soon as you choose it.",
+        ))
         .child(field(k, "Name", name.build(k)));
     if let Some(message) = draft.name_error() {
         body = body.child(error_line(k, &message));
@@ -307,15 +310,16 @@ fn route(app: &App, k: &Kit, over: &mut Vec<El>) -> El {
             let levels = options.thinking_levels(&slot.provider, &slot.model);
             let segments = thinking_segments(&levels, &slot.thinking);
             if !segments.is_empty() {
-                let mut line = row().w_full().gap(4.0).flex_wrap().items_center().child(
-                    text("Thinking")
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base),
-                );
+                let mut line = row()
+                    .w_full()
+                    .gap(4.0)
+                    .flex_wrap()
+                    .items_center()
+                    .child(text("Thinking").font(k.ty.ui_medium).color(k.c.text_base));
                 for segment in segments {
                     let value = segment.value.clone();
                     line = line.child(
-                        Button::new(segment.label.clone())
+                        Button::new(segment.label)
                             .variant(if segment.active {
                                 ButtonVariant::Neutral
                             } else {
@@ -553,7 +557,7 @@ fn memory(app: &App, k: &Kit, bot: &str) -> El {
         .gap(6.0)
         .on_mount(move |s: &mut App, _| {
             if let Some(list) = s.session.state.bot_chats.get(&seed) {
-                s.ui.bots.form.refresh = TextEdit::new(&list.refresh_every_turns.to_string());
+                s.ui.bots.form.refresh = TextEdit::new(list.refresh_every_turns.to_string());
             }
         })
         .child(heading(k, "Memory"))
@@ -670,7 +674,10 @@ fn skills(app: &App, k: &Kit, bot: &str) -> El {
     } else if !needle.is_empty() && addable.is_empty() {
         body = body.child(widgets::muted(k, "No available skills match."));
     }
-    let mut list = col().w_full().max_h(180.0).scroll(rune::ScrollSpec::default());
+    let mut list = col()
+        .w_full()
+        .max_h(180.0)
+        .scroll(rune::ScrollSpec::default());
     for skill in &addable {
         let id = bot.to_owned();
         let mut next = attached.clone();
@@ -876,11 +883,7 @@ fn abilities(app: &App, k: &Kit) -> El {
         }
         if capability.group != group {
             group = capability.group;
-            body = body.child(
-                text(group)
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_muted),
-            );
+            body = body.child(text(group).font(k.ty.small_medium).color(k.c.text_muted));
         }
         let on = is_on(capability, tools);
         body = body.child(
@@ -1231,7 +1234,10 @@ pub(super) fn settings_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
 
     if settings.confirm_close {
         Dialog::alert("save-bot", "Save changes?")
-            .child(widgets::muted(k, "You changed this bot. Save before closing?"))
+            .child(widgets::muted(
+                k,
+                "You changed this bot. Save before closing?",
+            ))
             .footer(
                 row()
                     .w_full()

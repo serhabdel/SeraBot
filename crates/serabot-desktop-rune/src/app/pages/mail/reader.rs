@@ -57,15 +57,13 @@ pub fn pane(s: &App, k: &Kit) -> El {
     } else {
         match &m.selected {
             Some(msg) => message(k, m, msg),
-            None => col()
-                .w_full()
-                .child(widgets::empty(
-                    k,
-                    &icons::CHAT,
-                    "Select a message to read it.",
-                    "Press ? for keyboard shortcuts.",
-                    None,
-                )),
+            None => col().w_full().child(widgets::empty(
+                k,
+                &icons::CHAT,
+                "Select a message to read it.",
+                "Press ? for keyboard shortcuts.",
+                None,
+            )),
         }
     };
     let key = match &m.selected {
@@ -137,7 +135,6 @@ fn message(k: &Kit, m: &State, msg: &MailMessageInfo) -> El {
     let avatar = col()
         .w(36.0)
         .h(36.0)
-        
         .items_center()
         .justify_center()
         .radius(18.0)
@@ -268,9 +265,7 @@ fn toolbar(k: &Kit, m: &State, msg: &MailMessageInfo) -> El {
                 if unread { "Mark read" } else { "Mark unread" },
                 "Read or unread (u)",
             )
-            .on_press(move |s: &mut App| {
-                actions::set_flags(s, vec![uid], Some(unread), None, None)
-            })
+            .on_press(move |s: &mut App| actions::set_flags(s, vec![uid], Some(unread), None, None))
             .build(k),
         )
         .child(
@@ -334,14 +329,10 @@ fn ask_strip(k: &Kit) -> El {
                 .build(k),
         );
     }
-    col()
-        .w_full()
-        .gap(6.0)
-        .child(buttons)
-        .child(widgets::muted(
-            k,
-            "Opens a chat with the message filled in. Nothing is sent until you press Send.",
-        ))
+    col().w_full().gap(6.0).child(buttons).child(widgets::muted(
+        k,
+        "Opens a chat with the message filled in. Nothing is sent until you press Send.",
+    ))
 }
 
 /// The mailing list banner. A link opens only when pressed, and a request is

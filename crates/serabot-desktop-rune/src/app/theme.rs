@@ -11,9 +11,17 @@ fn c(value: &str) -> Color {
 
 pub fn kit(dark: bool) -> Kit {
     let seed = if dark {
-        PaletteSeed { bg: c("#0e0d14"), fg: c("#f2f2f5"), accent: c("#7352e8") }
+        PaletteSeed {
+            bg: c("#0e0d14"),
+            fg: c("#f2f2f5"),
+            accent: c("#7352e8"),
+        }
     } else {
-        PaletteSeed { bg: c("#f6f5fb"), fg: c("#1a1a24"), accent: c("#6d3fe0") }
+        PaletteSeed {
+            bg: c("#f6f5fb"),
+            fg: c("#1a1a24"),
+            accent: c("#6d3fe0"),
+        }
     };
     let mut k = Kit::from_palette(seed);
     let p = &mut k.c;
@@ -36,7 +44,13 @@ pub fn kit(dark: bool) -> Kit {
         p.success.fg = c("#137a2a");
         p.warning.fg = c("#9a4a00");
     }
-    k.radius = Radius { xs: 4.0, sm: 6.0, md: 10.0, lg: 14.0, xl: 20.0 };
+    k.radius = Radius {
+        xs: 4.0,
+        sm: 6.0,
+        md: 10.0,
+        lg: 14.0,
+        xl: 20.0,
+    };
     // The Dioxus app reads at 14-15 px; the kit's defaults are 13.
     k.ty.ui = TextStyle::new(14.0, 400.0).lh(20.0);
     k.ty.ui_medium = TextStyle::new(14.0, 550.0).lh(20.0);

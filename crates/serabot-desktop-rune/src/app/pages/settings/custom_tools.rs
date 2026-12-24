@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use serabot_desktop::{CustomToolRecord, CustomToolSaveBody};
 
-use super::ui::{self, Tone};
 use super::Confirm;
+use super::ui::{self, Tone};
 use crate::app::App;
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"input":{"type":"string"}}}"#;
@@ -136,9 +136,10 @@ fn build_body(form: &Forms) -> Result<(String, CustomToolSaveBody), &'static str
         .parse()
         .map_err(|_| "Timeout must be a whole number of seconds.")?;
     let config = if form.http {
-        let headers: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(form.headers.text.trim())
-                .map_err(|_| "Headers must be JSON with text values, like {\"Accept\": \"*/*\"}.")?;
+        let headers: std::collections::BTreeMap<String, String> = serde_json::from_str(
+            form.headers.text.trim(),
+        )
+        .map_err(|_| "Headers must be JSON with text values, like {\"Accept\": \"*/*\"}.")?;
         json!({
             "method": METHODS[form.method.min(4)],
             "url_template": form.url.text.trim(),
@@ -262,9 +263,13 @@ fn editor(app: &App, k: &Kit, busy: bool, result: Option<&str>) -> El {
         }))
     };
     body = body
-        .child(ui::field(k, "Tool name", &form.name, "Look up an item", |s| {
-            &mut s.ui.settings.tools.custom.name
-        }))
+        .child(ui::field(
+            k,
+            "Tool name",
+            &form.name,
+            "Look up an item",
+            |s| &mut s.ui.settings.tools.custom.name,
+        ))
         .child(ui::choices(
             k,
             "tool-kind",
@@ -281,9 +286,14 @@ fn editor(app: &App, k: &Kit, busy: bool, result: Option<&str>) -> El {
             form.read_only,
             |s| forms(s).read_only = !forms(s).read_only,
         ))
-        .child(ui::toggle(k, "tool-enabled", "Enabled", "", form.enabled, |s| {
-            forms(s).enabled = !forms(s).enabled
-        }))
+        .child(ui::toggle(
+            k,
+            "tool-enabled",
+            "Enabled",
+            "",
+            form.enabled,
+            |s| forms(s).enabled = !forms(s).enabled,
+        ))
         .child(ui::field(
             k,
             "What the tool does",
@@ -291,9 +301,13 @@ fn editor(app: &App, k: &Kit, busy: bool, result: Option<&str>) -> El {
             "Bots read this to decide when to use it",
             |s| &mut s.ui.settings.tools.custom.description,
         ))
-        .child(ui::area(k, "Parameters (JSON schema)", &form.schema, 3, |s| {
-            &mut s.ui.settings.tools.custom.schema
-        }));
+        .child(ui::area(
+            k,
+            "Parameters (JSON schema)",
+            &form.schema,
+            3,
+            |s| &mut s.ui.settings.tools.custom.schema,
+        ));
     body = if form.http {
         body.child(ui::choices(
             k,
@@ -325,9 +339,13 @@ fn editor(app: &App, k: &Kit, busy: bool, result: Option<&str>) -> El {
         ))
     };
     body = body
-        .child(ui::field(k, "Timeout in seconds", &form.timeout, "30", |s| {
-            &mut s.ui.settings.tools.custom.timeout
-        }))
+        .child(ui::field(
+            k,
+            "Timeout in seconds",
+            &form.timeout,
+            "30",
+            |s| &mut s.ui.settings.tools.custom.timeout,
+        ))
         .child(ui::actions(vec![
             ui::button(
                 k,
@@ -340,9 +358,13 @@ fn editor(app: &App, k: &Kit, busy: bool, result: Option<&str>) -> El {
         ]));
     if editing {
         body = body
-            .child(ui::area(k, "Test arguments (JSON)", &form.test_args, 2, |s| {
-                &mut s.ui.settings.tools.custom.test_args
-            }))
+            .child(ui::area(
+                k,
+                "Test arguments (JSON)",
+                &form.test_args,
+                2,
+                |s| &mut s.ui.settings.tools.custom.test_args,
+            ))
             .child(ui::actions(vec![ui::button(
                 k,
                 "Run Test",

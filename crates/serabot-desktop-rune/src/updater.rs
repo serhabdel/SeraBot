@@ -311,7 +311,10 @@ impl Updater {
             return None;
         }
         let client = Client::builder()
-            .user_agent(format!("serabot-desktop-rune/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!(
+                "serabot-desktop-rune/{}",
+                env!("CARGO_PKG_VERSION")
+            ))
             .connect_timeout(Duration::from_secs(10))
             .timeout(API_TIMEOUT)
             // Release assets redirect to GitHub's CDN; never follow a hop
@@ -899,7 +902,11 @@ mod tests {
     fn clear_downloads_removes_only_regenerable_files() {
         let dir = temp_dir("clear");
         fs::write(dir.join("serabot-desktop-rune-1.2.3.exe"), vec![0u8; 100]).unwrap();
-        fs::write(dir.join("serabot-desktop-rune-1.2.4.exe.part"), vec![0u8; 50]).unwrap();
+        fs::write(
+            dir.join("serabot-desktop-rune-1.2.4.exe.part"),
+            vec![0u8; 50],
+        )
+        .unwrap();
         fs::write(dir.join(CACHE_FILE), b"{}").unwrap();
         fs::write(dir.join("update.log"), b"keep me").unwrap();
         fs::write(dir.join("notes.txt"), b"keep me too").unwrap();
@@ -973,8 +980,9 @@ mod tests {
 
     #[test]
     fn helper_script_waits_moves_restarts_and_logs() {
-        let new_exe =
-            Path::new(r"C:\Users\owner\AppData\Local\SeraBot\updates\serabot-desktop-rune-9.9.9.exe");
+        let new_exe = Path::new(
+            r"C:\Users\owner\AppData\Local\SeraBot\updates\serabot-desktop-rune-9.9.9.exe",
+        );
         let current = Path::new(r"C:\Program Files\SeraBot\serabot-desktop.exe");
         let log = Path::new(r"C:\Users\owner\AppData\Local\SeraBot\updates\update.log");
         let script = helper_script(4242, new_exe, current, log);

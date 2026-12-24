@@ -27,11 +27,6 @@ pub struct Citation {
 }
 
 impl Citation {
-    #[cfg(test)]
-    pub fn handle(&self) -> (&str, i64) {
-        (&self.doc_id, self.chunk_idx)
-    }
-
     pub fn answered(doc_id: &str, chunk_idx: i64, answer: Result<DocumentChunk, String>) -> Self {
         Self {
             doc_id: doc_id.to_owned(),
@@ -94,7 +89,11 @@ pub fn unfold_notes(source: &str, quoted: bool, streaming: bool) -> String {
                 let end = close.map_or(lines.len(), |close| at + 1 + close);
                 out.push(String::new());
                 for note in &lines[at + 1..end] {
-                    out.push(if quoted { format!("> {note}  ") } else { (*note).to_owned() });
+                    out.push(if quoted {
+                        format!("> {note}  ")
+                    } else {
+                        (*note).to_owned()
+                    });
                 }
                 out.push(String::new());
                 at = end + 1;
@@ -126,7 +125,13 @@ fn framed(k: &Kit, message: &str, copied: Option<&str>, body: El, frame: &CodeFr
     // A block still arriving would copy as a broken snippet.
     if !frame.open {
         let done = copied == Some(key.as_str());
-        head = head.child(copy_pill(k, done, key, "Copy code", frame.source.to_owned()));
+        head = head.child(copy_pill(
+            k,
+            done,
+            key,
+            "Copy code",
+            frame.source.to_owned(),
+        ));
     }
     col()
         .w_full()
@@ -142,7 +147,11 @@ fn framed(k: &Kit, message: &str, copied: Option<&str>, body: El, frame: &CodeFr
 fn copy_pill(k: &Kit, done: bool, key: String, label: &str, value: String) -> El {
     let flag = key.clone();
     Button::new(if done { "Copied" } else { "Copy" })
-        .help(if done { "Copied".to_owned() } else { label.to_owned() })
+        .help(if done {
+            "Copied".to_owned()
+        } else {
+            label.to_owned()
+        })
         .variant(ButtonVariant::Ghost)
         .icon(if done { &icons::CHECK } else { &icons::COPY })
         .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -185,7 +194,9 @@ pub fn view(s: &App, k: &Kit, id: &str, source: &str, streaming: bool, find: &st
     let frames = {
         let (k, id) = (k.clone(), id.to_owned());
         let marks: Rc<Option<String>> = Rc::new(copied.clone());
-        move |body: El, frame: &CodeFrame<'_>| framed(&k, &id, marks.as_ref().as_deref(), body, frame)
+        move |body: El, frame: &CodeFrame<'_>| {
+            framed(&k, &id, marks.as_ref().as_deref(), body, frame)
+        }
     };
     let (chip_bg, chip_fg) = (k.c.layer_02, k.c.text_accent);
     let mut markdown = Markdown::new(source)
@@ -203,7 +214,11 @@ pub fn view(s: &App, k: &Kit, id: &str, source: &str, streaming: bool, find: &st
         .link_pill(move |target| {
             target.starts_with(CITE).then(|| {
                 (
-                    PillStyle::new().bg(chip_bg).fg(chip_fg).radius(6.0).pad_x(6.0),
+                    PillStyle::new()
+                        .bg(chip_bg)
+                        .fg(chip_fg)
+                        .radius(6.0)
+                        .pad_x(6.0),
                     None,
                 )
             })
@@ -252,8 +267,9 @@ fn open_citation(s: &mut App, doc_id: String, chunk_idx: i64) {
             *reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
         });
     if spawned.is_err() {
-        *answer.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(Err("The source could not be requested. Try again.".to_owned()));
+        *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(Err(
+            "The source could not be requested. Try again.".to_owned(),
+        ));
     }
 }
 
@@ -299,25 +315,26 @@ pub fn citation_overlay(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>)
 }
 
 fn passage(k: &Kit, chunk: &DocumentChunk) -> El {
-    let mut body = col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            col()
-                .w_full()
-                .gap(2.0)
-                .child(para(chunk.document_title.clone(), k.ty.body_medium, k.c.text_base))
-                .child(para(
-                    format!(
-                        "Page {} · passage {} of {}",
-                        chunk.page,
-                        chunk.chunk_idx + 1,
-                        chunk.total_chunks
-                    ),
-                    k.ty.small,
-                    k.c.text_muted,
-                )),
-        );
+    let mut body = col().w_full().gap(12.0).child(
+        col()
+            .w_full()
+            .gap(2.0)
+            .child(para(
+                chunk.document_title.clone(),
+                k.ty.body_medium,
+                k.c.text_base,
+            ))
+            .child(para(
+                format!(
+                    "Page {} · passage {} of {}",
+                    chunk.page,
+                    chunk.chunk_idx + 1,
+                    chunk.total_chunks
+                ),
+                k.ty.small,
+                k.c.text_muted,
+            )),
+    );
     if !chunk.preceding_text.trim().is_empty() {
         body = body.child(para(chunk.preceding_text.clone(), k.ty.ui, k.c.text_faint));
     }
@@ -333,5 +350,9 @@ fn passage(k: &Kit, chunk: &DocumentChunk) -> El {
         body = body.child(para(chunk.following_text.clone(), k.ty.ui, k.c.text_faint));
     }
     let hash: String = chunk.document_sha256.chars().take(12).collect();
-    body.child(line(format!("File fingerprint {hash}"), k.ty.small, k.c.text_faint))
+    body.child(line(
+        format!("File fingerprint {hash}"),
+        k.ty.small,
+        k.c.text_faint,
+    ))
 }

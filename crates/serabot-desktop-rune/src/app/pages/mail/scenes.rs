@@ -196,15 +196,14 @@ pub fn open(app: &mut App) {
 }
 
 fn report() -> MailDeliverabilityReport {
-    let check = |label: &str, status: &str, detail: &str, fix: Option<&str>| {
-        MailDeliverabilityCheckItem {
+    let check =
+        |label: &str, status: &str, detail: &str, fix: Option<&str>| MailDeliverabilityCheckItem {
             label: label.into(),
             status: status.into(),
             detail: detail.into(),
             fix: fix.map(str::to_owned),
             ..Default::default()
-        }
-    };
+        };
     MailDeliverabilityReport {
         domain: "example.invalid".into(),
         score: 72,

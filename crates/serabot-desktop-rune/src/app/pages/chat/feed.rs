@@ -128,12 +128,21 @@ fn draw(s: &App, k: &Kit, entry: &Row) -> El {
 
 fn older(s: &App, k: &Kit) -> El {
     let state = &s.session.state;
-    let body = row().w_full().justify_center().items_center().gap(8.0).min_h(36.0);
+    let body = row()
+        .w_full()
+        .justify_center()
+        .items_center()
+        .gap(8.0)
+        .min_h(36.0);
     if state.older_loading {
         return body
             .role("status")
             .child(Spinner::new().size(14.0).build(k))
-            .child(line("Loading earlier messages…", k.ty.small, k.c.text_muted));
+            .child(line(
+                "Loading earlier messages…",
+                k.ty.small,
+                k.c.text_muted,
+            ));
     }
     let failed = state.older_error.is_some();
     let mut body = body.flex_wrap();
@@ -142,7 +151,11 @@ fn older(s: &App, k: &Kit) -> El {
     }
     body.child(button(
         k,
-        if failed { "Try again" } else { "Load earlier messages" },
+        if failed {
+            "Try again"
+        } else {
+            "Load earlier messages"
+        },
         ButtonVariant::Ghost,
         |s| s.session.load_older_messages(),
     ))
@@ -225,10 +238,15 @@ fn empty(s: &App, k: &Kit) -> El {
         .gap(8.0)
         .child(helpers::avatar(
             k,
-            &bot.as_deref().map_or_else(|| "S".to_owned(), |id| session.bot_avatar(id)),
+            &bot.as_deref()
+                .map_or_else(|| "S".to_owned(), |id| session.bot_avatar(id)),
             44.0,
         ))
-        .child(para(format!("Chat with {name}"), crate::app::theme::SECTION_TITLE, k.c.text_base));
+        .child(para(
+            format!("Chat with {name}"),
+            crate::app::theme::SECTION_TITLE,
+            k.c.text_base,
+        ));
     if !accepts {
         return centred_page(body.child(para(
             "This conversation is read-only. Open a bot's chat to send a message.",

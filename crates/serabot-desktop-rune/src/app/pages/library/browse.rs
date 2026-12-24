@@ -152,23 +152,21 @@ fn toolbar(s: &App, k: &Kit) -> El {
                 .on_pick(|s: &mut App, i, _| set_mode(s, i == 1))
                 .build(k),
         );
-    let mut second = row()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(8.0)
-        .child(
-            SegmentedControl::new(&kinds, KindFilter::ALL.iter().position(|o| *o == state.kind))
-                .key("library-kind")
-                .label("Kind of file")
-                .fit()
-                .as_tabs()
-                .on_pick(|s: &mut App, i, _| {
-                    s.ui.library.kind = KindFilter::ALL[i];
-                    s.ui.library.shown = PAGE;
-                })
-                .build(k),
-        );
+    let mut second = row().w_full().flex_wrap().items_center().gap(8.0).child(
+        SegmentedControl::new(
+            &kinds,
+            KindFilter::ALL.iter().position(|o| *o == state.kind),
+        )
+        .key("library-kind")
+        .label("Kind of file")
+        .fit()
+        .as_tabs()
+        .on_pick(|s: &mut App, i, _| {
+            s.ui.library.kind = KindFilter::ALL[i];
+            s.ui.library.shown = PAGE;
+        })
+        .build(k),
+    );
     for (i, date) in DateFilter::ALL.into_iter().enumerate() {
         second = second.child(chip(
             k,
@@ -225,7 +223,11 @@ fn tag_names(state: &State, id: &str) -> Vec<String> {
 }
 
 fn origin(item: &LibraryItem) -> &'static str {
-    if item.generated() { "Made by bots" } else { "Uploaded" }
+    if item.generated() {
+        "Made by bots"
+    } else {
+        "Uploaded"
+    }
 }
 
 fn badge_text(item: &LibraryItem) -> String {
@@ -319,12 +321,7 @@ fn list_row(k: &Kit, state: &State, item: &LibraryItem) -> El {
                         .color(k.c.text_base)
                         .truncate(),
                 )
-                .child(
-                    text(meta)
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .truncate(),
-                ),
+                .child(text(meta).font(k.ty.small).color(k.c.text_muted).truncate()),
         );
     let id = item.id.clone();
     row()

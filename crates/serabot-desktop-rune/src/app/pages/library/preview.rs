@@ -309,7 +309,11 @@ fn cell(k: &Kit, value: &str, strong: bool, right: bool) -> El {
     }
     body.child(
         text(value.to_owned())
-            .font(if strong { k.ty.small_medium } else { k.ty.small })
+            .font(if strong {
+                k.ty.small_medium
+            } else {
+                k.ty.small
+            })
             .color(k.c.text_base)
             .truncate()
             .min_w(0.0),
@@ -491,15 +495,7 @@ pub fn slide(
 
 /// The body of a loaded preview. `page` is the slide or sheet picked, `raw`
 /// asks for the plain text instead of the rendered form.
-pub fn body(
-    k: &Kit,
-    doc: &Doc,
-    page: usize,
-    raw: bool,
-    zoom: f32,
-    width: f32,
-    height: f32,
-) -> El {
+pub fn body(k: &Kit, doc: &Doc, page: usize, raw: bool, zoom: f32, width: f32, height: f32) -> El {
     if raw {
         let value = if doc.text.is_empty() {
             "No extracted text available.".to_owned()

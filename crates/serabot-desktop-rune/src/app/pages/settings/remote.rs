@@ -9,8 +9,9 @@ use serabot_desktop::usage_insights::BudgetEnvelope;
 use serabot_desktop::worker::Credentials;
 use serabot_desktop::{
     AdminGrant, ApiClient, AuditEntry, BoundaryDryRunReport, BoundaryRuleRecord, CircleUser,
-    CustomToolRecord, InvitesDirectory, PromptTemplate, PythonWorkspaceStatus, SafetyEvalCaseRecord,
-    SafetyEvalSuiteReportRecord, SkillProposalRecord, TriageFeedRecord, WaitReplyTrackerRecord,
+    CustomToolRecord, InvitesDirectory, PromptTemplate, PythonWorkspaceStatus,
+    SafetyEvalCaseRecord, SafetyEvalSuiteReportRecord, SkillProposalRecord, TriageFeedRecord,
+    WaitReplyTrackerRecord,
 };
 
 pub const NOT_SIGNED_IN: &str = "You are not signed in. Sign in and try again.";

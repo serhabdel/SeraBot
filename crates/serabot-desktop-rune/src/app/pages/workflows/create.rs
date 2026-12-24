@@ -238,34 +238,23 @@ fn menu_button(k: &Kit, label: String, key: &str) -> El {
         .key(key.to_owned())
 }
 
-pub(super) fn dialog(
-    s: &App,
-    k: &Kit,
-    f: &Form,
-    data: &remote::Data,
-    layer: &mut Vec<El>,
-) {
+pub(super) fn dialog(s: &App, k: &Kit, f: &Form, data: &remote::Data, layer: &mut Vec<El>) {
     let mut menus = Vec::new();
-    let mut body = col()
-        .w_full()
-        .gap(12.0)
-        .px(16.0)
-        .py(8.0)
-        .child(
-            SegmentedControl::new(
-                &["Scheduled routine", "RSS feed source"],
-                Some(usize::from(f.feed)),
-            )
-            .key("create-kind")
-            .label("Automation type")
-            .fit()
-            .on_pick(|s: &mut App, i, _| {
-                let f = form(s);
-                f.feed = i == 1;
-                f.error = None;
-            })
-            .build(k),
-        );
+    let mut body = col().w_full().gap(12.0).px(16.0).py(8.0).child(
+        SegmentedControl::new(
+            &["Scheduled routine", "RSS feed source"],
+            Some(usize::from(f.feed)),
+        )
+        .key("create-kind")
+        .label("Automation type")
+        .fit()
+        .on_pick(|s: &mut App, i, _| {
+            let f = form(s);
+            f.feed = i == 1;
+            f.error = None;
+        })
+        .build(k),
+    );
     body = if f.feed {
         feed_fields(k, f, body)
     } else {
@@ -345,15 +334,13 @@ fn routine_fields(s: &App, k: &Kit, f: &Form, mut body: El, menus: &mut Vec<El>)
             (slot, label)
         }));
     for (value, label) in choices {
-        menu = menu.item(
-            MenuItem::new(label)
-                .radio(f.slot == value)
-                .on_select(move |s: &mut App| {
-                    let f = form(s);
-                    f.slot = value.clone();
-                    f.error = None;
-                }),
-        );
+        menu = menu.item(MenuItem::new(label).radio(f.slot == value).on_select(
+            move |s: &mut App| {
+                let f = form(s);
+                f.slot = value.clone();
+                f.error = None;
+            },
+        ));
     }
     body = body.child(labelled(k, "Routine type", menu.build(k, menus), ""));
 
@@ -453,7 +440,12 @@ fn routine_fields(s: &App, k: &Kit, f: &Form, mut body: El, menus: &mut Vec<El>)
                     .key(format!("day-{code}")),
             );
         }
-        body = body.child(labelled(k, "Days of the week", days, "Highlighted days run."));
+        body = body.child(labelled(
+            k,
+            "Days of the week",
+            days,
+            "Highlighted days run.",
+        ));
     }
 
     let time_field = if custom && f.cadence == "interval" {

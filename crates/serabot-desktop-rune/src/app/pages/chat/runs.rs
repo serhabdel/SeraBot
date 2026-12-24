@@ -23,13 +23,22 @@ pub fn panels(s: &App, k: &Kit) -> Vec<El> {
 fn plan(s: &App, k: &Kit) -> Option<El> {
     let plan: &ChatPlan = s.session.state.plan.as_ref()?;
     let open = room(s).open.contains("plan");
-    let title = format!("Plan: {} ({})", helpers::preview(&plan.goal, 60), plan.progress());
+    let title = format!(
+        "Plan: {} ({})",
+        helpers::preview(&plan.goal, 60),
+        plan.progress()
+    );
     let mut body = col()
         .key("plan")
         .w_full()
         .child(disclosure(k, &title, open, |s| toggle_open(s, "plan")));
     if open {
-        let mut list = col().w_full().gap(4.0).pl(8.0).role("list").label("Plan steps");
+        let mut list = col()
+            .w_full()
+            .gap(4.0)
+            .pl(8.0)
+            .role("list")
+            .label("Plan steps");
         for (index, item) in plan.items.iter().enumerate() {
             let (icon, ink, word) = match item.status {
                 ItemStatus::Done => (&icons::CHECK, k.c.success.fg, "Done"),
@@ -143,7 +152,10 @@ fn runs_panel(s: &App, k: &Kit) -> Option<El> {
     if lines.is_empty() && hold.is_none() {
         return None;
     }
-    let (active, failed) = (runs::active_count(&board.rows), runs::needs_attention(&board.rows));
+    let (active, failed) = (
+        runs::active_count(&board.rows),
+        runs::needs_attention(&board.rows),
+    );
     let mut title = "Runs".to_owned();
     let mut facts = Vec::new();
     if active > 0 {
@@ -175,10 +187,20 @@ fn runs_panel(s: &App, k: &Kit) -> Option<El> {
         );
     }
     if open {
-        let mut list = col().w_full().pl(8.0).role("list").label("Runs handed to other bots");
+        let mut list = col()
+            .w_full()
+            .pl(8.0)
+            .role("list")
+            .label("Runs handed to other bots");
         for entry in &lines {
             list = list.child(match entry {
-                TreeLine::Group { key, label, open, depth, .. } => {
+                TreeLine::Group {
+                    key,
+                    label,
+                    open,
+                    depth,
+                    ..
+                } => {
                     let toggle = key.clone();
                     disclosure(k, label, *open, move |s| {
                         s.session.toggle_run_group(toggle.clone());
@@ -218,7 +240,12 @@ fn run(s: &App, k: &Kit, run: &RunRow, depth: u8, now: i64) -> El {
         line(name.clone(), k.ty.ui, k.c.text_base)
     });
     who = who.child(badge(k, run.chip.label(), chip_variant(kind)));
-    let mut head = row().w_full().min_h(36.0).items_center().gap(8.0).child(who);
+    let mut head = row()
+        .w_full()
+        .min_h(36.0)
+        .items_center()
+        .gap(8.0)
+        .child(who);
     if run.can_stop() {
         let id = run.id.clone();
         head = head.child(

@@ -126,16 +126,21 @@ pub(super) fn picker(
     let on_choose = std::rc::Rc::new(on_choose);
     let select = Select::options(key.to_owned(), options)
         .current(Some(current))
-        .open_state(open, access(move |s: &mut App| {
-            s.ui.bots.selects.entry(owned.clone()).or_default()
-        }))
+        .open_state(
+            open,
+            access(move |s: &mut App| s.ui.bots.selects.entry(owned.clone()).or_default()),
+        )
         .on_choose(move |s: &mut App, id: &str, _: &mut Tx| (*on_choose)(s, id))
         .disabled(disabled)
         .build(k, over);
     col()
         .w_full()
         .gap(4.0)
-        .child(text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(
+            text(label.to_owned())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
         .child(select)
 }
 
@@ -183,9 +188,10 @@ fn load_health(app: &mut App) {
     let Some(credentials) = app.session.credentials.clone() else {
         return;
     };
-    app.ui.bots.health.start("7", move || {
-        bot_health_view::fetch(&credentials, 7)
-    });
+    app.ui
+        .bots
+        .health
+        .start("7", move || bot_health_view::fetch(&credentials, 7));
 }
 
 /// Bot dialogs. Drawn over whichever section is open, because settings and
@@ -198,6 +204,8 @@ pub fn overlays(app: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) {
 }
 
 /// The bot management view: list, create, edit, health and library.
+/// Not wired into the shell yet: there is no `Section::Bots` (docs/wip-0.75.5.md).
+#[allow(dead_code)]
 pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
     app.ui.bots.health.keep_awake(cx);
     let session = &app.session;
@@ -267,12 +275,7 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
                     .color(k.c.text_base)
                     .truncate(),
             )
-            .child(
-                text(detail)
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap(),
-            );
+            .child(text(detail).font(k.ty.small).color(k.c.text_muted).wrap());
         if let Some(entry) = entry.filter(|entry| entry.needs_attention) {
             copy = copy.child(
                 text(format!(
@@ -316,12 +319,14 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
         _ => {}
     }
     blocks.push(list);
-    blocks.push(el().child(
-        Button::new("Open the library")
-            .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut App| s.session.open_section(Section::Library))
-            .build(k),
-    ));
+    blocks.push(
+        el().child(
+            Button::new("Open the library")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut App| s.session.open_section(Section::Library))
+                .build(k),
+        ),
+    );
     widgets::page_with(
         k,
         "Bots",
@@ -345,7 +350,12 @@ pub(super) fn seed(app: &mut App) {
     state.listed_bots = vec![
         bot("main", "Sera", "orchestrator", true),
         bot("researcher", "Researcher", "specialist", true),
-        bot("planner", "Planner with a rather long display name", "specialist", true),
+        bot(
+            "planner",
+            "Planner with a rather long display name",
+            "specialist",
+            true,
+        ),
         bot("archivist", "Archivist", "specialist", false),
     ];
     let chat = |id: &str, kind: &str, title: &str, unread: i64, text: &str| {
@@ -360,9 +370,27 @@ pub(super) fn seed(app: &mut App) {
     };
     state.conversations = vec![
         chat("dir:main", "direct", "Sera", 0, "Your week is planned."),
-        chat("dir:researcher", "direct", "Researcher", 3, "I found two sources."),
-        chat("room:launch", "room", "Launch team", 1, "The draft is ready to read."),
-        chat("group:demo", "group", "Demo folder", 0, "Notes from the last review."),
+        chat(
+            "dir:researcher",
+            "direct",
+            "Researcher",
+            3,
+            "I found two sources.",
+        ),
+        chat(
+            "room:launch",
+            "room",
+            "Launch team",
+            1,
+            "The draft is ready to read.",
+        ),
+        chat(
+            "group:demo",
+            "group",
+            "Demo folder",
+            0,
+            "Notes from the last review.",
+        ),
     ];
     state.conversations_loaded = true;
     state.bot_chats.insert(

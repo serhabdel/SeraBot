@@ -65,7 +65,11 @@ fn rail_item(app: &App, k: &Kit, section: Section) -> El {
         .radius(k.radius.md)
         .center()
         .gap(4.0)
-        .fill(if on { k.c.layer_02 } else { rune::Color::TRANSPARENT })
+        .fill(if on {
+            k.c.layer_02
+        } else {
+            rune::Color::TRANSPARENT
+        })
         .hover_fill(k.c.hover)
         .on_press(move |s: &mut App| s.session.open_section(section))
         .child(rune::icon(section_icon(section), 20.0).color(ink))
