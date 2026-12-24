@@ -3371,6 +3371,511 @@ fn default_link_selector() -> String {
     "a[href]".into()
 }
 
+/// WhatsApp as a linked device of a member's own (spare) number
+/// (`docs/specs/whatsapp-linked-device.md`). Off by default: the client is
+/// unofficial and the number can be banned.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WhatsappLinkConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Folder for the per-member session stores. Must be writable by the
+    /// service (under `ProtectSystem=strict`, only `/var/lib/serabot` is).
+    #[serde(default = "default_whatsapp_link_dir")]
+    pub dir: String,
+    /// The bot that answers WhatsApp messages.
+    #[serde(default = "default_whatsapp_link_bot")]
+    pub bot: String,
+    /// Largest voice note or file downloaded from WhatsApp.
+    #[serde(default = "default_whatsapp_link_max_bytes")]
+    pub max_media_bytes: u64,
+    /// Messages sent per chat per minute, at most.
+    #[serde(default = "default_whatsapp_link_rate")]
+    pub sends_per_minute: u32,
+    /// Messages sent per member per day, at most (0.63).
+    #[serde(default = "default_whatsapp_link_daily")]
+    pub sends_per_day: u32,
+    /// Operating system shown in WhatsApp's Linked devices list (0.63). Set
+    /// at pairing only: sign out and link again to change it.
+    #[serde(default = "default_whatsapp_link_os")]
+    pub device_os: String,
+    /// Seconds without WhatsApp activity before the linked device shows
+    /// "offline" again (0.66). It stays connected, so new messages still
+    /// arrive at once. 0 keeps it "online" all the time.
+    #[serde(default = "default_whatsapp_link_idle")]
+    pub presence_idle_secs: u64,
+}
+
+/// `[ops]` (0.68): alerts to members on Telegram or WhatsApp, and the
+/// scheduled encrypted database backup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpsConfig {
+    #[serde(default = "default_true")]
+    pub alerts_enabled: bool,
+    /// Owner alert when the data disk is this full (percent).
+    #[serde(default = "default_ops_disk")]
+    pub disk_alert_percent: u8,
+    /// Owner alert when the server's memory is this full (percent).
+    #[serde(default = "default_ops_memory")]
+    pub memory_alert_percent: u8,
+    /// Alert a member when one model fails over this often in 15 minutes.
+    #[serde(default = "default_ops_failovers")]
+    pub failover_alert_count: u32,
+    /// The same alert is sent at most once per this many minutes.
+    #[serde(default = "default_ops_cooldown")]
+    pub alert_cooldown_mins: u32,
+    #[serde(default = "default_true")]
+    pub backup_enabled: bool,
+    /// Hour of the day (UTC) for the daily backup.
+    #[serde(default = "default_ops_backup_hour")]
+    pub backup_hour_utc: u8,
+    /// Backups kept in the backup folder; older ones are removed.
+    #[serde(default = "default_ops_backup_keep")]
+    pub backup_keep: u32,
+    /// Folder for encrypted backups (relative to the config directory).
+    #[serde(default = "default_ops_backup_dir")]
+    pub backup_dir: String,
+    /// Also copy each backup to the owner's OneDrive when it is connected.
+    #[serde(default = "default_true")]
+    pub backup_onedrive: bool,
+    /// OneDrive subfolder (under the OneDrive base folder) for backups.
+    #[serde(default = "default_ops_backup_folder")]
+    pub backup_onedrive_folder: String,
+    /// Weekly digest (0.69): day (1 = Monday … 7 = Sunday) and hour (UTC).
+    #[serde(default = "default_true")]
+    pub digest_enabled: bool,
+    #[serde(default = "default_ops_digest_weekday")]
+    pub digest_weekday: u8,
+    #[serde(default = "default_ops_digest_hour")]
+    pub digest_hour_utc: u8,
+    /// Morning brief (0.70): default hour (UTC); a member can pick their own.
+    #[serde(default = "default_true")]
+    pub brief_enabled: bool,
+    #[serde(default = "default_ops_brief_hour")]
+    pub brief_hour_utc: u8,
+    /// Email triage (0.70): default hour (UTC) for members who opt in.
+    #[serde(default = "default_true")]
+    pub triage_enabled: bool,
+    #[serde(default = "default_ops_triage_hour")]
+    pub triage_hour_utc: u8,
+    /// Weekly memory review (0.70): day (1 = Monday … 7 = Sunday) and hour (UTC).
+    #[serde(default = "default_true")]
+    pub memory_review_enabled: bool,
+    #[serde(default = "default_ops_review_weekday")]
+    pub memory_review_weekday: u8,
+    #[serde(default = "default_ops_review_hour")]
+    pub memory_review_hour_utc: u8,
+    /// Nightly safety eval sweep (0.75.4): run each opted-in member's saved
+    /// eval suite once per night; regressions raise an `eval_regression` alert.
+    #[serde(default)]
+    pub eval_sweep_enabled: bool,
+    #[serde(default = "default_ops_eval_sweep_hour")]
+    pub eval_sweep_hour_utc: u8,
+}
+
+impl Default for OpsConfig {
+    fn default() -> Self {
+        Self {
+            alerts_enabled: true,
+            disk_alert_percent: default_ops_disk(),
+            memory_alert_percent: default_ops_memory(),
+            failover_alert_count: default_ops_failovers(),
+            alert_cooldown_mins: default_ops_cooldown(),
+            backup_enabled: true,
+            backup_hour_utc: default_ops_backup_hour(),
+            backup_keep: default_ops_backup_keep(),
+            backup_dir: default_ops_backup_dir(),
+            backup_onedrive: true,
+            backup_onedrive_folder: default_ops_backup_folder(),
+            digest_enabled: true,
+            digest_weekday: default_ops_digest_weekday(),
+            digest_hour_utc: default_ops_digest_hour(),
+            brief_enabled: true,
+            brief_hour_utc: default_ops_brief_hour(),
+            triage_enabled: true,
+            triage_hour_utc: default_ops_triage_hour(),
+            memory_review_enabled: true,
+            memory_review_weekday: default_ops_review_weekday(),
+            memory_review_hour_utc: default_ops_review_hour(),
+            eval_sweep_enabled: false,
+            eval_sweep_hour_utc: default_ops_eval_sweep_hour(),
+        }
+    }
+}
+
+fn default_ops_disk() -> u8 {
+    90
+}
+
+fn default_ops_memory() -> u8 {
+    92
+}
+
+fn default_ops_failovers() -> u32 {
+    3
+}
+
+fn default_ops_cooldown() -> u32 {
+    360
+}
+
+fn default_ops_backup_hour() -> u8 {
+    3
+}
+
+fn default_ops_backup_keep() -> u32 {
+    7
+}
+
+fn default_ops_backup_dir() -> String {
+    "data/backups".into()
+}
+
+fn default_ops_digest_weekday() -> u8 {
+    1
+}
+
+fn default_ops_digest_hour() -> u8 {
+    8
+}
+
+fn default_ops_brief_hour() -> u8 {
+    6
+}
+
+fn default_ops_triage_hour() -> u8 {
+    7
+}
+
+fn default_ops_review_weekday() -> u8 {
+    7
+}
+
+fn default_ops_review_hour() -> u8 {
+    17
+}
+
+fn default_ops_eval_sweep_hour() -> u8 {
+    3
+}
+
+fn default_ops_backup_folder() -> String {
+    "Backups".into()
+}
+
+/// `[library]` (0.74.8): the member's Library — every file a bot made in any
+/// of the member's chats plus the member's own uploads, in one list
+/// (`/v1/library`), optionally mirrored to the member's OneDrive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Mirror every library file to the member's own connected OneDrive.
+    #[serde(default = "default_true")]
+    pub onedrive_mirror: bool,
+    /// OneDrive folder (under the OneDrive base folder) for the mirror.
+    #[serde(default = "default_library_onedrive_folder")]
+    pub onedrive_folder: String,
+}
+
+impl Default for LibraryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            onedrive_mirror: true,
+            onedrive_folder: default_library_onedrive_folder(),
+        }
+    }
+}
+
+fn default_library_onedrive_folder() -> String {
+    "SeraBot Library".into()
+}
+
+impl Default for WhatsappLinkConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dir: default_whatsapp_link_dir(),
+            bot: default_whatsapp_link_bot(),
+            max_media_bytes: default_whatsapp_link_max_bytes(),
+            sends_per_minute: default_whatsapp_link_rate(),
+            sends_per_day: default_whatsapp_link_daily(),
+            device_os: default_whatsapp_link_os(),
+            presence_idle_secs: default_whatsapp_link_idle(),
+        }
+    }
+}
+
+fn default_whatsapp_link_dir() -> String {
+    "data/whatsapp".into()
+}
+
+fn default_whatsapp_link_bot() -> String {
+    "whatsapp".into()
+}
+
+fn default_whatsapp_link_max_bytes() -> u64 {
+    20 * 1024 * 1024
+}
+
+fn default_whatsapp_link_rate() -> u32 {
+    6
+}
+
+fn default_whatsapp_link_daily() -> u32 {
+    100
+}
+
+fn default_whatsapp_link_idle() -> u64 {
+    120
+}
+
+fn default_whatsapp_link_os() -> String {
+    "Windows".into()
+}
+
+/// `[claude_gateway]`: local loopback gateway wrapping the Claude Agent SDK.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaudeGatewayConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_claude_gateway_url")]
+    pub url: String,
+    #[serde(default = "default_claude_gateway_token_secret")]
+    pub token_secret: String,
+    #[serde(default = "default_claude_gateway_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
+    #[serde(default)]
+    pub python_bin: String,
+    #[serde(default)]
+    pub script_path: String,
+    /// Install the gateway's Python packages into a SeraBot-managed venv.
+    /// Ignored when `python_bin` is set.
+    #[serde(default = "default_true")]
+    pub auto_install: bool,
+}
+
+impl Default for ClaudeGatewayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: default_claude_gateway_url(),
+            token_secret: default_claude_gateway_token_secret(),
+            timeout_secs: default_claude_gateway_timeout_secs(),
+            auto_start: true,
+            python_bin: String::new(),
+            script_path: String::new(),
+            auto_install: true,
+        }
+    }
+}
+
+fn default_claude_gateway_url() -> String {
+    "http://127.0.0.1:8791".into()
+}
+
+fn default_claude_gateway_token_secret() -> String {
+    "claude_gateway_token".into()
+}
+
+fn default_claude_gateway_timeout_secs() -> u64 {
+    180
+}
+
+/// `[pdf]`: ReportLab PDF builder & optional LibreOffice headless preview.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfConfig {
+    /// Enable the managed Python ReportLab PDF builder (`pdf_build` rich mode, `pdf_patch`, `include_boxes`).
+    /// Enabled by default in 0.75.0; set `false` to restrict `pdf_build` to pure Rust.
+    #[serde(default = "default_true")]
+    pub reportlab_enabled: bool,
+    /// Automatically create and populate a SeraBot-managed Python venv for ReportLab.
+    #[serde(default = "default_true")]
+    pub reportlab_auto_install: bool,
+    /// Optional explicit Python interpreter for the ReportLab venv/runner.
+    #[serde(default)]
+    pub python_bin: String,
+    /// Hard timeout (seconds) for one ReportLab render, clamped to 10..=180.
+    #[serde(default = "default_pdf_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Use LibreOffice (`soffice --headless`) when installed on the host for
+    /// pixel-accurate DOCX/PPTX/XLSX previews before falling back to Rust.
+    #[serde(default = "default_true")]
+    pub libreoffice_preview: bool,
+    /// Optional explicit path to `soffice` / `libreoffice`.
+    #[serde(default)]
+    pub libreoffice_bin: String,
+}
+
+impl Default for PdfConfig {
+    fn default() -> Self {
+        Self {
+            reportlab_enabled: true,
+            reportlab_auto_install: true,
+            python_bin: String::new(),
+            timeout_secs: default_pdf_timeout_secs(),
+            libreoffice_preview: true,
+            libreoffice_bin: String::new(),
+        }
+    }
+}
+
+impl PdfConfig {
+    pub fn clamped_timeout_secs(&self) -> u64 {
+        self.timeout_secs.clamp(10, 180)
+    }
+}
+
+fn default_pdf_timeout_secs() -> u64 {
+    60
+}
+
+/// `[python]`: managed Python workspace for Office, PDF, chart, data, and custom tools.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PythonConfig {
+    /// Enable `python_run`, `python_packages`, Python custom tools, and `pypdfium2` page rendering.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Automatically provision `<data_dir>/python_workspace/venv` on startup/first call.
+    #[serde(default = "default_true")]
+    pub auto_install: bool,
+    /// Allow bots/members to install additional PyPI wheels via `python_packages` / `packages`.
+    #[serde(default = "default_true")]
+    pub allow_dynamic_packages: bool,
+    /// Enforce `--only-binary=:all:` during dynamic `pip install` so `setup.py` never executes.
+    #[serde(default = "default_true")]
+    pub wheel_only: bool,
+    /// Install a `sys.addaudithook` blocking outbound sockets, subprocesses, and outside writes.
+    #[serde(default = "default_true")]
+    pub block_network: bool,
+    /// Optional explicit system Python 3.10+ interpreter path.
+    #[serde(default)]
+    pub python_bin: String,
+    /// Hard script timeout (seconds), clamped to 10..=300.
+    #[serde(default = "default_python_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Total output directory byte cap per call, clamped to 1 MiB..=100 MiB.
+    #[serde(default = "default_python_max_output_bytes")]
+    pub max_output_bytes: usize,
+    /// Maximum output files collected per call, clamped to 1..=50.
+    #[serde(default = "default_python_max_output_files")]
+    pub max_output_files: usize,
+    /// Maximum stdout/stderr characters kept per call, clamped to 2,000..=128,000.
+    #[serde(default = "default_python_max_stdout_chars")]
+    pub max_stdout_chars: usize,
+}
+
+impl Default for PythonConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_install: true,
+            allow_dynamic_packages: true,
+            wheel_only: true,
+            block_network: true,
+            python_bin: String::new(),
+            timeout_secs: default_python_timeout_secs(),
+            max_output_bytes: default_python_max_output_bytes(),
+            max_output_files: default_python_max_output_files(),
+            max_stdout_chars: default_python_max_stdout_chars(),
+        }
+    }
+}
+
+impl PythonConfig {
+    pub fn clamped_timeout_secs(&self) -> u64 {
+        self.timeout_secs.clamp(10, 300)
+    }
+
+    pub fn clamped_max_output_bytes(&self) -> usize {
+        self.max_output_bytes.clamp(1024 * 1024, 100 * 1024 * 1024)
+    }
+
+    pub fn clamped_max_output_files(&self) -> usize {
+        self.max_output_files.clamp(1, 50)
+    }
+
+    pub fn clamped_max_stdout_chars(&self) -> usize {
+        self.max_stdout_chars.clamp(2_000, 128_000)
+    }
+}
+
+fn default_python_timeout_secs() -> u64 {
+    60
+}
+
+fn default_python_max_output_bytes() -> usize {
+    50 * 1024 * 1024
+}
+
+fn default_python_max_output_files() -> usize {
+    20
+}
+
+fn default_python_max_stdout_chars() -> usize {
+    32_000
+}
+
+pub(crate) fn validate_loopback_gateway_url(value: &str) -> Result<String> {
+    let invalid = || {
+        SeraError::Config(
+            "claude_gateway.url must be a loopback HTTP URL (http://127.0.0.1..., http://[::1]..., or http://localhost...) without credentials, query, or fragment"
+                .into(),
+        )
+    };
+    let trimmed = value.trim();
+    if trimmed != value
+        || trimmed.is_empty()
+        || value.chars().any(char::is_control)
+        || value.contains('\\')
+    {
+        return Err(invalid());
+    }
+    let url = url::Url::parse(trimmed).map_err(|_| invalid())?;
+    if url.scheme() != "http"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    let authority = trimmed
+        .split_once("://")
+        .ok_or_else(invalid)?
+        .1
+        .split(['/', '?', '#'])
+        .next()
+        .ok_or_else(invalid)?;
+    if authority.contains('@') {
+        return Err(invalid());
+    }
+    let is_loopback_authority = authority == "127.0.0.1"
+        || authority.starts_with("127.0.0.1:")
+        || authority == "[::1]"
+        || authority.starts_with("[::1]:")
+        || authority.eq_ignore_ascii_case("localhost")
+        || authority
+            .split_once(':')
+            .is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"));
+    let is_loopback_host = matches!(
+        url.host(),
+        Some(url::Host::Ipv4(ip)) if ip == std::net::Ipv4Addr::LOCALHOST
+    ) || matches!(
+        url.host(),
+        Some(url::Host::Ipv6(ip)) if ip == std::net::Ipv6Addr::LOCALHOST
+    ) || matches!(
+        url.host(),
+        Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case("localhost")
+    );
+    if !is_loopback_authority || !is_loopback_host {
+        return Err(invalid());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4494,509 +4999,4 @@ tasks_per_user_per_day = 500
         assert_eq!(resolved, db_dir.join("whatsapp"));
         assert!(resolved.is_dir());
     }
-}
-
-/// WhatsApp as a linked device of a member's own (spare) number
-/// (`docs/specs/whatsapp-linked-device.md`). Off by default: the client is
-/// unofficial and the number can be banned.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WhatsappLinkConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Folder for the per-member session stores. Must be writable by the
-    /// service (under `ProtectSystem=strict`, only `/var/lib/serabot` is).
-    #[serde(default = "default_whatsapp_link_dir")]
-    pub dir: String,
-    /// The bot that answers WhatsApp messages.
-    #[serde(default = "default_whatsapp_link_bot")]
-    pub bot: String,
-    /// Largest voice note or file downloaded from WhatsApp.
-    #[serde(default = "default_whatsapp_link_max_bytes")]
-    pub max_media_bytes: u64,
-    /// Messages sent per chat per minute, at most.
-    #[serde(default = "default_whatsapp_link_rate")]
-    pub sends_per_minute: u32,
-    /// Messages sent per member per day, at most (0.63).
-    #[serde(default = "default_whatsapp_link_daily")]
-    pub sends_per_day: u32,
-    /// Operating system shown in WhatsApp's Linked devices list (0.63). Set
-    /// at pairing only: sign out and link again to change it.
-    #[serde(default = "default_whatsapp_link_os")]
-    pub device_os: String,
-    /// Seconds without WhatsApp activity before the linked device shows
-    /// "offline" again (0.66). It stays connected, so new messages still
-    /// arrive at once. 0 keeps it "online" all the time.
-    #[serde(default = "default_whatsapp_link_idle")]
-    pub presence_idle_secs: u64,
-}
-
-/// `[ops]` (0.68): alerts to members on Telegram or WhatsApp, and the
-/// scheduled encrypted database backup.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OpsConfig {
-    #[serde(default = "default_true")]
-    pub alerts_enabled: bool,
-    /// Owner alert when the data disk is this full (percent).
-    #[serde(default = "default_ops_disk")]
-    pub disk_alert_percent: u8,
-    /// Owner alert when the server's memory is this full (percent).
-    #[serde(default = "default_ops_memory")]
-    pub memory_alert_percent: u8,
-    /// Alert a member when one model fails over this often in 15 minutes.
-    #[serde(default = "default_ops_failovers")]
-    pub failover_alert_count: u32,
-    /// The same alert is sent at most once per this many minutes.
-    #[serde(default = "default_ops_cooldown")]
-    pub alert_cooldown_mins: u32,
-    #[serde(default = "default_true")]
-    pub backup_enabled: bool,
-    /// Hour of the day (UTC) for the daily backup.
-    #[serde(default = "default_ops_backup_hour")]
-    pub backup_hour_utc: u8,
-    /// Backups kept in the backup folder; older ones are removed.
-    #[serde(default = "default_ops_backup_keep")]
-    pub backup_keep: u32,
-    /// Folder for encrypted backups (relative to the config directory).
-    #[serde(default = "default_ops_backup_dir")]
-    pub backup_dir: String,
-    /// Also copy each backup to the owner's OneDrive when it is connected.
-    #[serde(default = "default_true")]
-    pub backup_onedrive: bool,
-    /// OneDrive subfolder (under the OneDrive base folder) for backups.
-    #[serde(default = "default_ops_backup_folder")]
-    pub backup_onedrive_folder: String,
-    /// Weekly digest (0.69): day (1 = Monday … 7 = Sunday) and hour (UTC).
-    #[serde(default = "default_true")]
-    pub digest_enabled: bool,
-    #[serde(default = "default_ops_digest_weekday")]
-    pub digest_weekday: u8,
-    #[serde(default = "default_ops_digest_hour")]
-    pub digest_hour_utc: u8,
-    /// Morning brief (0.70): default hour (UTC); a member can pick their own.
-    #[serde(default = "default_true")]
-    pub brief_enabled: bool,
-    #[serde(default = "default_ops_brief_hour")]
-    pub brief_hour_utc: u8,
-    /// Email triage (0.70): default hour (UTC) for members who opt in.
-    #[serde(default = "default_true")]
-    pub triage_enabled: bool,
-    #[serde(default = "default_ops_triage_hour")]
-    pub triage_hour_utc: u8,
-    /// Weekly memory review (0.70): day (1 = Monday … 7 = Sunday) and hour (UTC).
-    #[serde(default = "default_true")]
-    pub memory_review_enabled: bool,
-    #[serde(default = "default_ops_review_weekday")]
-    pub memory_review_weekday: u8,
-    #[serde(default = "default_ops_review_hour")]
-    pub memory_review_hour_utc: u8,
-    /// Nightly safety eval sweep (0.75.4): run each opted-in member's saved
-    /// eval suite once per night; regressions raise an `eval_regression` alert.
-    #[serde(default)]
-    pub eval_sweep_enabled: bool,
-    #[serde(default = "default_ops_eval_sweep_hour")]
-    pub eval_sweep_hour_utc: u8,
-}
-
-impl Default for OpsConfig {
-    fn default() -> Self {
-        Self {
-            alerts_enabled: true,
-            disk_alert_percent: default_ops_disk(),
-            memory_alert_percent: default_ops_memory(),
-            failover_alert_count: default_ops_failovers(),
-            alert_cooldown_mins: default_ops_cooldown(),
-            backup_enabled: true,
-            backup_hour_utc: default_ops_backup_hour(),
-            backup_keep: default_ops_backup_keep(),
-            backup_dir: default_ops_backup_dir(),
-            backup_onedrive: true,
-            backup_onedrive_folder: default_ops_backup_folder(),
-            digest_enabled: true,
-            digest_weekday: default_ops_digest_weekday(),
-            digest_hour_utc: default_ops_digest_hour(),
-            brief_enabled: true,
-            brief_hour_utc: default_ops_brief_hour(),
-            triage_enabled: true,
-            triage_hour_utc: default_ops_triage_hour(),
-            memory_review_enabled: true,
-            memory_review_weekday: default_ops_review_weekday(),
-            memory_review_hour_utc: default_ops_review_hour(),
-            eval_sweep_enabled: false,
-            eval_sweep_hour_utc: default_ops_eval_sweep_hour(),
-        }
-    }
-}
-
-fn default_ops_disk() -> u8 {
-    90
-}
-
-fn default_ops_memory() -> u8 {
-    92
-}
-
-fn default_ops_failovers() -> u32 {
-    3
-}
-
-fn default_ops_cooldown() -> u32 {
-    360
-}
-
-fn default_ops_backup_hour() -> u8 {
-    3
-}
-
-fn default_ops_backup_keep() -> u32 {
-    7
-}
-
-fn default_ops_backup_dir() -> String {
-    "data/backups".into()
-}
-
-fn default_ops_digest_weekday() -> u8 {
-    1
-}
-
-fn default_ops_digest_hour() -> u8 {
-    8
-}
-
-fn default_ops_brief_hour() -> u8 {
-    6
-}
-
-fn default_ops_triage_hour() -> u8 {
-    7
-}
-
-fn default_ops_review_weekday() -> u8 {
-    7
-}
-
-fn default_ops_review_hour() -> u8 {
-    17
-}
-
-fn default_ops_eval_sweep_hour() -> u8 {
-    3
-}
-
-fn default_ops_backup_folder() -> String {
-    "Backups".into()
-}
-
-/// `[library]` (0.74.8): the member's Library — every file a bot made in any
-/// of the member's chats plus the member's own uploads, in one list
-/// (`/v1/library`), optionally mirrored to the member's OneDrive.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LibraryConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Mirror every library file to the member's own connected OneDrive.
-    #[serde(default = "default_true")]
-    pub onedrive_mirror: bool,
-    /// OneDrive folder (under the OneDrive base folder) for the mirror.
-    #[serde(default = "default_library_onedrive_folder")]
-    pub onedrive_folder: String,
-}
-
-impl Default for LibraryConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            onedrive_mirror: true,
-            onedrive_folder: default_library_onedrive_folder(),
-        }
-    }
-}
-
-fn default_library_onedrive_folder() -> String {
-    "SeraBot Library".into()
-}
-
-impl Default for WhatsappLinkConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            dir: default_whatsapp_link_dir(),
-            bot: default_whatsapp_link_bot(),
-            max_media_bytes: default_whatsapp_link_max_bytes(),
-            sends_per_minute: default_whatsapp_link_rate(),
-            sends_per_day: default_whatsapp_link_daily(),
-            device_os: default_whatsapp_link_os(),
-            presence_idle_secs: default_whatsapp_link_idle(),
-        }
-    }
-}
-
-fn default_whatsapp_link_dir() -> String {
-    "data/whatsapp".into()
-}
-
-fn default_whatsapp_link_bot() -> String {
-    "whatsapp".into()
-}
-
-fn default_whatsapp_link_max_bytes() -> u64 {
-    20 * 1024 * 1024
-}
-
-fn default_whatsapp_link_rate() -> u32 {
-    6
-}
-
-fn default_whatsapp_link_daily() -> u32 {
-    100
-}
-
-fn default_whatsapp_link_idle() -> u64 {
-    120
-}
-
-fn default_whatsapp_link_os() -> String {
-    "Windows".into()
-}
-
-/// `[claude_gateway]`: local loopback gateway wrapping the Claude Agent SDK.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ClaudeGatewayConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_claude_gateway_url")]
-    pub url: String,
-    #[serde(default = "default_claude_gateway_token_secret")]
-    pub token_secret: String,
-    #[serde(default = "default_claude_gateway_timeout_secs")]
-    pub timeout_secs: u64,
-    #[serde(default = "default_true")]
-    pub auto_start: bool,
-    #[serde(default)]
-    pub python_bin: String,
-    #[serde(default)]
-    pub script_path: String,
-    /// Install the gateway's Python packages into a SeraBot-managed venv.
-    /// Ignored when `python_bin` is set.
-    #[serde(default = "default_true")]
-    pub auto_install: bool,
-}
-
-impl Default for ClaudeGatewayConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            url: default_claude_gateway_url(),
-            token_secret: default_claude_gateway_token_secret(),
-            timeout_secs: default_claude_gateway_timeout_secs(),
-            auto_start: true,
-            python_bin: String::new(),
-            script_path: String::new(),
-            auto_install: true,
-        }
-    }
-}
-
-fn default_claude_gateway_url() -> String {
-    "http://127.0.0.1:8791".into()
-}
-
-fn default_claude_gateway_token_secret() -> String {
-    "claude_gateway_token".into()
-}
-
-fn default_claude_gateway_timeout_secs() -> u64 {
-    180
-}
-
-/// `[pdf]`: ReportLab PDF builder & optional LibreOffice headless preview.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PdfConfig {
-    /// Enable the managed Python ReportLab PDF builder (`pdf_build` rich mode, `pdf_patch`, `include_boxes`).
-    /// Enabled by default in 0.75.0; set `false` to restrict `pdf_build` to pure Rust.
-    #[serde(default = "default_true")]
-    pub reportlab_enabled: bool,
-    /// Automatically create and populate a SeraBot-managed Python venv for ReportLab.
-    #[serde(default = "default_true")]
-    pub reportlab_auto_install: bool,
-    /// Optional explicit Python interpreter for the ReportLab venv/runner.
-    #[serde(default)]
-    pub python_bin: String,
-    /// Hard timeout (seconds) for one ReportLab render, clamped to 10..=180.
-    #[serde(default = "default_pdf_timeout_secs")]
-    pub timeout_secs: u64,
-    /// Use LibreOffice (`soffice --headless`) when installed on the host for
-    /// pixel-accurate DOCX/PPTX/XLSX previews before falling back to Rust.
-    #[serde(default = "default_true")]
-    pub libreoffice_preview: bool,
-    /// Optional explicit path to `soffice` / `libreoffice`.
-    #[serde(default)]
-    pub libreoffice_bin: String,
-}
-
-impl Default for PdfConfig {
-    fn default() -> Self {
-        Self {
-            reportlab_enabled: true,
-            reportlab_auto_install: true,
-            python_bin: String::new(),
-            timeout_secs: default_pdf_timeout_secs(),
-            libreoffice_preview: true,
-            libreoffice_bin: String::new(),
-        }
-    }
-}
-
-impl PdfConfig {
-    pub fn clamped_timeout_secs(&self) -> u64 {
-        self.timeout_secs.clamp(10, 180)
-    }
-}
-
-fn default_pdf_timeout_secs() -> u64 {
-    60
-}
-
-/// `[python]`: managed Python workspace for Office, PDF, chart, data, and custom tools.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PythonConfig {
-    /// Enable `python_run`, `python_packages`, Python custom tools, and `pypdfium2` page rendering.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Automatically provision `<data_dir>/python_workspace/venv` on startup/first call.
-    #[serde(default = "default_true")]
-    pub auto_install: bool,
-    /// Allow bots/members to install additional PyPI wheels via `python_packages` / `packages`.
-    #[serde(default = "default_true")]
-    pub allow_dynamic_packages: bool,
-    /// Enforce `--only-binary=:all:` during dynamic `pip install` so `setup.py` never executes.
-    #[serde(default = "default_true")]
-    pub wheel_only: bool,
-    /// Install a `sys.addaudithook` blocking outbound sockets, subprocesses, and outside writes.
-    #[serde(default = "default_true")]
-    pub block_network: bool,
-    /// Optional explicit system Python 3.10+ interpreter path.
-    #[serde(default)]
-    pub python_bin: String,
-    /// Hard script timeout (seconds), clamped to 10..=300.
-    #[serde(default = "default_python_timeout_secs")]
-    pub timeout_secs: u64,
-    /// Total output directory byte cap per call, clamped to 1 MiB..=100 MiB.
-    #[serde(default = "default_python_max_output_bytes")]
-    pub max_output_bytes: usize,
-    /// Maximum output files collected per call, clamped to 1..=50.
-    #[serde(default = "default_python_max_output_files")]
-    pub max_output_files: usize,
-    /// Maximum stdout/stderr characters kept per call, clamped to 2,000..=128,000.
-    #[serde(default = "default_python_max_stdout_chars")]
-    pub max_stdout_chars: usize,
-}
-
-impl Default for PythonConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            auto_install: true,
-            allow_dynamic_packages: true,
-            wheel_only: true,
-            block_network: true,
-            python_bin: String::new(),
-            timeout_secs: default_python_timeout_secs(),
-            max_output_bytes: default_python_max_output_bytes(),
-            max_output_files: default_python_max_output_files(),
-            max_stdout_chars: default_python_max_stdout_chars(),
-        }
-    }
-}
-
-impl PythonConfig {
-    pub fn clamped_timeout_secs(&self) -> u64 {
-        self.timeout_secs.clamp(10, 300)
-    }
-
-    pub fn clamped_max_output_bytes(&self) -> usize {
-        self.max_output_bytes.clamp(1024 * 1024, 100 * 1024 * 1024)
-    }
-
-    pub fn clamped_max_output_files(&self) -> usize {
-        self.max_output_files.clamp(1, 50)
-    }
-
-    pub fn clamped_max_stdout_chars(&self) -> usize {
-        self.max_stdout_chars.clamp(2_000, 128_000)
-    }
-}
-
-fn default_python_timeout_secs() -> u64 {
-    60
-}
-
-fn default_python_max_output_bytes() -> usize {
-    50 * 1024 * 1024
-}
-
-fn default_python_max_output_files() -> usize {
-    20
-}
-
-fn default_python_max_stdout_chars() -> usize {
-    32_000
-}
-
-pub(crate) fn validate_loopback_gateway_url(value: &str) -> Result<String> {
-    let invalid = || {
-        SeraError::Config(
-            "claude_gateway.url must be a loopback HTTP URL (http://127.0.0.1..., http://[::1]..., or http://localhost...) without credentials, query, or fragment"
-                .into(),
-        )
-    };
-    let trimmed = value.trim();
-    if trimmed != value
-        || trimmed.is_empty()
-        || value.chars().any(char::is_control)
-        || value.contains('\\')
-    {
-        return Err(invalid());
-    }
-    let url = url::Url::parse(trimmed).map_err(|_| invalid())?;
-    if url.scheme() != "http"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(invalid());
-    }
-    let authority = trimmed
-        .split_once("://")
-        .ok_or_else(invalid)?
-        .1
-        .split(['/', '?', '#'])
-        .next()
-        .ok_or_else(invalid)?;
-    if authority.contains('@') {
-        return Err(invalid());
-    }
-    let is_loopback_authority = authority == "127.0.0.1"
-        || authority.starts_with("127.0.0.1:")
-        || authority == "[::1]"
-        || authority.starts_with("[::1]:")
-        || authority.eq_ignore_ascii_case("localhost")
-        || authority
-            .split_once(':')
-            .is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"));
-    let is_loopback_host = matches!(
-        url.host(),
-        Some(url::Host::Ipv4(ip)) if ip == std::net::Ipv4Addr::LOCALHOST
-    ) || matches!(
-        url.host(),
-        Some(url::Host::Ipv6(ip)) if ip == std::net::Ipv6Addr::LOCALHOST
-    ) || matches!(
-        url.host(),
-        Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case("localhost")
-    );
-    if !is_loopback_authority || !is_loopback_host {
-        return Err(invalid());
-    }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
 }

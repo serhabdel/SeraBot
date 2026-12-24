@@ -139,7 +139,7 @@ pub fn compute(
             health.bot = bot.clone();
             let finished = health.succeeded + health.failed;
             health.success_percent =
-                (finished > 0).then(|| health.succeeded as f64 * 100.0 / finished as f64);
+                (finished > 0).then_some(health.succeeded as f64 * 100.0 / finished as f64);
             let mut values = durations.remove(&bot).unwrap_or_default();
             values.sort_unstable();
             if !values.is_empty() {

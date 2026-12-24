@@ -442,7 +442,7 @@ pub(super) fn parse_copilot_quota(value: &Value) -> Option<Value> {
             .or_else(|| {
                 let rem = entry.get("remaining").and_then(number)?;
                 let ent = entry.get("entitlement").and_then(number)?;
-                (ent > 0.0).then(|| (rem / ent) * 100.0)
+                (ent > 0.0).then_some((rem / ent) * 100.0)
             })?
             .clamp(0.0, 100.0);
         let used = ((100.0 - pct_rem) * 10.0).round() / 10.0;
