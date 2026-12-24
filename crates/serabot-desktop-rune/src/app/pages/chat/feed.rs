@@ -203,7 +203,7 @@ fn latest_pill(s: &App, k: &Kit) -> Option<El> {
             .justify_center()
             .child(
                 Button::new(words)
-                    .label("Jump to latest")
+                    .help("Jump to latest")
                     .icon(&icons::ARROW_DOWN)
                     .variant(ButtonVariant::Neutral)
                     .on_press(|s: &mut App, tx: &mut Tx| jump_to_latest(s, tx))

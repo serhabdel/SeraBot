@@ -49,3 +49,6 @@ pub fn kit(dark: bool) -> Kit {
 
 pub const PAGE_TITLE: TextStyle = TextStyle::new(22.0, 650.0).lh(28.0);
 pub const SECTION_TITLE: TextStyle = TextStyle::new(16.0, 600.0).lh(22.0);
+/// A one-time or pairing code shown on its own: the Dioxus app's `--fs-hero`
+/// (28px) in the mono face with wide tracking (`.device-code`, `.wa-code`).
+pub const CODE_HERO: TextStyle = TextStyle::new(28.0, 600.0).mono().lh(34.0).tracking(3.0);

@@ -20,7 +20,7 @@ pub fn composio_card(s: &App, k: &Kit) -> Vec<El> {
         .unwrap_or_default()
 }
 
-fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
+pub(super) fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
     let st = &s.ui.integrations;
     let flow = &s.session.panel.composio;
     let connected = c.connected == Some(true);
@@ -51,8 +51,11 @@ fn composio(s: &App, k: &Kit, c: &ConnectorStatus) -> Vec<El> {
             |a| a.ui.integrations.toggle("composio-key"),
             |a, _| save_composio_key(a),
         ));
-        if let Some(hint) = serabot_desktop::composio_flow::key_hint(&st.composio_key.text) {
-            out.push(note(k, hint));
+        if !st.composio_key.text.trim().is_empty() {
+            out.push(note(
+                k,
+                serabot_desktop::composio_flow::key_hint(&st.composio_key.text),
+            ));
         }
         out.push(note(
             k,

@@ -58,8 +58,16 @@ fn the_tabs_and_the_search_narrow_the_list() {
 #[test]
 fn attaching_is_refused_for_a_full_composer() {
     let mut rt = open("library");
-    rt.state.session.composer_files =
-        vec![Default::default(); serabot_desktop::MAX_ATTACHMENTS];
+    rt.state.session.composer_files = vec![
+        serabot_desktop::AttachmentInfo {
+            id: String::new(),
+            filename: String::new(),
+            mime: String::new(),
+            size_bytes: 0,
+            is_image: false,
+        };
+        serabot_desktop::MAX_ATTACHMENTS
+    ];
     press(&mut rt, &format!("attach-{}", hash(1)));
     assert!(!rt.state.ui.library.attaching);
     assert!(

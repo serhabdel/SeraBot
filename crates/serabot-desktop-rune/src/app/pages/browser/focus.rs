@@ -219,7 +219,7 @@ fn tabs(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
                 })
                 .build(k)
                 .key(format!("switch-{}", tab.id))
-                .selected(tab.active),
+                .a11y_selected(tab.active),
         );
         if in_control && !only {
             let close = tab.id.clone();
@@ -299,12 +299,9 @@ fn address(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
                 .build(k),
         )
         .child(
-            widgets::icon(
-                if secure { &icons::LOCK } else { &icons::ALERT },
-                14.0,
-                k.c.text_muted,
-            )
-            .label(if secure {
+            rune::icon(if secure { &icons::LOCK } else { &icons::ALERT }, 14.0)
+                .color(k.c.text_muted)
+                .label(if secure {
                 "Secure HTTPS connection"
             } else {
                 "Not HTTPS"

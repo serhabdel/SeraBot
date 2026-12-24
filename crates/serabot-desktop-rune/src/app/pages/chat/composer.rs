@@ -311,7 +311,7 @@ pub fn suggestion_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .radius(k.radius.lg)
             .fill(k.c.layer_01)
             .border(1.0, k.c.border_base)
-            .clip()
+            .clip_rounded(k.radius.lg)
             .child(body),
     );
 }

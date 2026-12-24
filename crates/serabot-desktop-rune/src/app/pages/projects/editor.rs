@@ -318,7 +318,7 @@ pub fn pane(s: &App, k: &Kit, height: f32) -> El {
             text(open.path.clone())
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
-                .ellipsis()
+                .truncate()
                 .grow(1.0)
                 .min_w(0.0),
         )

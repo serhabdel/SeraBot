@@ -6,7 +6,7 @@ use rune::{El, col, row, text};
 use rune_kit::{ButtonVariant, Checkbox, Kit};
 
 use serabot_desktop::local_folders::{BotScope, FolderMode, LocalFolder, notice_is_error};
-use serabot_desktop::session::SettingsSection;
+use serabot_desktop::session::{SettingsSection, ToastTone};
 
 use super::ui::{self, Tone};
 use super::{Confirm, open, watch};
@@ -537,7 +537,7 @@ pub fn telegram(app: &App, k: &Kit) -> Vec<El> {
                                 move |s, tx| {
                                     tx.copy(command.clone());
                                     s.session.push_toast(
-                                        serabot_desktop::theme::ToastTone::Ok,
+                                        ToastTone::Ok,
                                         "Command copied.",
                                     );
                                 },

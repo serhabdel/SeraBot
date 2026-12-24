@@ -39,7 +39,7 @@ fn nav_row(
         .key(key)
         .w_full()
         .h(36.0)
-        .shrink(0.0)
+        
         .items_center()
         .gap(8.0)
         .px(8.0)
@@ -47,7 +47,7 @@ fn nav_row(
         .role("button")
         .a11y_selected(active)
         .focusable(true)
-        .hover_bg(k.c.hover)
+        .hover_fill(k.c.hover)
         .on_press(on_press)
         .child(widgets::icon(k, glyph, 16.0))
         .child(
@@ -175,7 +175,7 @@ pub fn sidebar(k: &Kit, m: &State) -> El {
             );
         }
     }
-    side.child(el().h(1.0).w_full().shrink(0.0).my(6.0).fill(k.c.border_weak))
+    side.child(el().h(1.0).w_full().my(6.0).fill(k.c.border_weak))
         .child(nav_row(
             k,
             "mail-density".to_owned(),
@@ -245,7 +245,7 @@ fn heading(k: &Kit, value: &str) -> El {
 /// The middle column.
 pub fn pane(s: &App, k: &Kit, narrow: bool) -> El {
     let m = &s.ui.mail;
-    let col_ = col().shrink(0.0).min_h(0.0);
+    let col_ = col().min_h(0.0);
     if m.folder == SCHEDULED {
         return col_.child(scheduled(k, m, narrow));
     }
@@ -405,7 +405,7 @@ fn search_help(k: &Kit) -> El {
                         .font(k.ty.small_medium)
                         .color(k.c.text_base)
                         .w(148.0)
-                        .shrink(0.0),
+                        ,
                 )
                 .child(text(meaning).font(k.ty.small).color(k.c.text_muted)),
         );
@@ -562,14 +562,14 @@ fn message_row(
             text("Unread")
                 .font(k.ty.small_medium)
                 .color(k.c.text_accent)
-                .shrink(0.0),
+                ,
         );
     }
     top = top.child(
         text(when)
             .font(k.ty.small)
             .color(k.c.text_faint)
-            .shrink(0.0),
+            ,
     );
     let mut second = row()
         .w_full()
@@ -600,7 +600,7 @@ fn message_row(
     let avatar = col()
         .w(28.0)
         .h(28.0)
-        .shrink(0.0)
+        
         .items_center()
         .justify_center()
         .radius(14.0)
@@ -626,7 +626,7 @@ fn message_row(
         ))
         .a11y_selected(open)
         .focusable(true)
-        .hover_bg(k.c.hover)
+        .hover_fill(k.c.hover)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             let mods = tx.mods();
             if mods.ctrl || mods.cmd {
@@ -757,7 +757,7 @@ fn scheduled(k: &Kit, m: &State, narrow: bool) -> El {
             .role("button")
             .a11y_selected(open)
             .focusable(true)
-            .hover_bg(k.c.hover)
+            .hover_fill(k.c.hover)
             .on_press(move |s: &mut App| {
                 s.ui.mail.scheduled_open = Some(id.clone());
                 s.ui.mail.reschedule_open = false;
@@ -778,7 +778,7 @@ fn scheduled(k: &Kit, m: &State, narrow: bool) -> El {
                         text(status.0)
                             .font(k.ty.small_medium)
                             .color(status.1)
-                            .shrink(0.0),
+                            ,
                     ),
             )
             .child(
@@ -836,7 +836,7 @@ fn snoozed(k: &Kit, m: &State, narrow: bool) -> El {
                             text(full_date_label(item.wake_at, offset))
                                 .font(k.ty.small)
                                 .color(k.c.text_faint)
-                                .shrink(0.0),
+                                ,
                         ),
                 )
                 .child(

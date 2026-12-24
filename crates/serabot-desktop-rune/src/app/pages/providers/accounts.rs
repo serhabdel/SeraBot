@@ -408,18 +408,19 @@ pub fn gateway(s: &App, k: &Kit, id: &str) -> El {
                 body.push(parts::note(k, "One-time token (save it now, shown once):"));
                 body.push(
                     text(value.clone())
-                        .font(k.ty.code)
+                        .font(k.ty.mono)
                         .color(k.c.text_base)
                         .wrap()
                         .selectable(true),
                 );
             }
             let mut actions = Vec::new();
-            if let Some(command) = generated.startup_command.clone().filter(|c| !c.is_empty()) {
+            if !generated.startup_command.is_empty() {
+                let command = generated.startup_command.clone();
                 body.push(parts::note(k, "Start the gateway with:"));
                 body.push(
                     text(command.clone())
-                        .font(k.ty.code)
+                        .font(k.ty.mono)
                         .color(k.c.text_base)
                         .wrap()
                         .selectable(true),

@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::parts::{self, chip, note, styled};
 use super::{Confirm, inbox, remote};
-use crate::app::{App, widgets};
+use crate::app::{theme, App, widgets};
 
 const RISK: &str = "Unofficial WhatsApp client: the number can be banned. Use a spare number.";
 
@@ -278,7 +278,7 @@ pub fn whatsapp(s: &App, k: &Kit) -> El {
         if let Some(code) = value["pairing"]["code"].as_str() {
             out = out.child(
                 text(code.to_owned())
-                    .font(k.ty.heading)
+                    .font(theme::CODE_HERO)
                     .color(k.c.text_base)
                     .label("Pairing code")
                     .selectable(true),
@@ -514,7 +514,7 @@ pub fn telegram(s: &App, k: &Kit) -> El {
             .child(note(k, "Send this command to the SeraBot bot"))
             .child(
                 text(command.clone())
-                    .font(k.ty.code)
+                    .font(k.ty.mono)
                     .color(k.c.text_base)
                     .selectable(true),
             );

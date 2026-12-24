@@ -137,7 +137,7 @@ fn message(k: &Kit, m: &State, msg: &MailMessageInfo) -> El {
     let avatar = col()
         .w(36.0)
         .h(36.0)
-        .shrink(0.0)
+        
         .items_center()
         .justify_center()
         .radius(18.0)

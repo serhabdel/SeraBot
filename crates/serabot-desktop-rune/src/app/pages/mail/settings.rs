@@ -302,7 +302,7 @@ fn field(
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
                 .w(92.0)
-                .shrink(0.0),
+                ,
         )
         .child(
             TextInput::new(value)
@@ -685,7 +685,7 @@ pub fn sender_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                                 .font(k.ty.small_medium)
                                 .color(color)
                                 .w(52.0)
-                                .shrink(0.0),
+                                ,
                         )
                         .child(detail),
                 );

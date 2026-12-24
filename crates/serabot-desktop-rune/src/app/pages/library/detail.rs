@@ -242,7 +242,7 @@ fn detail_body(k: &Kit, state: &State, detail: &Detail, item: &LibraryItem, size
     let (width, height) = size;
     let mut meta = vec![
         stamp(&item.created_at),
-        bot_library::human_size(item.size_bytes),
+        bot_library::human_size(item.size_bytes).unwrap_or_default(),
         source(item),
     ];
     if let Some(title) = item.conversation_title.as_deref().filter(|t| !t.is_empty()) {
@@ -472,7 +472,7 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
         "Image {} of {} · {} · {}",
         at + 1,
         list.len().max(1),
-        bot_library::human_size(item.size_bytes),
+        bot_library::human_size(item.size_bytes).unwrap_or_default(),
         item.day()
     );
     let picture = match &viewer.content {
@@ -484,7 +484,8 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
             .justify_center()
             .child(widgets::muted(k, error)),
         Content::Ready(pixels) => {
-            let (w, h) = (pixels.width() as f32, pixels.height() as f32);
+            let (pw, ph) = pixels.size();
+            let (w, h) = (pw as f32, ph as f32);
             let fit = ((width - 32.0) / w.max(1.0))
                 .min(height / h.max(1.0))
                 .min(1.0);

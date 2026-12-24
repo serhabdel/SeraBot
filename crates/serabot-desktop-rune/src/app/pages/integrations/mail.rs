@@ -542,8 +542,7 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
             let reply = client
                 .mail_connect_with_mode(&request, is_update)
                 .map_err(|e| e.to_string());
-            let mut password = zeroize::Zeroizing::new(request.password);
-            zeroize::Zeroize::zeroize(&mut *password);
+            // `request`'s Drop wipes the password when the closure lets it go.
             Ok((reply?, client.mail_status().map_err(|e| e.to_string())))
         },
         |a, _, result| {

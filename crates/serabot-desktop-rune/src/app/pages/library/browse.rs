@@ -317,13 +317,13 @@ fn list_row(k: &Kit, state: &State, item: &LibraryItem) -> El {
                     text(item.label())
                         .font(k.ty.ui_medium)
                         .color(k.c.text_base)
-                        .ellipsis(),
+                        .truncate(),
                 )
                 .child(
                     text(meta)
                         .font(k.ty.small)
                         .color(k.c.text_muted)
-                        .ellipsis(),
+                        .truncate(),
                 ),
         );
     let id = item.id.clone();
@@ -352,7 +352,7 @@ fn card(s: &App, k: &Kit, item: &LibraryItem, wants_thumb: bool) -> El {
             .w(inner)
             .h(124.0)
             .radius(k.radius.sm)
-            .clip(),
+            .clip_rounded(k.radius.sm),
         _ => type_tile(k, item, inner, 124.0),
     };
     let id = item.id.clone();
@@ -365,7 +365,7 @@ fn card(s: &App, k: &Kit, item: &LibraryItem, wants_thumb: bool) -> El {
         text(value)
             .font(k.ty.small)
             .color(k.c.text_muted)
-            .ellipsis()
+            .truncate()
             .w_full()
     };
     let face = col()
@@ -383,14 +383,14 @@ fn card(s: &App, k: &Kit, item: &LibraryItem, wants_thumb: bool) -> El {
             text(item.label())
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
-                .ellipsis()
+                .truncate()
                 .w_full(),
         )
         .child(line(format!(
             "{} · {} · {}",
             origin(item),
             item.day(),
-            bot_library::human_size(item.size_bytes)
+            bot_library::human_size(item.size_bytes).unwrap_or_default()
         )))
         .child(line(title))
         .child(line(tag_names(state, &item.id).join(", ")));

@@ -271,7 +271,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
                 .child(
                     widgets::scroll(k, "mail-folders", list::sidebar(k, m))
                         .w(196.0)
-                        .shrink(0.0),
+                        ,
                 )
                 .child(divider(k));
         }
@@ -292,7 +292,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
         .on_mount(mounted)
         .on_key(|app: &mut App, event, tx: &mut Tx| actions::on_key(app, event, false, tx))
         .child(header(s, k))
-        .child(el().w_full().h(1.0).shrink(0.0).fill(k.c.border_weak))
+        .child(el().w_full().h(1.0).fill(k.c.border_weak))
         .child(body);
     if let Some(bar) = undo_bar(k, m) {
         root = root.child(bar);
@@ -301,7 +301,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
 }
 
 fn divider(k: &Kit) -> El {
-    el().w(1.0).shrink(0.0).fill(k.c.border_weak)
+    el().w(1.0).fill(k.c.border_weak)
 }
 
 fn header(s: &App, k: &Kit) -> El {
@@ -393,7 +393,7 @@ fn undo_bar(k: &Kit, m: &State) -> Option<El> {
     let entry = m.undo.as_ref()?;
     let mut bar = row()
         .w_full()
-        .shrink(0.0)
+        
         .role("status")
         .items_center()
         .gap(8.0)
@@ -524,7 +524,7 @@ fn shortcuts_dialog(k: &Kit, layer: &mut Vec<El>) {
                         .font(k.ty.ui_medium)
                         .color(k.c.text_base)
                         .w(120.0)
-                        .shrink(0.0),
+                        ,
                 )
                 .child(
                     text((*what).to_owned())

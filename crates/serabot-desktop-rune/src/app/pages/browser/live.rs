@@ -90,7 +90,7 @@ pub fn picture(s: &App, id: &str) -> Option<(Image, f64, f64)> {
         .and_then(|i| i.viewport)
         .map(|v| (f64::from(v.width), f64::from(v.height)))
         .unwrap_or_else(|| {
-            let (w, h) = image.size();
+            let [w, h] = image.size().unwrap_or([0, 0]);
             (f64::from(w), f64::from(h))
         });
     Some((image, vw, vh))
@@ -315,7 +315,7 @@ fn stage(s: &App, k: &Kit, info: &BrowserSessionInfo, in_control: bool) -> El {
             .child(widgets::muted(k, "Waiting for a picture."));
     };
     let natural = {
-        let (w, h) = image.size();
+        let [w, h] = image.size().unwrap_or([0, 0]);
         (w as f32, h as f32)
     };
     let page = (vw, vh);

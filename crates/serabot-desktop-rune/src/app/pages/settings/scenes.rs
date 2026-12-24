@@ -58,9 +58,16 @@ fn safety(app: &mut App) {
     ];
     app.session.state.standing_grants_loaded = true;
     app.session.state.standing_grants.supported = true;
-    app.session.state.standing_grants.grants = vec![de(json!({"id":"g1","tool":"web_fetch",
-        "canonical_hash":"abcdef0123456789","destination":"example.invalid",
-        "created_at":"2026-12-01T09:00:00Z","active":true}))];
+    app.session.state.standing_grants.grants = vec![
+        serabot_desktop::standing_grants::StandingGrantRow {
+            id: "g1".into(),
+            tool: "web_fetch".into(),
+            canonical_hash: "abcdef0123456789".into(),
+            destination: Some("example.invalid".into()),
+            created_at: "2026-12-01T09:00:00Z".into(),
+            active: true,
+        },
+    ];
     let mut data = app.ui.settings.remote.lock();
     data.boundaries = Some(vec![de(json!({"id":"r1","name":"No outside mail",
         "enabled":true,"bot_pattern":"*","tool_pattern":"mail_send","action":"require_approval","hit_count":3}))]);

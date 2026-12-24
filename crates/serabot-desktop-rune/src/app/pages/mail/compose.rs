@@ -688,7 +688,7 @@ fn recipient_row(k: &Kit, c: &Compose, field: Field, trailing: Option<El>) -> El
                 .role("option")
                 .a11y_selected(i == c.highlight)
                 .focusable(true)
-                .hover_bg(k.c.hover)
+                .hover_fill(k.c.hover)
                 .on_press(move |s: &mut App| pick(s, field, i))
                 .child(
                     text(label)
@@ -723,7 +723,7 @@ fn field_label(k: &Kit, value: &str) -> El {
         .font(k.ty.ui)
         .color(k.c.text_muted)
         .w(52.0)
-        .shrink(0.0)
+        
         .pt(6.0)
 }
 
@@ -1345,7 +1345,7 @@ pub fn dialog(s: &App, k: &Kit, window_h: f32, layer: &mut Vec<El>) {
                         text(severity)
                             .font(k.ty.small_medium)
                             .color(k.c.warning.fg)
-                            .shrink(0.0),
+                            ,
                     )
                     .child(
                         text(message)

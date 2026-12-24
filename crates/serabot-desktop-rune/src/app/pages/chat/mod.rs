@@ -197,7 +197,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
         .h_full()
         .min_h(0.0)
         .key_layer(on_key)
-        .child(header::view(s, k, window[0], layer));
+        .child(header::view(s, k, window.0, layer));
     if let Some(bar) = header::find_bar(s, k) {
         page = page.child(bar);
     }
@@ -205,7 +205,7 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
         page = page.child(strip);
     }
     page.child(feed::view(s, k))
-        .child(composer::dock(s, k, window[1]))
+        .child(composer::dock(s, k, window.1))
 }
 
 /// Shortcuts that work wherever the focus is on this page.

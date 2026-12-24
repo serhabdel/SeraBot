@@ -54,7 +54,7 @@ fn connector(s: &App, k: &Kit, id: &str) -> Vec<El> {
         return vec![note(k, "This connector is no longer listed.")];
     };
     if id == COMPOSIO_ID {
-        return composio(s, k, found);
+        return super::composio::composio(s, k, found);
     }
     let mut out = Vec::new();
     if cards::GOOGLE_IDS.contains(&id)
@@ -634,7 +634,7 @@ fn add_key(app: &mut App, id: &str) {
             && !edit.text.trim().is_empty()
         {
             app.session
-                .set_connector_value(id.to_owned(), role.to_owned(), edit.text.clone());
+                .set_connector_value(id, role, edit.text.clone());
             parts::wipe(edit);
             any = true;
         }

@@ -51,7 +51,7 @@ pub fn overlay(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) {
             col()
                 .key("preview-body")
                 .w_full()
-                .max_h((window[1] - 260.0).max(240.0))
+                .max_h((window.1 - 260.0).max(240.0))
                 .scroll(rune::ScrollSpec::default())
                 .scroll_bar(k)
                 .child(body),
@@ -73,7 +73,7 @@ pub fn overlay(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) {
 }
 
 fn dialog_width(cx: &Cx<App>) -> f32 {
-    (cx.window_size()[0] - 120.0).clamp(480.0, 860.0)
+    (cx.window_size().0 - 120.0).clamp(480.0, 860.0)
 }
 
 fn content(k: &Kit, cx: &mut Cx<App>, hash: &str, preview: &ArtifactPreview) -> El {
@@ -179,7 +179,7 @@ fn doc_block(k: &Kit, block: &DocBlockVisual) -> El {
 pub fn grid(k: &Kit, rows: &[Vec<String>]) -> El {
     let mut table = col().role("table");
     for (index, cells) in rows.iter().take(MAX_ROWS).enumerate() {
-        let mut out = row().role("row").border_b(1.0, k.c.border_weak);
+        let mut out = row().role("row").border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
         for cell in cells.iter().take(MAX_COLS) {
             out = out.child(
                 line(
@@ -264,7 +264,8 @@ fn picture(k: &Kit, cx: &mut Cx<App>, hash: &str, data_url: &str) -> El {
     let ready = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
     match ready {
         Some(Some(pixels)) => {
-            let (w, h) = (pixels.width() as f32, pixels.height() as f32);
+            let (pw, ph) = pixels.size();
+            let (w, h) = (pw as f32, ph as f32);
             let scale = (width / w.max(1.0)).min(1.0);
             rune::el()
                 .pixels_fit(&pixels, SurfaceFit::Fit)

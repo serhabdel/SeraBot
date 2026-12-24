@@ -98,7 +98,7 @@ fn members(session: &Session, k: &Kit) -> El {
                 ))
                 .child(
                     Button::new("Remove")
-                        .label(format!("Remove {name}"))
+                        .help(format!("Remove {name}"))
                         .variant(ButtonVariant::Ghost)
                         .disabled(state.team_loading)
                         .on_press(move |s: &mut App| s.session.remove_team_member(remove.clone()))
@@ -113,7 +113,7 @@ fn members(session: &Session, k: &Kit) -> El {
         body = body.child(
             member_row(session, k, &id).child(
                 Button::new("Add")
-                    .label(format!("Add {name}"))
+                    .help(format!("Add {name}"))
                     .variant(ButtonVariant::Neutral)
                     .disabled(state.team_loading)
                     .on_press(move |s: &mut App| s.session.add_team_member(add.clone()))

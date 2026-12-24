@@ -360,7 +360,7 @@ fn relay_row(s: &App, k: &Kit, p: &ProviderStatus) -> Option<El> {
                     .key(format!("relay-{}", p.id))
                     .label("Route through this PC")
                     .hide_label()
-                    .on_toggle(move |a: &mut App, tx: &mut Tx| {
+                    .on_toggle_tx(move |a: &mut App, tx: &mut Tx| {
                         if a.ui.providers.relay_busy {
                             return;
                         }

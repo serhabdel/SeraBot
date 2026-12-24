@@ -162,7 +162,8 @@ pub fn view(s: &App, k: &Kit, _cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     );
     col()
         .key("integrations")
-        .size_full()
+        .w_full()
+        .h_full()
         .on_mount(|a: &mut App, tx: &mut Tx| {
             if a.session.credentials.is_some() {
                 a.session.load_github();

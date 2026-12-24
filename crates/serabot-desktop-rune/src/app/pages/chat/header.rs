@@ -153,7 +153,7 @@ fn subtitle(s: &App) -> Option<String> {
 fn title_popover(s: &App, k: &Kit, title: &str, bot: Option<&str>, layer: &mut Vec<El>) -> El {
     let open = room(s).popup == Some(Popup::History);
     let trigger = Button::new(title.to_owned())
-        .label(format!("{title}. Other chats"))
+        .help(format!("{title}. Other chats"))
         .variant(ButtonVariant::Ghost)
         .trailing(rune::icon(&icons::CHEVRON_DOWN, 14.0).color(k.c.icon_muted))
         .expanded(open)
@@ -171,7 +171,6 @@ fn title_popover(s: &App, k: &Kit, title: &str, bot: Option<&str>, layer: &mut V
         .min_w(0.0);
     let Some(bot) = bot else {
         return Button::new(title.to_owned())
-            .label(format!("{title}. All conversations"))
             .help("Open all conversations")
             .variant(ButtonVariant::Ghost)
             .on_press(|s: &mut App| s.session.open_section(Section::Conversations))
@@ -689,7 +688,7 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
     };
     head = head.child(
         Button::new(label)
-            .label("Pinned messages")
+            .help("Pinned messages")
             .variant(ButtonVariant::GhostMuted)
             .expanded(open)
             .on_press(|s: &mut App| toggle_popup(s, Popup::Pins))

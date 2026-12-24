@@ -100,10 +100,9 @@ pub fn reset_project(app: &mut App, slug: Option<String>) {
     state.check_loaded.clear();
     lsp::stop(&mut state.lsp);
     let root = std::mem::take(&mut state.lsp.root);
-    state.lsp = lsp::Lsp {
-        root,
-        ..lsp::Lsp::default()
-    };
+    let mut fresh = lsp::Lsp::default();
+    fresh.root = root;
+    state.lsp = fresh;
 }
 
 /// Loads the files, the last check and the check command of `slug`.

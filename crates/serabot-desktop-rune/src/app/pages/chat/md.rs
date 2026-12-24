@@ -133,7 +133,7 @@ fn framed(k: &Kit, message: &str, copied: Option<&str>, body: El, frame: &CodeFr
         .radius(k.radius.md)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_weak)
-        .clip()
+        .clip_rounded(k.radius.md)
         .child(head)
         .child(body)
 }
@@ -142,7 +142,7 @@ fn framed(k: &Kit, message: &str, copied: Option<&str>, body: El, frame: &CodeFr
 fn copy_pill(k: &Kit, done: bool, key: String, label: &str, value: String) -> El {
     let flag = key.clone();
     Button::new(if done { "Copied" } else { "Copy" })
-        .label(if done { "Copied".to_owned() } else { label.to_owned() })
+        .help(if done { "Copied".to_owned() } else { label.to_owned() })
         .variant(ButtonVariant::Ghost)
         .icon(if done { &icons::CHECK } else { &icons::COPY })
         .on_press(move |s: &mut App, tx: &mut Tx| {

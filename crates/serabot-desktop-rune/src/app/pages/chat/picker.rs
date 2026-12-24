@@ -214,8 +214,7 @@ pub fn chip(s: &App, k: &Kit, narrow: bool, layer: &mut Vec<El>) -> El {
         helpers::short_model(&draft.model)
     };
     let trigger = Button::new(label)
-        .label(format!("Model: {full}"))
-        .help(format!("{full}. Pick the model for your next message."))
+        .help(format!("Model: {full}. Pick the model for your next message."))
         .variant(ButtonVariant::GhostMuted)
         .trailing(rune::icon(&icons::CHEVRON_DOWN, 14.0).color(k.c.icon_muted))
         .expanded(open)

@@ -45,7 +45,7 @@ pub fn cards(k: &Kit, state: &State) -> El {
             text(value)
                 .font(k.ty.small)
                 .color(k.c.text_muted)
-                .ellipsis()
+                .truncate()
                 .w_full()
         };
         let pick = slug.clone();
@@ -80,7 +80,7 @@ pub fn cards(k: &Kit, state: &State) -> El {
                             text(slug.clone())
                                 .font(k.ty.ui_medium)
                                 .color(k.c.text_base)
-                                .ellipsis()
+                                .truncate()
                                 .grow(1.0)
                                 .min_w(0.0),
                         )
