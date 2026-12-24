@@ -2786,7 +2786,7 @@
 
 .mail-reader-subject {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: calc(var(--fs-title) * 1.125);
   font-weight: 650;
   line-height: 1.3;
 }

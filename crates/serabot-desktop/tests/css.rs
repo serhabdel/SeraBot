@@ -350,3 +350,36 @@ fn status_pills_reach_four_point_five_to_one() {
     }
     assert!(failed.is_empty(), "low contrast: {failed:#?}");
 }
+
+#[test]
+fn font_sizes_follow_the_text_size_preference() {
+    // The data-text preference works by redefining the --fs-* tokens, so a
+    // literal px/rem font-size ignores it. Sizes must come from the tokens,
+    // directly or through calc().
+    let mut bad = Vec::new();
+    for (file, css) in sheets() {
+        for (selector, body) in rules(&css) {
+            for declaration in body.split(';') {
+                let Some((property, value)) = declaration.split_once(':') else {
+                    continue;
+                };
+                if property.trim() != "font-size" {
+                    continue;
+                }
+                let value = value.trim();
+                let literal = ["px", "rem"].iter().any(|unit| {
+                    value
+                        .strip_suffix(unit)
+                        .is_some_and(|number| number.trim().parse::<f64>().is_ok())
+                });
+                if literal && value != "0" {
+                    bad.push(format!("{file}: {selector} {{ font-size: {value} }}"));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "font sizes that ignore the text-size preference: {bad:#?}"
+    );
+}
