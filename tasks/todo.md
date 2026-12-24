@@ -1024,10 +1024,11 @@ Plan: `docs/specs/0.74.15-proposal.md`. Version stays `0.74.14` until the batch 
 
 ## Release 0.75.5 — Computer Control, a Second Desktop on Rune, Mobile Catch-up & impeccable
 
-- [ ] **DeskDive computer control**: spec, server relay session, `pc_observe` / `pc_act` / `pc_status`, desktop installer, runner and session UI, remote stop on mobile.
-- [ ] **Rune desktop**: `crates/serabot-desktop-rune` with every page of the Dioxus app, scenes and view tests, `desktop-rune.yml`, release asset, `scripts/check-desktop-sync.py`.
-- [ ] **Current desktop**: audited CSS problems fixed (undefined variables, contrast, focus, text size) with `tests/css.rs`.
-- [ ] **Mobile**: computer control card and stop, bot catalog, health cards.
-- [ ] **impeccable**: skill installed, `PRODUCT.md`, `DESIGN.md`, rule in `AGENTS.md`.
-- [ ] **Versions & docs**: `0.75.5`, `0.75.5+127`, `docs/release-0.75.5.md`, README, AGENTS.md.
+- [x] **DeskDive computer control**: spec, server relay session, `pc_observe` / `pc_act` / `pc_status`, desktop installer, runner and session UI, remote stop on mobile. Gates green (fmt/clippy/tests on rustc 1.101, matching CI); independent review passed all 8 spec locks. Not yet run against the real DeskDive — owner check below.
+- [x] **Rune desktop**: `crates/serabot-desktop-rune` compiles, lints, tests (932+149+56) and builds in CI (`desktop-rune.yml`); shared logic synced by `scripts/check-desktop-sync.py` (89 files match). Known gaps accepted for this release (usage page, computer-control screen, voice recording, bots view, no human-reviewed screenshots) — listed in `docs/release-0.75.5.md`.
+- [x] **Current desktop**: audited CSS problems fixed (undefined variables, contrast, focus, text size) with `tests/css.rs` — five static guards, all green.
+- [x] **Mobile**: computer control card and stop, bot catalog, health cards. `flutter analyze` clean, 352/352 tests.
+- [x] **impeccable**: skill installed, `PRODUCT.md`, `DESIGN.md`, rule in `AGENTS.md`.
+- [x] **Versions & docs**: `0.75.5`, `0.75.5+127`, `docs/release-0.75.5.md`, README, AGENTS.md, tasks/todo.md.
+- [ ] **Owner decisions from the security review**: the desktop's own bot re-check is dead code (the server never sends `bot` in relayed args) — add `bot` to the wire args or drop the check; confirm `action_block_enabled = false` in the app-owned deskdive.toml does not disable a DeskDive 0.4.2 safety feature.
 - [ ] **Owner checks on a real PC** (not possible in this environment): install and run DeskDive 0.4.2, one view and one control session, and open the Rune app on Windows.

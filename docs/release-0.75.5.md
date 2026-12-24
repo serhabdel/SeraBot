@@ -35,9 +35,23 @@ maintained until one is chosen. Design: [`docs/specs/desktop-rune.md`](specs/des
   rest of the release still ships.
 - `scripts/check-desktop-sync.py` fails CI when shared logic changes in only one of the two.
 
-<!-- RUNE-GAPS: fill once the Rune crate gate is green (compile repair in
-     progress on branch vibe/075.5-rune-fix); list the remaining page gaps
-     (usage page, computer control screen, no voice recording). -->
+### Rune desktop — known gaps in this release
+
+The Rune crate compiles, lints, tests and builds in CI (`desktop-rune` workflow:
+format, clippy, tests, a picture of every scene, a Windows build), and its shared
+logic is kept equal to the Dioxus desktop by `scripts/check-desktop-sync.py`.
+These pages are **not finished** and are accepted as known gaps for 0.75.5:
+
+- the **usage** page is barely started (`usage.rs` + `usage/remote.rs` only);
+- there is **no computer-control screen** yet (the shared `computer/` logic is
+  synced but unwired in the Rune UI);
+- **no voice recording** (it needed WebView2);
+- the bots management `view` is unwired (no `Section::Bots` page);
+- the app has never been opened as a real window on Windows and no scene
+  screenshot has been reviewed by a human.
+
+The Dioxus desktop remains the shipping app; the Rune edition installs next to
+it with its own sign-in, data folder and updates.
 
 ## Windows desktop
 
