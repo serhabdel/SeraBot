@@ -47,7 +47,14 @@ fn rig() -> Rig {
     // A real task and turn: an approval binds to the turn it was asked in,
     // and the store fails closed when that turn row does not exist.
     let task = store
-        .enqueue_task(&user, "turn", "main", &json!({}), 0, crate::domain::utc_now())
+        .enqueue_task(
+            &user,
+            "turn",
+            "main",
+            &json!({}),
+            0,
+            crate::domain::utc_now(),
+        )
         .unwrap();
     store
         .ensure_conversation_accepts_turns(&user, "dir:main")
