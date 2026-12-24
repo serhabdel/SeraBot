@@ -335,9 +335,7 @@ impl LocalRelay {
         let user_id = context.user_id.as_str();
         // Computer operations have their own path with its own session check.
         if op.starts_with(crate::computer_control::COMPUTER_OP_PREFIX) {
-            return Err(SeraError::Forbidden(
-                "not a local folder operation".into(),
-            ));
+            return Err(SeraError::Forbidden("not a local folder operation".into()));
         }
         if !valid_root_id(root) {
             return Err(SeraError::Validation("invalid local folder id".into()));

@@ -414,10 +414,7 @@ pub(super) mod tests {
         let bytes = b"synthetic archive";
         let good = sha256_hex(bytes);
         assert!(verify_against(bytes, bytes.len() as u64, &good).is_ok());
-        assert_eq!(
-            verify_against(bytes, 3, &good),
-            Err(InstallError::Mismatch)
-        );
+        assert_eq!(verify_against(bytes, 3, &good), Err(InstallError::Mismatch));
         assert_eq!(
             verify_against(b"synthetic archivE", bytes.len() as u64, &good),
             Err(InstallError::Mismatch)

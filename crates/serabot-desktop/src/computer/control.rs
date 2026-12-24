@@ -145,7 +145,10 @@ impl EndReason {
             Self::User => ("Stopped. The bot can no longer see or use this PC.", false),
             Self::Remote => ("Stopped from another device or by the server.", false),
             Self::Expired => ("The time was up, so the session ended.", false),
-            Self::DeskDive => ("DeskDive was stopped on this PC, so the session ended.", false),
+            Self::DeskDive => (
+                "DeskDive was stopped on this PC, so the session ended.",
+                false,
+            ),
             Self::Crashed => (
                 "DeskDive closed unexpectedly, so the session ended. Press Start to begin a new one.",
                 true,
@@ -209,7 +212,11 @@ pub struct LiveView {
 impl LiveView {
     /// "4:07".
     pub fn countdown(&self) -> String {
-        format!("{}:{:02}", self.remaining_secs / 60, self.remaining_secs % 60)
+        format!(
+            "{}:{:02}",
+            self.remaining_secs / 60,
+            self.remaining_secs % 60
+        )
     }
 }
 
@@ -352,9 +359,9 @@ fn launch_installed(root: Option<&PathBuf>, mode: ControlMode) -> Result<McpClie
     if daemon()? {
         return Err(DAEMON.into());
     }
-    let config = super::config::write(root, mode).map_err(|_| {
-        "SeraBot could not write DeskDive's settings. Check the free disk space and try again."
-    })?;
+    let config = super::config::write(root, mode).map_err(
+        |_| "SeraBot could not write DeskDive's settings. Check the free disk space and try again.",
+    )?;
     let client = mcp::launch(&exe.path, &config)?;
     // One that appeared in between would have been used instead of the settings.
     if !matches!(daemon(), Ok(false)) {
@@ -637,7 +644,10 @@ impl Computer {
             if steps.is_multiple_of(4)
                 && let Ok(_turn) = live.turn.try_lock()
             {
-                match live.client.tool("session_status", json!({}), STATUS_TIMEOUT) {
+                match live
+                    .client
+                    .tool("session_status", json!({}), STATUS_TIMEOUT)
+                {
                     Ok(result) => {
                         if let Some(state) = payload(&result)["state"].as_str() {
                             self.set_state(live, LiveState::from_deskdive(state));
@@ -675,8 +685,7 @@ impl Computer {
             Phase::Live(live) => {
                 let live = Arc::clone(live);
                 live.ended.store(true, Ordering::SeqCst);
-                live.state
-                    .store(LiveState::Stopped as u8, Ordering::SeqCst);
+                live.state.store(LiveState::Stopped as u8, Ordering::SeqCst);
                 *phase = Phase::Stopping;
                 drop(phase);
                 self.set_notice(reason.notice());
@@ -839,7 +848,9 @@ impl Computer {
                 Err(std::sync::TryLockError::WouldBlock) => {}
             }
             if end.saturating_duration_since(Instant::now()) < MIN_BUDGET {
-                return Err("Another action is still running on the PC. Wait, then try again.".into());
+                return Err(
+                    "Another action is still running on the PC. Wait, then try again.".into(),
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -897,7 +908,8 @@ impl Computer {
         if live.request.mode == ControlMode::View {
             return (
                 "refused",
-                "This session is view only. The person can start one with control on the PC.".into(),
+                "This session is view only. The person can start one with control on the PC."
+                    .into(),
             );
         }
         let action = match args
@@ -915,7 +927,10 @@ impl Computer {
         // Time passed while waiting.
         if live.remaining().is_zero() {
             self.end_live(&live, EndReason::Expired);
-            return ("refused", "The computer control session is over because its time was up.".into());
+            return (
+                "refused",
+                "The computer control session is over because its time was up.".into(),
+            );
         }
         if live.actions.fetch_add(1, Ordering::SeqCst) >= MAX_ACTIONS {
             return (
@@ -1456,11 +1471,15 @@ pub(crate) mod tests {
     #[test]
     fn a_changed_or_missing_program_is_never_started() {
         let root = super::super::install::tests::temp_root();
-        let missing = launch_installed(Some(&root), ControlMode::View).err().unwrap();
+        let missing = launch_installed(Some(&root), ControlMode::View)
+            .err()
+            .unwrap();
         assert!(missing.contains("Press Install"));
         super::super::install::tests::install_fake(&root, b"program");
         std::fs::write(install::exe_path(&root), b"other").unwrap();
-        let changed = launch_installed(Some(&root), ControlMode::View).err().unwrap();
+        let changed = launch_installed(Some(&root), ControlMode::View)
+            .err()
+            .unwrap();
         assert!(changed.contains("changed since"));
         // It stopped before writing any settings.
         assert!(!root.join(super::super::config::FILE_NAME).exists());
@@ -1670,7 +1689,12 @@ pub(crate) mod tests {
                 "applied_unverified",
                 "no evidence",
             ),
-            (json!({"status": "reviewing"}), false, "reviewing", "confirm"),
+            (
+                json!({"status": "reviewing"}),
+                false,
+                "reviewing",
+                "confirm",
+            ),
             (
                 json!({"status": "planned", "executed": false}),
                 false,
@@ -1689,7 +1713,12 @@ pub(crate) mod tests {
                 "failed",
                 "blocked",
             ),
-            (json!({"status": "surprise"}), false, "failed", "could not be read"),
+            (
+                json!({"status": "surprise"}),
+                false,
+                "failed",
+                "could not be read",
+            ),
         ] {
             let (got, detail) = act_answer(&tool_result(data, failed));
             assert_eq!(got, status);

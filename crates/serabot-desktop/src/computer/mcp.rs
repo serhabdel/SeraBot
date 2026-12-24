@@ -361,8 +361,7 @@ impl ChildProcess for Process {
         // The handle is still open, so the id cannot belong to another process.
         #[cfg(windows)]
         if let Some(root) = std::env::var_os("SystemRoot") {
-            let mut taskkill =
-                Command::new(Path::new(&root).join("System32").join("taskkill.exe"));
+            let mut taskkill = Command::new(Path::new(&root).join("System32").join("taskkill.exe"));
             taskkill
                 .args(["/PID", &self.0.id().to_string(), "/T", "/F"])
                 .stdin(Stdio::null())
@@ -382,11 +381,7 @@ fn failure_line(stderr: &str) -> Option<String> {
         .lines()
         .rev()
         .find_map(|line| line.strip_prefix("DeskDive: "))?;
-    let clean: String = line
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(200)
-        .collect();
+    let clean: String = line.chars().filter(|c| !c.is_control()).take(200).collect();
     (!clean.trim().is_empty()).then_some(clean)
 }
 
@@ -424,7 +419,10 @@ pub fn launch(exe: &Path, config: &Path) -> Result<McpClient, String> {
         client.shutdown();
         // The reason is the last thing written: give the reader a moment.
         for _ in 0..20 {
-            if log_thread.as_ref().is_ok_and(|thread| !thread.is_finished()) {
+            if log_thread
+                .as_ref()
+                .is_ok_and(|thread| !thread.is_finished())
+            {
                 std::thread::sleep(Duration::from_millis(25));
             }
         }
@@ -714,12 +712,14 @@ pub(super) mod tests {
 
     #[test]
     fn a_garbage_line_is_skipped_but_a_stream_of_them_is_not() {
-        let child = fake_child(|name, _| match name {
+        let child = fake_child(|name, _| {
+            match name {
             "one" => Reply::Raw(
                 b"not json\n{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":7}\n"
                     .to_vec(),
             ),
             _ => Reply::Raw(b"noise\n".repeat(20)),
+        }
         });
         assert_eq!(child.client.tool("one", json!({}), SOON).unwrap(), 7);
         assert_eq!(
@@ -825,10 +825,7 @@ pub(super) mod tests {
                 Ok(_) => panic!("the stand-in never answers"),
             })
             .expect("the stand-in ran");
-        assert_eq!(
-            error,
-            "DeskDive could not start. It said: synthetic reason"
-        );
+        assert_eq!(error, "DeskDive could not start. It said: synthetic reason");
         let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
         assert_eq!(args.trim(), format!("--config {} mcp", config.display()));
         let env = std::fs::read_to_string(dir.join("env.txt")).unwrap();

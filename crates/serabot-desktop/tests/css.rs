@@ -165,18 +165,17 @@ fn removed_outlines_have_a_replacement() {
     for (file, css) in sheets() {
         for (selector, body) in rules(&css) {
             let removes = body.split(';').any(|d| {
-                d.split_once(':').is_some_and(|(p, v)| {
-                    p.trim() == "outline" && matches!(v.trim(), "none" | "0")
-                })
+                d.split_once(':')
+                    .is_some_and(|(p, v)| p.trim() == "outline" && matches!(v.trim(), "none" | "0"))
             });
             if !removes || draws_ring(&body) || shared_ring_wins(&selector) {
                 continue;
             }
             let elsewhere = RING_ELSEWHERE.iter().any(|(from, ring)| {
                 selector.starts_with(from)
-                    && all.iter().any(|(s, b)| {
-                        s.contains(ring) && (draws_ring(b) || b.contains("outline:"))
-                    })
+                    && all
+                        .iter()
+                        .any(|(s, b)| s.contains(ring) && (draws_ring(b) || b.contains("outline:")))
             });
             if !elsewhere {
                 bare.push(format!("{file}: {selector}"));
@@ -276,7 +275,12 @@ fn text_pairs_reach_four_point_five_to_one() {
                 "--warn",
                 "--danger",
             ] {
-                theme.check(&format!("{text} on {plane}"), theme.color(text), back, &mut failed);
+                theme.check(
+                    &format!("{text} on {plane}"),
+                    theme.color(text),
+                    back,
+                    &mut failed,
+                );
             }
         }
         // Chips: the status word on its own soft tint, on cards and the page.
@@ -288,7 +292,12 @@ fn text_pairs_reach_four_point_five_to_one() {
             }
         }
         for text in ["--tok-kw", "--tok-str", "--tok-com", "--tok-num"] {
-            theme.check(text, theme.color(text), theme.color("--code-bg"), &mut failed);
+            theme.check(
+                text,
+                theme.color(text),
+                theme.color("--code-bg"),
+                &mut failed,
+            );
         }
         let on = theme.color("--on-accent");
         theme.check("on accent", on, theme.color("--accent"), &mut failed);
@@ -320,7 +329,10 @@ fn status_pills_reach_four_point_five_to_one() {
                     .expect(property)
             };
             let token = |v: &str| {
-                let v = v.trim().strip_prefix("var(").expect("pill colours use tokens");
+                let v = v
+                    .trim()
+                    .strip_prefix("var(")
+                    .expect("pill colours use tokens");
                 theme.color(&v[..name_len(v)])
             };
             let background = value("background");

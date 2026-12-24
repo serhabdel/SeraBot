@@ -1115,8 +1115,7 @@ mod tests {
         );
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (polls, answers, requests) =
-                    (polls.clone(), answers.clone(), requests.clone());
+                let (polls, answers, requests) = (polls.clone(), answers.clone(), requests.clone());
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream);
                     let mut first = String::new();
@@ -1212,10 +1211,14 @@ mod tests {
     fn a_live_session_polls_without_folders_and_says_when_it_ends() {
         let (computer, _child) = live_computer(ControlMode::View);
         let server = fake_server(200);
-        server.requests.lock().unwrap().push_back(serde_json::json!({
-            "id": "req-1", "op": "pc_observe", "root": "computer", "path": ".",
-            "args": {"max_edge": 1280}
-        }));
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .push_back(serde_json::json!({
+                "id": "req-1", "op": "pc_observe", "root": "computer", "path": ".",
+                "args": {"max_edge": 1280}
+            }));
         let agent = agent_for(&server, Vec::new(), &computer).unwrap();
         until("the answer", || !server.answers.lock().unwrap().is_empty());
         let (id, answer) = server.answers.lock().unwrap()[0].clone();
@@ -1224,7 +1227,10 @@ mod tests {
         {
             let polls = server.polls.lock().unwrap();
             let sent = &polls[0]["computer"];
-            assert_eq!((&sent["bot"], &sent["mode"]), (&"main".into(), &"view".into()));
+            assert_eq!(
+                (&sent["bot"], &sent["mode"]),
+                (&"main".into(), &"view".into())
+            );
             assert_eq!(sent["state"], "ready");
             assert!(sent["expires_in_secs"].as_u64().unwrap() <= 300);
         }
@@ -1246,9 +1252,13 @@ mod tests {
     fn a_stop_from_the_server_ends_the_session() {
         let (computer, _child) = live_computer(ControlMode::Control);
         let server = fake_server(200);
-        server.requests.lock().unwrap().push_back(serde_json::json!({
-            "id": "req-1", "op": "pc_stop", "root": "computer", "path": "."
-        }));
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .push_back(serde_json::json!({
+                "id": "req-1", "op": "pc_stop", "root": "computer", "path": "."
+            }));
         let _agent = agent_for(&server, Vec::new(), &computer).unwrap();
         until("the stop", || !computer.is_live());
         until("the answer", || !server.answers.lock().unwrap().is_empty());

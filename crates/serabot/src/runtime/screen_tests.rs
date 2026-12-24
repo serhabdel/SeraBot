@@ -82,7 +82,8 @@ fn setup_computer(uri: &str, provider_kind: Option<&str>) -> (Runtime, Store, Ar
     )
     .unwrap()
     .with_computer(relay.clone());
-    let report = json!({"bot": "main", "mode": "control", "expires_in_secs": 900, "state": "ready"});
+    let report =
+        json!({"bot": "main", "mode": "control", "expires_in_secs": 900, "state": "ready"});
     relay
         .report_computer(
             &admin(&store),
@@ -339,10 +340,7 @@ async fn a_screen_whose_session_ended_is_not_sent() {
         let mut outgoing = messages.clone();
         runtime.attach_screen(&user, turn, &mut outgoing);
         assert_eq!(outgoing.len(), 2);
-        assert_eq!(
-            outgoing[1].content.as_deref(),
-            Some(EARLIER_SCREEN_OMITTED)
-        );
+        assert_eq!(outgoing[1].content.as_deref(), Some(EARLIER_SCREEN_OMITTED));
     }
 }
 

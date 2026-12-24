@@ -1153,12 +1153,11 @@ impl Gateway {
         };
         // The owner must be able to read everything a computer action types, so
         // that card is long enough for the longest text, escaped.
-        let (preview_chars, summary_chars) =
-            if spec.name == crate::computer_control::PC_ACT_TOOL {
-                (5000, 5500)
-            } else {
-                (600, 1000)
-            };
+        let (preview_chars, summary_chars) = if spec.name == crate::computer_control::PC_ACT_TOOL {
+            (5000, 5500)
+        } else {
+            (600, 1000)
+        };
         let preview = truncate_chars(canonical, preview_chars);
         let combined = format!("{headline}\nPayload: {preview}");
         if self.policy.is_allowed(&combined) {

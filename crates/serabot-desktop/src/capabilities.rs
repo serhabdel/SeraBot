@@ -683,9 +683,7 @@ mod tests {
         assert_eq!(KNOWN_TOOL_PACKS.len(), 15);
         let unique: std::collections::HashSet<_> = KNOWN_TOOL_PACKS.iter().copied().collect();
         assert_eq!(unique.len(), 15);
-        for required in [
-            "vault", "fleet", "python", "custom", "routines", "computer",
-        ] {
+        for required in ["vault", "fleet", "python", "custom", "routines", "computer"] {
             assert!(
                 KNOWN_TOOL_PACKS.contains(&required),
                 "missing pack {required}"
