@@ -20,7 +20,7 @@ pub const LIVE_BROWSER_TOOLS: &[&str] = &[
 /// Every tool pack exposed by the server (`crates/serabot/src/tool_packs.rs`).
 pub const KNOWN_TOOL_PACKS: &[&str] = &[
     "office", "browser", "image", "local", "mail", "cloud", "social", "projects", "jobs", "vault",
-    "fleet", "python", "custom", "routines",
+    "fleet", "python", "custom", "routines", "computer",
 ];
 
 /// Whether the connected server knows [`LIVE_BROWSER_TOOLS`]. An unknown
@@ -680,10 +680,10 @@ mod tests {
 
     #[test]
     fn known_tool_packs_cover_all_14_server_packs() {
-        assert_eq!(KNOWN_TOOL_PACKS.len(), 14);
+        assert_eq!(KNOWN_TOOL_PACKS.len(), 15);
         let unique: std::collections::HashSet<_> = KNOWN_TOOL_PACKS.iter().copied().collect();
-        assert_eq!(unique.len(), 14);
-        for required in ["vault", "fleet", "python", "custom", "routines"] {
+        assert_eq!(unique.len(), 15);
+        for required in ["vault", "fleet", "python", "custom", "routines", "computer"] {
             assert!(
                 KNOWN_TOOL_PACKS.contains(&required),
                 "missing pack {required}"
