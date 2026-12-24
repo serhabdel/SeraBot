@@ -110,7 +110,8 @@ fn base(app: &mut App) {
     app.session.state.draft = catalog.selection.clone();
     app.session.state.catalog = Some(catalog);
     let bot: BotSummary = parse(json!({
-        "id": "analyst", "display_name": "Analyst", "role": "analyst", "enabled": true
+        "id": "analyst", "display_name": "Analyst", "role": "analyst", "enabled": true,
+        "live": true, "tools": [], "skills": []
     }));
     app.session.state.listed_bots = vec![bot];
     app.session.select_route_bot("analyst");

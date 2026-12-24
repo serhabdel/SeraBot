@@ -525,7 +525,6 @@ pub fn code_box(k: &Kit, key: &str, value: &str) -> El {
         .w_full()
         .max_h(180.0)
         .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k)
         .radius(k.radius.md)
         .fill(k.c.layer_02)
         .child(
@@ -533,6 +532,7 @@ pub fn code_box(k: &Kit, key: &str, value: &str) -> El {
                 .selectable(true)
                 .padding(10.0),
         )
+        .scroll_bar(k)
 }
 
 /// The steps of the turn in progress, while no reply carries them yet.
@@ -738,7 +738,7 @@ fn step_failure(s: &App, k: &Kit, step: &Step, title: &str) -> El {
                 "Open AI providers",
                 ButtonVariant::Neutral,
                 |s| {
-                    s.session.open_section(Section::Providers);
+                    s.session.open_page(Section::Providers);
                 },
             ));
         }

@@ -371,14 +371,14 @@ fn run(app: &mut App, key: &str, action: Action) {
     app.ui.palette = State::default();
     app.session.touch_palette_recent(key);
     match action {
-        Action::Section(section) => app.session.open_section(section),
+        Action::Section(section) => app.session.open_page(section),
         Action::Settings(section) => app.session.open_settings_section(section),
         Action::Bot(id) => {
-            app.session.open_section(Section::Chat);
+            app.session.open_page(Section::Chat);
             app.session.open_bot_chat(id);
         }
         Action::Chat(id) => {
-            app.session.open_section(Section::Chat);
+            app.session.open_page(Section::Chat);
             app.session.open_conversation(id);
         }
         Action::NewChat => bots::open_new_chat(app, None),
@@ -386,7 +386,7 @@ fn run(app: &mut App, key: &str, action: Action) {
         Action::NewGroup => bots::open_new_group(app),
         Action::ComposeMail => {
             app.session.mail_compose_request = true;
-            app.session.open_section(Section::Mail);
+            app.session.open_page(Section::Mail);
         }
         Action::Theme => {
             let next = if app.session.theme == Theme::Dark {
@@ -447,7 +447,9 @@ fn on_key(app: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     };
     app.ui.palette.selected = next;
-    tx.scroll_into_view(format!("palette-row-{next}"));
+    if let Some((entry, _)) = matches(app).into_iter().nth(next) {
+        tx.scroll_into_view(format!("palette-{}", entry.key));
+    }
     true
 }
 
@@ -501,7 +503,7 @@ fn body(app: &App, k: &Kit) -> El {
         let key = entry.key.clone();
         let action = entry.action.clone();
         let mut line = row()
-            .key(format!("palette-row-{at}"))
+            .key(format!("palette-{key}"))
             .w_full()
             .min_h(36.0)
             .items_center()
@@ -548,8 +550,8 @@ fn body(app: &App, k: &Kit) -> El {
                 .w_full()
                 .h(340.0)
                 .scroll(rune::ScrollSpec::default())
-                .scroll_bar(k)
-                .child(list),
+                .child(list)
+                .scroll_bar(k),
         )
         .child(
             text("Arrow keys to move \u{b7} Enter to open \u{b7} Esc to close")
@@ -618,7 +620,9 @@ mod tests {
     #[test]
     fn a_row_opens_its_section_and_closes_the_palette() {
         let mut rt = runtime(SCENES[0].1, (1280.0, 820.0), Theme::Dark);
-        press(&mut rt, "Mail");
+        // The row key, not the label: the rail's Mail tab shares the label and
+        // sits under the palette's modal scrim.
+        press(&mut rt, "palette-sec:Mail");
         assert!(!rt.state.ui.palette.open);
         assert_eq!(rt.state.session.section, Section::Mail);
         assert_eq!(

@@ -30,10 +30,12 @@ fn base(app: &mut App, section: SettingsSection, admin: bool) {
 fn bots(app: &mut App) {
     app.session.state.listed_bots = vec![
         de(
-            json!({"id":"main","role":"main","enabled":true,"live":true,"require_approval":["mail_send"]}),
+            json!({"id":"main","role":"main","enabled":true,"live":true,"tools":[],"skills":[],
+                   "require_approval":["mail_send"]}),
         ),
         de(
-            json!({"id":"scribe","role":"worker","enabled":true,"live":true,"require_approval":["mail_send","local_write"]}),
+            json!({"id":"scribe","role":"worker","enabled":true,"live":true,"tools":[],"skills":[],
+                   "require_approval":["mail_send","local_write"]}),
         ),
     ];
     app.session.state.bots_loaded = true;

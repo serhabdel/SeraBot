@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::time::{Instant, SystemTime};
 
-use rune::{Cx, El, Key, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, GrowthSpec, Key, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     BadgeVariant, Button, ButtonVariant, IconButton, Kit, SegmentedControl, Skeleton, Switch,
     TextInput,
@@ -403,6 +403,7 @@ fn body(s: &App, k: &Kit, cx: &mut Cx<App>, filtered: Vec<LogEntry>) -> El {
             .border(1.0, k.c.border_weak)
             .role("log")
             .label("Server logs")
+            .growth(GrowthSpec::default())
             .scroll(ScrollSpec::stick_bottom())
             .virtual_rows(
                 count,

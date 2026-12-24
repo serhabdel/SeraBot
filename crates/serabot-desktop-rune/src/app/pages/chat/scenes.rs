@@ -197,8 +197,8 @@ fn approvals(app: &mut App) {
     task(app, "awaiting_approval");
     app.session.state.approvals_loaded = true;
     app.session.state.approvals = from(json!([
-        {"id": "ap1", "action_id": "act1", "tool": "mail_send", "risk_tier": "high",
-         "summary": "Send an email to noor@example.invalid with the March summary\n{\"to\":\"noor@example.invalid\",\"subject\":\"Harbor, March\"}",
+        {"id": "ap1", "action_id": "act1", "tool": "mail_send", "risk_tier": "critical",
+         "summary": "Send an email to noor@example.invalid with the March summary\nPayload: {\"to\":\"noor@example.invalid\",\"subject\":\"Harbor, March\"}",
          "expires_at": "2099-01-01T00:00:00Z"},
     ]));
 }

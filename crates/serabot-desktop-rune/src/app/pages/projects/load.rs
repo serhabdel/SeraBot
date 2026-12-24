@@ -343,7 +343,7 @@ pub fn ask_in_chat(app: &mut App, path: &str) {
     };
     let line = format!("Please review `{}`: ", file.inbox_path);
     app.session.replace_composer(line);
-    app.session.open_section(Section::Chat);
+    app.session.open_page(Section::Chat);
 }
 
 pub fn save_copy(tx: &mut Tx, path: &str) {

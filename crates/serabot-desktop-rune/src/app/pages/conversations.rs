@@ -79,7 +79,7 @@ fn search_messages(app: &mut App) {
 }
 
 fn open_chat(app: &mut App, id: &str) {
-    app.session.open_section(Section::Chat);
+    app.session.open_page(Section::Chat);
     app.session.open_conversation(id.to_owned());
 }
 
@@ -490,7 +490,7 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
             Some(
                 Button::new("Go to Chat")
                     .variant(ButtonVariant::Neutral)
-                    .on_press(|s: &mut App| s.session.open_section(Section::Chat))
+                    .on_press(|s: &mut App| s.session.open_page(Section::Chat))
                     .build(k),
             ),
         ));

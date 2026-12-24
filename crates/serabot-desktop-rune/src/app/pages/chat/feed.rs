@@ -58,7 +58,6 @@ pub fn view(s: &App, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
-        .scroll_bar(k)
         .on_at_bottom_if(|s: &mut App, at| {
             let newest = s.session.state.messages.last().map(|m| m.id.clone());
             let away = &mut room_mut(s).away_from;
@@ -93,7 +92,10 @@ pub fn view(s: &App, k: &Kit) -> El {
                     // Only the open index marks where the reader is.
                     moved && room.popup == Some(Popup::Index)
                 }),
-        );
+        )
+        // Wrap last: ScrollBar::scroll_bar returns an outer wrapper, so any
+        // .child() after it would land outside the scroll viewport.
+        .scroll_bar(k);
     let mut area = area.child(feed);
     if let Some(pill) = latest_pill(s, k) {
         area = area.child(pill);
@@ -171,7 +173,7 @@ fn memory_note(k: &Kit, words: &str) -> El {
         .child(rune::icon(&icons::MEMORY, 14.0).color(k.c.text_faint))
         .child(para(helpers::plain(words), k.ty.small, k.c.text_muted))
         .child(button(k, "Open memory", ButtonVariant::Ghost, |s| {
-            s.session.open_section(Section::Memory);
+            s.session.open_page(Section::Memory);
         }))
 }
 

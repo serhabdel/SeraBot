@@ -591,7 +591,7 @@ fn open_site(app: &mut App, tx: &mut Tx, target: String) {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("social")
                         .to_owned();
-                    a.session.open_section(Section::Browser);
+                    a.session.open_page(Section::Browser);
                     a.session.panel.focus_session(&session_id);
                 }
                 Err(error) => a.ui.integrations.social.error = Some(error),

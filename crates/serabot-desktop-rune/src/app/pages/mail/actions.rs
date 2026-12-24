@@ -882,7 +882,7 @@ pub fn ask_bot(app: &mut App, instruction: &str) {
     );
     app.session.replace_composer(prompt);
     app.session
-        .open_section(serabot_desktop::session::Section::Chat);
+        .open_page(serabot_desktop::session::Section::Chat);
 }
 
 // ----------------------------------------------------------- selection ----

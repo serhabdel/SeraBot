@@ -302,7 +302,7 @@ pub fn attach(app: &mut App, tx: &mut Tx, id: &str) {
                     app.session.attach_notice = None;
                     app.ui.library.detail = None;
                     app.ui.library.viewer = None;
-                    app.session.open_section(Section::Chat);
+                    app.session.open_page(Section::Chat);
                 }
                 Err(error) => app.session.push_toast(
                     ToastTone::Error,

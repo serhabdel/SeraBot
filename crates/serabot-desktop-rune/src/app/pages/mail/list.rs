@@ -227,7 +227,7 @@ pub fn sidebar(k: &Kit, m: &State) -> El {
             0,
             |s: &mut App| {
                 s.session
-                    .open_section(serabot_desktop::session::Section::Integrations)
+                    .open_page(serabot_desktop::session::Section::Integrations)
             },
         ))
 }

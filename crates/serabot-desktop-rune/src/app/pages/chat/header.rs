@@ -183,7 +183,7 @@ fn title_popover(s: &App, k: &Kit, title: &str, bot: Option<&str>, layer: &mut V
         return Button::new(title.to_owned())
             .help("Open all conversations")
             .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut App| s.session.open_section(Section::Conversations))
+            .on_press(|s: &mut App| s.session.open_page(Section::Conversations))
             .build(k)
             .key("chat-title")
             .max_w_full()
@@ -229,8 +229,7 @@ fn history(s: &App, k: &Kit, bot: &str) -> El {
         .key("history-list")
         .w_full()
         .max_h(320.0)
-        .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k);
+        .scroll(rune::ScrollSpec::default());
     if list.is_none() && !state.bot_chats_loaded.contains(bot) {
         rows = rows.child(Skeleton::new().lines(3).build(k));
     }
@@ -267,7 +266,7 @@ fn history(s: &App, k: &Kit, bot: &str) -> El {
         }
     }
     let new = bot.to_owned();
-    body.child(rows).child(
+    body.child(rows.scroll_bar(k)).child(
         row()
             .w_full()
             .gap(8.0)
@@ -277,7 +276,7 @@ fn history(s: &App, k: &Kit, bot: &str) -> El {
             }))
             .child(button(k, "All conversations", ButtonVariant::Ghost, |s| {
                 close_popup(s);
-                s.session.open_section(Section::Conversations);
+                s.session.open_page(Section::Conversations);
             })),
     )
 }
@@ -388,7 +387,7 @@ fn more_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         menu = menu.item(
             MenuItem::new("Watch the browser")
                 .icon(&icons::GLOBE)
-                .on_select(|s: &mut App| s.session.open_section(Section::Browser)),
+                .on_select(|s: &mut App| s.session.open_page(Section::Browser)),
         );
     }
     if accepts && session.state.connected {
@@ -727,7 +726,6 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
             .w_full()
             .max_h(180.0)
             .scroll(rune::ScrollSpec::default())
-            .scroll_bar(k)
             .role("list");
         for pin in pins {
             let (go, remove) = (pin.id.clone(), pin.id.clone());
@@ -757,7 +755,7 @@ pub fn pins_strip(s: &App, k: &Kit) -> Option<El> {
                     ),
             );
         }
-        strip = strip.child(list);
+        strip = strip.child(list.scroll_bar(k));
     }
     Some(strip)
 }
@@ -843,8 +841,7 @@ fn index_list(s: &App, k: &Kit, entries: &[IndexEntry]) -> El {
         .key("index-list")
         .w_full()
         .max_h(320.0)
-        .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k);
+        .scroll(rune::ScrollSpec::default());
     let shown = chat_index::filter_entries(entries, &room(s).index_query.text);
     if shown.is_empty() {
         list = list.child(para("No question matches.", k.ty.ui, k.c.text_muted).padding(10.0));
@@ -887,5 +884,5 @@ fn index_list(s: &App, k: &Kit, entries: &[IndexEntry]) -> El {
                 .on_edit(|s: &mut App| &mut room_mut(s).index_query)
                 .build(k),
         )
-        .child(list)
+        .child(list.scroll_bar(k))
 }

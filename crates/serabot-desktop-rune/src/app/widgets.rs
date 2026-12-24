@@ -52,8 +52,8 @@ pub fn scroll(k: &Kit, key: &str, content: El) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k)
         .child(content)
+        .scroll_bar(k)
 }
 
 /// Wrapped secondary text.

@@ -372,7 +372,7 @@ fn welcome(k: &Kit, m: &State) -> El {
     }
     let connect = Button::new("Connect mailbox")
         .variant(ButtonVariant::Submit)
-        .on_press(|s: &mut App| s.session.open_section(Section::Integrations))
+        .on_press(|s: &mut App| s.session.open_page(Section::Integrations))
         .build(k);
     let mut body = col()
         .w_full()

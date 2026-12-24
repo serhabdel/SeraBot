@@ -323,7 +323,7 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
         el().child(
             Button::new("Open the library")
                 .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut App| s.session.open_section(Section::Library))
+                .on_press(|s: &mut App| s.session.open_page(Section::Library))
                 .build(k),
         ),
     );

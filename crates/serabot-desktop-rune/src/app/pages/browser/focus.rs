@@ -182,7 +182,7 @@ fn banner(s: &App, k: &Kit, block: &SigninBlocked) -> El {
                     BannerAction::ConnectGoogle => {
                         s.session.open_google_connector("google_drive");
                     }
-                    BannerAction::Integrations => s.session.open_section(Section::Integrations),
+                    BannerAction::Integrations => s.session.open_page(Section::Integrations),
                 })
                 .build(k),
         );
@@ -384,7 +384,7 @@ fn actions(s: &App, k: &Kit, info: &BrowserSessionInfo) -> El {
             Button::new("Open conversation")
                 .icon(&icons::CHAT)
                 .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut App| s.session.open_section(Section::Chat))
+                .on_press(|s: &mut App| s.session.open_page(Section::Chat))
                 .build(k),
         );
     }

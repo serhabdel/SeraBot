@@ -33,7 +33,7 @@ fn every_scene_fits() {
 #[test]
 fn nothing_is_approved_before_a_press() {
     let mut rt = open("chat-approval");
-    assert!(shows(&rt, "High risk") || shows(&rt, "High"));
+    assert!(shows(&rt, "Critical risk"));
     assert!(!rt.state.ui.chat.room.busy.contains_key("ap1"));
     // The payload is folded until asked for, and there is no standing approval.
     assert!(!shows(&rt, "\"subject\""));

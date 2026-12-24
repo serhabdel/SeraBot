@@ -388,7 +388,7 @@ fn relay_row(s: &App, k: &Kit, p: &ProviderStatus) -> Option<El> {
                     .build(k),
             )
             .child(parts::body(k, "Route through this PC"))
-            .child(el().grow(1.0).min_w(0.0).child(parts::note(
+            .child(col().grow(1.0).min_w(0.0).child(parts::note(
                 k,
                 "Only the listed provider hosts can be reached, never your home network. When this PC is off, those providers fail over to the next route.",
             ))),

@@ -664,7 +664,7 @@ pub(super) fn select(s: &mut App, selected: Selected) {
 
 pub(super) fn open_chat(s: &mut App, conversation: &str) {
     s.session.open_conversation(conversation.to_owned());
-    s.session.open_section(Section::Chat);
+    s.session.open_page(Section::Chat);
 }
 
 pub const SCENES: &[Scene] = &[

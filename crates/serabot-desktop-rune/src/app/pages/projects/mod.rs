@@ -183,6 +183,7 @@ fn confirm_dialog(k: &Kit, state: &State, layer: &mut Vec<El>) {
                 .key("confirm-yes"),
         );
     Dialog::alert("project-confirm", title)
+        .open(true)
         .width(440.0)
         .child(
             col()

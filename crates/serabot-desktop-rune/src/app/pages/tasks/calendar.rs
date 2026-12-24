@@ -54,7 +54,7 @@ pub(super) fn view(s: &App, k: &Kit, today: &str, sync: &Sync) -> Vec<El> {
         }));
     if !external {
         strip = strip.child(shared::ghost(k, "Open Integrations", |s| {
-            s.session.open_section(Section::Integrations)
+            s.session.open_page(Section::Integrations)
         }));
     }
     let mut blocks = vec![strip];
@@ -72,7 +72,7 @@ pub(super) fn view(s: &App, k: &Kit, today: &str, sync: &Sync) -> Vec<El> {
             k,
             &message,
             Some(shared::button(k, "Open Integrations", |s| {
-                s.session.open_section(Section::Integrations)
+                s.session.open_page(Section::Integrations)
             })),
         ));
     }

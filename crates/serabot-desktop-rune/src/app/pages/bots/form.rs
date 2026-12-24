@@ -916,7 +916,7 @@ fn abilities(app: &App, k: &Kit) -> El {
                         Button::new(format!("Connect {}", missing.name))
                             .variant(ButtonVariant::Ghost)
                             .on_press(move |s: &mut App| {
-                                s.session.open_section(match page {
+                                s.session.open_page(match page {
                                     serabot_desktop::capabilities::MissingPage::Connectors => {
                                         Section::Integrations
                                     }
@@ -1093,7 +1093,7 @@ fn about(app: &App, k: &Kit, bot: &str) -> El {
             Button::new("Open memory")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut App| {
-                    s.session.open_section(Section::Memory);
+                    s.session.open_page(Section::Memory);
                     s.session.request_close_bot_settings();
                 })
                 .build(k),
@@ -1102,7 +1102,7 @@ fn about(app: &App, k: &Kit, bot: &str) -> El {
             Button::new("Open the library")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut App| {
-                    s.session.open_section(Section::Library);
+                    s.session.open_page(Section::Library);
                     s.session.request_close_bot_settings();
                 })
                 .build(k),

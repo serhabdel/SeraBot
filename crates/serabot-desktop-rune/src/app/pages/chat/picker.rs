@@ -304,8 +304,7 @@ fn panel(s: &App, k: &Kit) -> El {
         .label("Models")
         .w_full()
         .max_h(260.0)
-        .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k);
+        .scroll(rune::ScrollSpec::default());
     let highlighted = room(s).model.index;
     let mut at = 0;
     if auto_shown(s) {
@@ -336,7 +335,7 @@ fn panel(s: &App, k: &Kit) -> El {
         ));
         at += 1;
     }
-    body = body.child(list);
+    body = body.child(list.scroll_bar(k));
     if let Some(accounts) = accounts(s, k) {
         body = body.child(accounts);
     }

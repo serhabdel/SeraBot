@@ -520,8 +520,8 @@ pub fn body(k: &Kit, doc: &Doc, page: usize, raw: bool, zoom: f32, width: f32, h
                         .w_full()
                         .h(height)
                         .scroll_xy()
-                        .scroll_bar(k)
                         .child(slide(k, current, page, pictures, fit * zoom))
+                        .scroll_bar(k)
                 }
                 None => widgets::muted(k, "This presentation has no slides."),
             }

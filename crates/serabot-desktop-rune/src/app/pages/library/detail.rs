@@ -499,13 +499,13 @@ fn viewer_dialog(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
                 .w_full()
                 .h(height)
                 .scroll_xy()
-                .scroll_bar(k)
                 .child(
                     el().pixels_fit(pixels, SurfaceFit::Fit)
                         .w(w * scale)
                         .h(h * scale)
                         .label(item.label()),
                 )
+                .scroll_bar(k)
         }
     };
     let single = list.len() < 2;
@@ -625,6 +625,7 @@ fn confirm_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .key("delete-yes"),
         );
     Dialog::alert("library-delete", "Delete this file?")
+        .open(true)
         .width(440.0)
         .child(body)
         .footer(footer)

@@ -18,15 +18,17 @@ const REMOVABLE: [&str; 4] = ["tavily", "firecrawl", "agentmail", "notion"];
 /// The sheet for `id`: a title and what it holds.
 pub fn view(s: &App, k: &Kit, id: &str, layer: &mut Vec<El>) {
     let mut over = Vec::new();
-    let (title, mut content) = if id == WHATSAPP_PERSONAL_ID {
+    let (title, mut content, footer) = if id == WHATSAPP_PERSONAL_ID {
         (
             "WhatsApp Linked Device".to_owned(),
             vec![phone::whatsapp(s, k)],
+            None,
         )
     } else if id == "mail" {
-        ("Mail (SMTP / IMAP)".to_owned(), mail::view(s, k, &mut over))
+        let (content, footer) = mail::view(s, k, &mut over);
+        ("Mail (SMTP / IMAP)".to_owned(), content, footer)
     } else {
-        (connector_title(id), connector(s, k, id))
+        (connector_title(id), connector(s, k, id), None)
     };
     if id != WHATSAPP_PERSONAL_ID && id != "mail" {
         content.push(parts::actions(vec![parts::ghost(
@@ -36,7 +38,7 @@ pub fn view(s: &App, k: &Kit, id: &str, layer: &mut Vec<El>) {
             |a, _| a.session.refresh_connectors(),
         )]));
     }
-    parts::dialog(k, layer, "connector-sheet", &title, content, None, close);
+    parts::dialog(k, layer, "connector-sheet", &title, content, footer, close);
     layer.append(&mut over);
 }
 

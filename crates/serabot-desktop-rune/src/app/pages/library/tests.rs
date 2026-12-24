@@ -50,6 +50,7 @@ fn the_tabs_and_the_search_narrow_the_list() {
     assert!(shows(&rt, "member-list.csv"));
     assert!(!shows(&rt, "planting-plan.docx"));
     rt.state.ui.library.search = rune::TextEdit::new("nothing like this");
+    rt.invalidate();
     rt.frame(2.0);
     assert!(shows(&rt, "No files match these filters"));
     press(&mut rt, "library-reset");

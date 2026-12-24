@@ -473,7 +473,7 @@ fn recent_chats(app: &App, k: &Kit, bot: &str, list: &mut Vec<El>, layer: &mut V
                     .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut App| {
                         s.session
-                            .open_section(serabot_desktop::session::Section::Conversations);
+                            .open_page(serabot_desktop::session::Section::Conversations);
                     })
                     .build(k),
             ),
@@ -630,8 +630,8 @@ pub fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(rune::ScrollSpec::default())
-                .scroll_bar(k)
-                .child(col().w_full().gap(2.0).children(list)),
+                .child(col().w_full().gap(2.0).children(list))
+                .scroll_bar(k),
         )
 }
 

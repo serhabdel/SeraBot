@@ -51,8 +51,8 @@ pub fn overlay(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) {
                 .w_full()
                 .max_h((window.1 - 260.0).max(240.0))
                 .scroll(rune::ScrollSpec::default())
-                .scroll_bar(k)
-                .child(body),
+                .child(body)
+                .scroll_bar(k),
         )
         .footer(
             row()
@@ -220,8 +220,8 @@ pub fn grid(k: &Kit, rows: &[Vec<String>]) -> El {
             .key("grid")
             .w_full()
             .scroll_x()
-            .scroll_bar(k)
-            .child(table),
+            .child(table)
+            .scroll_bar(k),
     );
     let hidden = rows.len().saturating_sub(MAX_ROWS);
     if hidden > 0 {

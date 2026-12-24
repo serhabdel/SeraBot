@@ -498,7 +498,7 @@ fn ai_assist(app: &mut App) {
     close(app);
     app.session.replace_composer(prompt);
     app.session
-        .open_section(serabot_desktop::session::Section::Chat);
+        .open_page(serabot_desktop::session::Section::Chat);
 }
 
 // ------------------------------------------------------------ recipients ----

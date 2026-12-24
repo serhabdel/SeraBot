@@ -255,6 +255,7 @@ pub fn conflict_dialog(k: &Kit, state: &State, layer: &mut Vec<El>) {
                 .key("conflict-overwrite"),
         );
     Dialog::alert("project-conflict", "This file changed on the server")
+        .open(true)
         .width(480.0)
         .child(col().w_full().px(16.0).py(8.0).child(widgets::muted(
             k,

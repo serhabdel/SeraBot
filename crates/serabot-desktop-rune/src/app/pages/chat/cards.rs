@@ -320,7 +320,7 @@ fn secret_card(s: &App, k: &Kit, card: &CardView, secret: &SecretCard) -> El {
             .child(
                 Button::new("Open vault")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut App| s.session.open_section(Section::Vault))
+                    .on_press(|s: &mut App| s.session.open_page(Section::Vault))
                     .build(k),
             ),
     )

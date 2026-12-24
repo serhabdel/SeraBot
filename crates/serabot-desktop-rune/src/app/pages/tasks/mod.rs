@@ -289,7 +289,7 @@ pub fn view(s: &App, k: &Kit, _cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
                     sync.label()
                 ),
                 Some(shared::button(k, "Open Integrations", |s| {
-                    s.session.open_section(Section::Integrations)
+                    s.session.open_page(Section::Integrations)
                 })),
             ));
         }

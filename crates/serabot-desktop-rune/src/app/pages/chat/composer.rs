@@ -183,8 +183,8 @@ fn run_slash(s: &mut App, action: SlashAction) {
                 s.session.new_bot_chat(bot);
             }
         }
-        SlashAction::Memory => s.session.open_section(Section::Memory),
-        SlashAction::Vault => s.session.open_section(Section::Vault),
+        SlashAction::Memory => s.session.open_page(Section::Memory),
+        SlashAction::Vault => s.session.open_page(Section::Vault),
         SlashAction::Attach => s.session.pick_attachments(),
         SlashAction::Stop => s.session.stop_turn(),
         SlashAction::Expand => {
@@ -282,7 +282,6 @@ pub fn suggestion_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .shrink()
         .max_h(280.0)
         .scroll(rune::ScrollSpec::default())
-        .scroll_bar(k)
         .padding(4.0);
     if list.is_empty() {
         body = body.child(para("Nothing matches.", k.ty.ui, k.c.text_muted).padding(10.0));
@@ -316,7 +315,7 @@ pub fn suggestion_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .fill(k.c.layer_01)
             .border(1.0, k.c.border_base)
             .clip_rounded(k.radius.lg)
-            .child(body),
+            .child(body.scroll_bar(k)),
     );
 }
 
@@ -429,8 +428,8 @@ pub fn dock(s: &App, k: &Kit, window_height: f32) -> El {
                 .max_w(COLUMN)
                 .max_h((window_height * 0.42).max(160.0))
                 .scroll(rune::ScrollSpec::default())
-                .scroll_bar(k)
-                .child(stack),
+                .child(stack)
+                .scroll_bar(k),
         );
     }
     dock.child(writing_box(s, k).w_full().max_w(COLUMN))
@@ -491,7 +490,7 @@ fn send_failure(s: &App, k: &Kit) -> Option<El> {
             k,
             "Open AI providers",
             ButtonVariant::Neutral,
-            |s| s.session.open_section(Section::Providers),
+            |s| s.session.open_page(Section::Providers),
         )),
         ChatAction::None => None,
     };
@@ -554,7 +553,7 @@ fn secret_guard(s: &App, k: &Kit) -> Option<El> {
                             .build(k),
                     )
                     .child(button(k, "Open the vault", ButtonVariant::Ghost, |s| {
-                        s.session.open_section(Section::Vault);
+                        s.session.open_page(Section::Vault);
                     })),
             )
             .build(k)
