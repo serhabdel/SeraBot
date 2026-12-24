@@ -40,14 +40,28 @@ fn setup_computer(uri: &str, provider_kind: Option<&str>) -> (Runtime, Store, Ar
     config.llm.model = "test".into();
     config.memory.auto_extract = false;
     config.base_dir = std::env::current_dir().unwrap();
+    // A named provider of the given kind — the id `default` is reserved for
+    // [llm] — with the bot routed through it, so the turn's model connection
+    // has that kind.
+    let mut route = None;
     if let Some(kind) = provider_kind {
         config.llm.providers.insert(
-            "default".into(),
+            "noimages".into(),
             crate::config::ProviderConfig {
+                base_url: uri.into(),
+                api_key_secret: "test_key".into(),
+                models: vec!["test".into()],
+                data_egress_approved: true,
                 kind: kind.into(),
                 ..Default::default()
             },
         );
+        route = Some(crate::config::BotRoute {
+            provider: "noimages".into(),
+            model: "test".into(),
+            thinking: None,
+            account: None,
+        });
     }
     let config = Arc::new(config);
     let store = Store::open(
@@ -64,13 +78,19 @@ fn setup_computer(uri: &str, provider_kind: Option<&str>) -> (Runtime, Store, Ar
     let llm = LlmClient::new(uri, "test", 10, 100)
         .unwrap()
         .with_model("test");
-    let router = ModelRouter::new(
-        &config.llm,
-        std::collections::BTreeMap::from([("default".into(), llm)]),
-    )
-    .unwrap();
+    let mut clients = std::collections::BTreeMap::from([("default".into(), llm)]);
+    if route.is_some() {
+        clients.insert(
+            "noimages".into(),
+            LlmClient::new(uri, "test", 10, 100)
+                .unwrap()
+                .with_model("test"),
+        );
+    }
+    let router = ModelRouter::new(&config.llm, clients).unwrap();
     let mut bot = bot();
     bot.config.tools = vec!["pc_observe".into(), "pc_act".into(), "pc_status".into()];
+    bot.config.route = route;
     let runtime = Runtime::new(
         config,
         store.clone(),

@@ -44,7 +44,19 @@ fn rig() -> Rig {
     register_computer_tools(&mut registry, relay.clone(), store.clone(), policy.clone()).unwrap();
     let gateway = Gateway::new(store.clone(), policy, registry, 1, false);
     let user = store.admin_user_id().unwrap();
-    let context = context(&user, "main");
+    // A real task and turn: an approval binds to the turn it was asked in,
+    // and the store fails closed when that turn row does not exist.
+    let task = store
+        .enqueue_task(&user, "turn", "main", &json!({}), 0, crate::domain::utc_now())
+        .unwrap();
+    store
+        .ensure_conversation_accepts_turns(&user, "dir:main")
+        .unwrap();
+    let turn = store
+        .create_turn(&user, &task.id, "main", "dir:main", &json!({}))
+        .unwrap();
+    let mut context = context(&user, "main");
+    context.turn_id = Some(turn.id);
     Rig {
         relay,
         gateway,
@@ -73,6 +85,11 @@ impl Rig {
         self.relay
             .report_computer(&self.context.user_id, Some(report("main", mode, 900)))
             .unwrap();
+    }
+
+    /// The turn this rig's context acts in; a screen is kept under its id.
+    fn turn(&self) -> &str {
+        self.context.turn_id.as_deref().expect("the rig has a turn")
     }
 
     /// Answer the next request like the desktop would, and return it.
@@ -275,11 +292,11 @@ async fn observe_speaks_the_contract_and_keeps_the_picture_out_of_the_output() {
     assert!(!everything.contains(&jpeg("pixels")));
     // The picture is there for the turn that asked, and for nobody else.
     let user = &rig.context.user_id;
-    let (id, image) = rig.relay.screen_for(user, "turn-1").unwrap();
+    let (id, image) = rig.relay.screen_for(user, rig.turn()).unwrap();
     assert!(output.content.contains(&id));
     assert_eq!(image.data_base64, jpeg("pixels"));
     assert!(rig.relay.screen_for(user, "turn-2").is_none());
-    assert!(rig.relay.screen_for("someone-else", "turn-1").is_none());
+    assert!(rig.relay.screen_for("someone-else", rig.turn()).is_none());
     // The next screen replaces it; the end of the turn clears it.
     let desktop = rig.answer(json!({"ok": true, "text": screen("later", "Notes")}));
     rig.gateway
@@ -287,10 +304,10 @@ async fn observe_speaks_the_contract_and_keeps_the_picture_out_of_the_output() {
         .await
         .unwrap();
     assert_eq!(desktop.await.unwrap().args, json!({"max_edge": 1280}));
-    let (_, image) = rig.relay.screen_for(user, "turn-1").unwrap();
+    let (_, image) = rig.relay.screen_for(user, rig.turn()).unwrap();
     assert_eq!(image.data_base64, jpeg("later"));
-    rig.relay.clear_screen(user, "turn-1");
-    assert!(rig.relay.screen_for(user, "turn-1").is_none());
+    rig.relay.clear_screen(user, rig.turn());
+    assert!(rig.relay.screen_for(user, rig.turn()).is_none());
 }
 
 #[tokio::test]
@@ -351,7 +368,7 @@ async fn an_unreadable_screen_is_refused() {
     }
     assert!(
         rig.relay
-            .screen_for(&rig.context.user_id, "turn-1")
+            .screen_for(&rig.context.user_id, rig.turn())
             .is_none()
     );
 }
