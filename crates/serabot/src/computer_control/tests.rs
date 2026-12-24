@@ -159,7 +159,7 @@ fn actions_have_exactly_one_kind_and_stay_in_bounds() {
         (json!({"key": ["Ctrl", "S"]}), "key"),
         (json!({"wait": {"ms": 500}}), "wait"),
     ] {
-        let parsed = parse(action.clone()).ok().expect(kind);
+        let parsed = parse(action.clone()).expect(kind);
         assert_eq!(parsed.kind(), kind);
         assert_eq!(serde_json::to_value(&parsed).unwrap(), action);
     }
@@ -532,7 +532,7 @@ async fn yolo_always_and_a_stored_grant_never_skip_the_approval() {
         .insert_grant(
             &user,
             PC_ACT_TOOL,
-            &crate::gateway::canonical_hash(&args).unwrap(),
+            &crate::util::canonical_hash(&args).unwrap(),
             Some("computer:main"),
             rig.gateway.policy().version(),
             &approval_id,

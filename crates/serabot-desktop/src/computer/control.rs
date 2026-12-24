@@ -675,7 +675,7 @@ impl Computer {
     pub fn end(&self, reason: EndReason) {
         let mut phase = lock(&self.shared.phase);
         match &*phase {
-            Phase::Idle | Phase::Stopping => return,
+            Phase::Idle | Phase::Stopping => (),
             Phase::Starting(cancelled) => {
                 cancelled.store(true, Ordering::SeqCst);
                 *phase = Phase::Stopping;
