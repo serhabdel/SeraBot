@@ -84,7 +84,6 @@ fn workspace(app: &App, k: &Kit) -> El {
     if busy {
         body.push(ui::small(k, "Working\u{2026}"));
     }
-    body.push(ui::actions(vec![ui::button(
     body.push(ui::actions(vec![ui::button_tx(
         k,
         "Export workspace",
@@ -371,7 +370,6 @@ fn audio_card(app: &App, k: &Kit) -> El {
             session.audio.enabled,
             |s| s.session.audio.enabled = !s.session.audio.enabled,
         ));
-        body.push(ui::actions(vec![ui::button(
         body.push(ui::actions(vec![ui::button(
             k,
             "Save audio settings",
