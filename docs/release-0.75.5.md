@@ -35,15 +35,31 @@ maintained until one is chosen. Design: [`docs/specs/desktop-rune.md`](specs/des
   rest of the release still ships.
 - `scripts/check-desktop-sync.py` fails CI when shared logic changes in only one of the two.
 
-<!-- RUNE-GAPS -->
+<!-- RUNE-GAPS: fill once the Rune crate gate is green (compile repair in
+     progress on branch vibe/075.5-rune-fix); list the remaining page gaps
+     (usage page, computer control screen, no voice recording). -->
 
 ## Windows desktop
 
-<!-- DESKTOP -->
+- **Computer control** (above) lives in **Settings → Tools → Computer control**:
+  install the pinned DeskDive, then start a view or control session for one bot.
+- **Accessibility pass on the console styles**, now guarded by five static tests
+  (`crates/serabot-desktop/tests/css.rs`): every CSS variable resolves, removed
+  focus outlines keep a visible ring, text and status pills reach 4.5:1 contrast
+  in both themes, and no literal px/rem font size bypasses the text-size
+  preference. Fixed along the way: long-undefined `--surface-1`/`--fs-body-1`
+  tokens and eight hardcoded font sizes (markdown headings, code, mail subject).
 
 ## Android app
 
-<!-- MOBILE -->
+- **Computer session card on Today**: the live session with its mode, state and
+  countdown, and a **Stop** button — the phone can end a session, never start one.
+- **`pc_act` approvals** appear in the normal approvals list with the action
+  details; there is no "always allow" for them.
+- **Health cards in Usage Insights**: bot health (bots needing attention) and
+  storage health (last backup/restore), plus the new **bot catalog** screen
+  reached from the Bots screen.
+- `StatusChip` labels wrap instead of overflowing at large text sizes.
 
 ## UI standard
 
@@ -53,4 +69,13 @@ not run.
 
 ## Upgrade notes
 
-<!-- UPGRADE -->
+- **Computer control is opt-in and per PC.** Nothing changes until a person
+  installs DeskDive from **Settings → Tools → Computer control** and presses
+  Start. The pinned DeskDive 0.4.2 publisher does not sign its Windows files;
+  the settings page says so before installing. Sessions never start from a bot,
+  the server or a phone, and every `pc_act` action needs an approval.
+- **No data migration.** The release adds tables and columns in place; existing
+  bots, conversations, credentials and quotas are untouched.
+- **Mobile and desktop stay in lockstep** for the server-backed surfaces above.
+- The Rune desktop installs **next to** the current app with its own sign-in,
+  data folder and updates; the current desktop remains the default.
