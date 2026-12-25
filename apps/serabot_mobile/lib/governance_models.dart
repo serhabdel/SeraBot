@@ -837,3 +837,177 @@ class WaitReplyTracker {
   final int createdAt;
 }
 
+
+// ---------------------------------------------------------------------------
+// Governance profiles (0.75.6, Pillar 3)
+// ---------------------------------------------------------------------------
+
+/// Summary counts of a governance profile document.
+class GovernanceProfileSummary {
+  const GovernanceProfileSummary({
+    this.boundaryRules = 0,
+    this.safetyEvalCases = 0,
+    this.botConfigs = 0,
+    this.turnLimits = false,
+  });
+
+  factory GovernanceProfileSummary.fromJson(Map<String, dynamic> json) {
+    return GovernanceProfileSummary(
+      boundaryRules: (json['boundary_rules'] as num?)?.toInt() ?? 0,
+      safetyEvalCases: (json['safety_eval_cases'] as num?)?.toInt() ?? 0,
+      botConfigs: (json['bot_configs'] as num?)?.toInt() ?? 0,
+      turnLimits: json['turn_limits'] as bool? ?? false,
+    );
+  }
+
+  final int boundaryRules;
+  final int safetyEvalCases;
+  final int botConfigs;
+  final bool turnLimits;
+}
+
+/// One saved governance profile row (list view, without the TOML body).
+class GovernanceProfileRecord {
+  const GovernanceProfileRecord({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.createdAt = '',
+    this.updatedAt = '',
+    this.summary = const GovernanceProfileSummary(),
+  });
+
+  factory GovernanceProfileRecord.fromJson(Map<String, dynamic> json) {
+    final rawSummary = json['summary'];
+    return GovernanceProfileRecord(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      createdAt: json['created_at']?.toString() ?? '',
+      updatedAt: json['updated_at']?.toString() ?? '',
+      summary: rawSummary is Map<String, dynamic>
+          ? GovernanceProfileSummary.fromJson(rawSummary)
+          : const GovernanceProfileSummary(),
+    );
+  }
+
+  final String id;
+  final String name;
+  final String description;
+  final String createdAt;
+  final String updatedAt;
+  final GovernanceProfileSummary summary;
+}
+
+/// One saved governance profile with its TOML document (detail view).
+class GovernanceProfileDetail {
+  const GovernanceProfileDetail({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.toml = '',
+    this.createdAt = '',
+    this.updatedAt = '',
+    this.summary = const GovernanceProfileSummary(),
+  });
+
+  factory GovernanceProfileDetail.fromJson(Map<String, dynamic> json) {
+    final rawSummary = json['summary'];
+    return GovernanceProfileDetail(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      toml: json['toml']?.toString() ?? '',
+      createdAt: json['created_at']?.toString() ?? '',
+      updatedAt: json['updated_at']?.toString() ?? '',
+      summary: rawSummary is Map<String, dynamic>
+          ? GovernanceProfileSummary.fromJson(rawSummary)
+          : const GovernanceProfileSummary(),
+    );
+  }
+
+  final String id;
+  final String name;
+  final String description;
+  final String toml;
+  final String createdAt;
+  final String updatedAt;
+  final GovernanceProfileSummary summary;
+}
+
+/// One change entry in a governance profile apply report.
+class GovernanceApplyChange {
+  const GovernanceApplyChange({
+    this.section = '',
+    this.key = '',
+    this.change = '',
+    this.detail = '',
+  });
+
+  factory GovernanceApplyChange.fromJson(Map<String, dynamic> json) {
+    return GovernanceApplyChange(
+      section: json['section']?.toString() ?? '',
+      key: json['key']?.toString() ?? '',
+      change: json['change']?.toString() ?? '',
+      detail: json['detail']?.toString() ?? '',
+    );
+  }
+
+  final String section;
+  final String key;
+  final String change;
+  final String detail;
+}
+
+/// The result of applying (or dry-running) a governance profile.
+class GovernanceApplyReport {
+  const GovernanceApplyReport({
+    this.dryRun = true,
+    this.changes = const [],
+    this.applied = 0,
+    this.skipped = 0,
+    this.errors = const [],
+  });
+
+  factory GovernanceApplyReport.fromJson(Map<String, dynamic> json) {
+    final rawChanges = json['changes'] as List<dynamic>? ?? const [];
+    final rawErrors = json['errors'] as List<dynamic>? ?? const [];
+    return GovernanceApplyReport(
+      dryRun: json['dry_run'] as bool? ?? true,
+      changes: rawChanges
+          .whereType<Map<String, dynamic>>()
+          .map(GovernanceApplyChange.fromJson)
+          .toList(),
+      applied: (json['applied'] as num?)?.toInt() ?? 0,
+      skipped: (json['skipped'] as num?)?.toInt() ?? 0,
+      errors: rawErrors.map((e) => e.toString()).toList(),
+    );
+  }
+
+  final bool dryRun;
+  final List<GovernanceApplyChange> changes;
+  final int applied;
+  final int skipped;
+  final List<String> errors;
+}
+
+/// The result of `POST /v1/governance/export-current`.
+class GovernanceExportCurrent {
+  const GovernanceExportCurrent({
+    this.toml = '',
+    this.summary = const GovernanceProfileSummary(),
+  });
+
+  factory GovernanceExportCurrent.fromJson(Map<String, dynamic> json) {
+    final rawSummary = json['summary'];
+    return GovernanceExportCurrent(
+      toml: json['toml']?.toString() ?? '',
+      summary: rawSummary is Map<String, dynamic>
+          ? GovernanceProfileSummary.fromJson(rawSummary)
+          : const GovernanceProfileSummary(),
+    );
+  }
+
+  final String toml;
+  final GovernanceProfileSummary summary;
+}

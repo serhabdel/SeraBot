@@ -2955,6 +2955,129 @@ class ApiClient {
     return BoundaryDryRunReport.fromJson(json);
   }
 
+  // -------------------------------------------------------------------------
+  // Governance profiles (0.75.6, Pillar 3)
+  // -------------------------------------------------------------------------
+
+  /// `GET /v1/governance/profiles`.
+  Future<List<GovernanceProfileRecord>> listGovernanceProfiles() async {
+    final json = await _request('GET', ['v1', 'governance', 'profiles']);
+    final rows = json['profiles'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(GovernanceProfileRecord.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/governance/profiles` — create from current governance state.
+  Future<GovernanceProfileRecord> createGovernanceProfileFromCurrent({
+    required String name,
+    String description = '',
+  }) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'governance', 'profiles'],
+      body: {
+        'name': name,
+        'description': description,
+        'from_current': true,
+      },
+    );
+    final raw = json['profile'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return GovernanceProfileRecord.fromJson(raw);
+  }
+
+  /// `GET /v1/governance/profiles/{id}` — get one profile with its TOML.
+  Future<GovernanceProfileDetail> getGovernanceProfile(String id) async {
+    _checkId(id);
+    final json =
+        await _request('GET', ['v1', 'governance', 'profiles', id]);
+    final raw = json['profile'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return GovernanceProfileDetail.fromJson(raw);
+  }
+
+  /// `PUT /v1/governance/profiles/{id}` — update a profile.
+  Future<GovernanceProfileRecord> updateGovernanceProfile(
+    String id, {
+    required String name,
+    String description = '',
+    required String toml,
+  }) async {
+    _checkId(id);
+    final json = await _request(
+      'PUT',
+      ['v1', 'governance', 'profiles', id],
+      body: {
+        'name': name,
+        'description': description,
+        'toml': toml,
+      },
+    );
+    final raw = json['profile'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return GovernanceProfileRecord.fromJson(raw);
+  }
+
+  /// `DELETE /v1/governance/profiles/{id}`.
+  Future<void> deleteGovernanceProfile(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'governance', 'profiles', id]);
+  }
+
+  /// `POST /v1/governance/profiles/{id}/apply?dry_run=...`.
+  Future<GovernanceApplyReport> applyGovernanceProfile(
+    String id, {
+    bool dryRun = true,
+  }) async {
+    _checkId(id);
+    final json = await _request(
+      'POST',
+      ['v1', 'governance', 'profiles', id, 'apply'],
+      query: {'dry_run': dryRun ? 'true' : 'false'},
+    );
+    return GovernanceApplyReport.fromJson(json);
+  }
+
+  /// `POST /v1/governance/export-current` — export current state as TOML.
+  Future<GovernanceExportCurrent> exportCurrentGovernance() async {
+    final json =
+        await _request('POST', ['v1', 'governance', 'export-current']);
+    return GovernanceExportCurrent.fromJson(json);
+  }
+
+  /// `POST /v1/governance/import` — import TOML as a new profile.
+  Future<GovernanceProfileRecord> importGovernanceProfile({
+    required String name,
+    String description = '',
+    required String toml,
+  }) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'governance', 'import'],
+      body: {
+        'name': name,
+        'description': description,
+        'toml': toml,
+      },
+    );
+    final raw = json['profile'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return GovernanceProfileRecord.fromJson(raw);
+  }
+
   /// `GET /v1/skills/proposals?status=...`.
   Future<List<SkillProposal>> listSkillProposals({
     String status = 'pending',

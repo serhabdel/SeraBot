@@ -7,7 +7,10 @@
 use dioxus::prelude::*;
 use serabot_desktop::session::Session;
 use serabot_desktop::worker::Credentials;
-use serabot_desktop::{ApiClient, BoundaryDryRunReport, BoundaryRuleRecord, BoundaryRuleSaveBody};
+use serabot_desktop::{
+    ApiClient, BoundaryDryRunReport, BoundaryRuleRecord, BoundaryRuleSaveBody,
+    GovernanceApplyReport, GovernanceProfileRecord,
+};
 
 use crate::ui::Icon;
 
@@ -386,6 +389,456 @@ pub fn BoundaryRulesCard(session: Signal<Session>) -> Element {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Settings > Safety > Governance Profiles panel (0.75.6, Pillar 3).
+//
+// Lists saved governance profiles, exports the current governance state as
+// TOML, imports TOML documents, and applies profiles with a dry-run diff
+// preview before persisting. Uses the shared `call`/`client` helpers above.
+
+#[component]
+pub fn GovernanceProfilesCard(session: Signal<Session>) -> Element {
+    let mut profiles = use_signal(Vec::<GovernanceProfileRecord>::new);
+    let mut loaded = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut error_msg = use_signal(|| Option::<String>::None);
+    let mut notice = use_signal(|| Option::<String>::None);
+    let mut preview = use_signal(|| Option::<(String, GovernanceApplyReport)>::None);
+    let mut exported_toml = use_signal(|| Option::<String>::None);
+
+    let mut form_name = use_signal(String::new);
+    let mut form_description = use_signal(String::new);
+    let mut import_toml = use_signal(String::new);
+    let mut import_name = use_signal(String::new);
+
+    if !loaded() && !busy() && session.read().credentials.is_some() {
+        loaded.set(true);
+        busy.set(true);
+        spawn(async move {
+            let res = call(session, |creds| {
+                client(&creds)?
+                    .list_governance_profiles()
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            busy.set(false);
+            match res {
+                Ok(list) => {
+                    profiles.set(list);
+                    error_msg.set(None);
+                }
+                Err(err) => error_msg.set(Some(err)),
+            }
+        });
+    }
+
+    let list = profiles();
+    let preview_data = preview();
+
+    rsx! {
+        div { class: "card boundary-card",
+            div { class: "settings-card-head",
+                div { class: "settings-card-head-copy",
+                    h3 { class: "card-title", "Governance Profiles" }
+                    p { class: "settings-card-desc",
+                        "Save your governance posture (boundary rules, safety evals, bot tool configs, turn limits) as a portable TOML profile. Share repeatable team templates across invited members."
+                    }
+                }
+                button {
+                    class: "btn ghost sm",
+                    r#type: "button",
+                    disabled: busy(),
+                    onclick: move |_| {
+                        loaded.set(false);
+                        notice.set(None);
+                        preview.set(None);
+                    },
+                    Icon { name: "refresh", size: 14 }
+                    " Refresh"
+                }
+            }
+
+            if let Some(err) = error_msg() {
+                div { class: "banner err", role: "alert", span { "{err}" } }
+            } else if let Some(msg) = notice() {
+                div { class: "settings-notice-ok", role: "status", "{msg}" }
+            }
+
+            // -- export current state ------------------------------------------
+            div { class: "settings-card-foot",
+                button {
+                    class: "btn ghost sm",
+                    r#type: "button",
+                    disabled: busy(),
+                    onclick: move |_| {
+                        busy.set(true);
+                        spawn(async move {
+                            let res = call(session, |creds| {
+                                client(&creds)?
+                                    .export_current_governance()
+                                    .map_err(|e| e.to_string())
+                            })
+                            .await;
+                            busy.set(false);
+                            match res {
+                                Ok(result) => {
+                                    exported_toml.set(Some(result.toml));
+                                    error_msg.set(None);
+                                    notice.set(Some("Current governance state exported as TOML below.".into()));
+                                }
+                                Err(err) => error_msg.set(Some(err)),
+                            }
+                        });
+                    },
+                    "Export current as TOML"
+                }
+            }
+
+            if let Some(toml) = exported_toml() {
+                div { class: "dry-run-box",
+                    p { class: "dry-run-summary", "Exported TOML:" }
+                    textarea {
+                        class: "input mono",
+                        readonly: true,
+                        rows: 8,
+                        value: "{toml}",
+                    }
+                }
+            }
+
+            // -- saved profiles list ---------------------------------------------
+            if list.is_empty() {
+                p { class: "muted", "No governance profiles saved yet." }
+            } else {
+                div { class: "boundary-list",
+                    for profile in list {
+                        {
+                            let id_preview = profile.id.clone();
+                            let id_apply = profile.id.clone();
+                            let id_delete = profile.id.clone();
+                            let id_export = profile.id.clone();
+                            let name = profile.name.clone();
+                            let name_for_delete = profile.name.clone();
+                            rsx! {
+                                div { class: "boundary-row", key: "{profile.id}",
+                                    div { class: "boundary-row-main",
+                                        div { class: "boundary-row-head",
+                                            strong { "{profile.name}" }
+                                            span { class: "chip muted",
+                                                "{profile.summary.boundary_rules} rules · {profile.summary.safety_eval_cases} evals · {profile.summary.bot_configs} bots"
+                                            }
+                                            if profile.summary.turn_limits {
+                                                span { class: "chip muted", "turn limits" }
+                                            }
+                                        }
+                                        if !profile.description.trim().is_empty() {
+                                            p { class: "caption", "{profile.description}" }
+                                        }
+                                    }
+                                    div { class: "boundary-row-actions",
+                                        button {
+                                            class: "btn ghost sm",
+                                            r#type: "button",
+                                            disabled: busy(),
+                                            onclick: move |_| {
+                                                let id = id_export.clone();
+                                                busy.set(true);
+                                                spawn(async move {
+                                                    let res = call(session, move |creds| {
+                                                        client(&creds)?
+                                                            .export_governance_profile(&id)
+                                                            .map_err(|e| e.to_string())
+                                                    })
+                                                    .await;
+                                                    busy.set(false);
+                                                    match res {
+                                                        Ok(toml) => {
+                                                            exported_toml.set(Some(toml));
+                                                            error_msg.set(None);
+                                                        }
+                                                        Err(err) => error_msg.set(Some(err)),
+                                                    }
+                                                });
+                                            },
+                                            "Export"
+                                        }
+                                        button {
+                                            class: "btn ghost sm",
+                                            r#type: "button",
+                                            disabled: busy(),
+                                            onclick: move |_| {
+                                                let id = id_preview.clone();
+                                                busy.set(true);
+                                                spawn(async move {
+                                                    let res = call(session, move |creds| {
+                                                        client(&creds)?
+                                                            .apply_governance_profile(&id, true)
+                                                            .map_err(|e| e.to_string())
+                                                    })
+                                                    .await;
+                                                    busy.set(false);
+                                                    match res {
+                                                        Ok(rep) => {
+                                                            preview.set(Some((id.clone(), rep)));
+                                                            error_msg.set(None);
+                                                        }
+                                                        Err(err) => error_msg.set(Some(err)),
+                                                    }
+                                                });
+                                            },
+                                            "Preview"
+                                        }
+                                        button {
+                                            class: "btn primary sm",
+                                            r#type: "button",
+                                            disabled: busy(),
+                                            onclick: move |_| {
+                                                let id = id_apply.clone();
+                                                let name = name.clone();
+                                                busy.set(true);
+                                                preview.set(None);
+                                                spawn(async move {
+                                                    let res = call(session, move |creds| {
+                                                        client(&creds)?
+                                                            .apply_governance_profile(&id, false)
+                                                            .map_err(|e| e.to_string())
+                                                    })
+                                                    .await;
+                                                    busy.set(false);
+                                                    match res {
+                                                        Ok(rep) => {
+                                                            error_msg.set(None);
+                                                            notice.set(Some(format!(
+                                                                "Profile '{name}' applied: {} changes, {} skipped.",
+                                                                rep.applied, rep.skipped
+                                                            )));
+                                                        }
+                                                        Err(err) => error_msg.set(Some(err)),
+                                                    }
+                                                });
+                                            },
+                                            "Apply"
+                                        }
+                                        button {
+                                            class: "btn danger sm",
+                                            r#type: "button",
+                                            disabled: busy(),
+                                            onclick: move |_| {
+                                                let id = id_delete.clone();
+                                                let name = name_for_delete.clone();
+                                                busy.set(true);
+                                                spawn(async move {
+                                                    let res = call(session, move |creds| {
+                                                        let c = client(&creds)?;
+                                                        c.delete_governance_profile(&id).map_err(|e| e.to_string())?;
+                                                        c.list_governance_profiles().map_err(|e| e.to_string())
+                                                    })
+                                                    .await;
+                                                    busy.set(false);
+                                                    match res {
+                                                        Ok(next) => {
+                                                            profiles.set(next);
+                                                            error_msg.set(None);
+                                                            notice.set(Some(format!("Profile '{name}' deleted.")));
+                                                        }
+                                                        Err(err) => error_msg.set(Some(err)),
+                                                    }
+                                                });
+                                            },
+                                            "Delete"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -- dry-run diff preview -----------------------------------------------
+            if let Some((profile_id, rep)) = preview_data {
+                div { class: "dry-run-box", role: "region", "aria-label": "Apply dry-run preview",
+                    p { class: "dry-run-summary",
+                        "Dry-run preview: "
+                        strong { "{rep.applied} would apply, {rep.skipped} skipped." }
+                    }
+                    if !rep.changes.is_empty() {
+                        div { class: "dry-run-matches",
+                            for change in rep.changes.iter().take(20) {
+                                div { class: "dry-run-item",
+                                    span {
+                                        class: if change.change == "create" { "chip accent" }
+                                            else if change.change == "update" { "chip warn" }
+                                            else { "chip muted" },
+                                        "{change.change}"
+                                    }
+                                    span { class: "chip mono", "{change.section}" }
+                                    span { class: "caption", "{change.key} — {change.detail}" }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "settings-card-foot",
+                        button {
+                            class: "btn primary sm",
+                            r#type: "button",
+                            disabled: busy(),
+                            onclick: move |_| {
+                                let id = profile_id.clone();
+                                busy.set(true);
+                                preview.set(None);
+                                spawn(async move {
+                                    let res = call(session, move |creds| {
+                                        client(&creds)?
+                                            .apply_governance_profile(&id, false)
+                                            .map_err(|e| e.to_string())
+                                    })
+                                    .await;
+                                    busy.set(false);
+                                    match res {
+                                        Ok(rep) => {
+                                            error_msg.set(None);
+                                            notice.set(Some(format!(
+                                                "Profile applied: {} changes, {} skipped.",
+                                                rep.applied, rep.skipped
+                                            )));
+                                        }
+                                        Err(err) => error_msg.set(Some(err)),
+                                    }
+                                });
+                            },
+                            "Apply for real"
+                        }
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| preview.set(None),
+                            "Dismiss"
+                        }
+                    }
+                }
+            }
+
+            // -- create from current state -------------------------------------------
+            div { class: "boundary-form",
+                h4 { class: "section-title", "Save current state as profile" }
+                div { class: "settings-grid-2",
+                    div { class: "field",
+                        label { class: "field-label", "Profile name" }
+                        input {
+                            class: "input",
+                            r#type: "text",
+                            placeholder: "e.g. Team standard",
+                            value: "{form_name}",
+                            oninput: move |e| form_name.set(e.value()),
+                        }
+                    }
+                    div { class: "field",
+                        label { class: "field-label", "Description (optional)" }
+                        input {
+                            class: "input",
+                            r#type: "text",
+                            placeholder: "Short rationale",
+                            value: "{form_description}",
+                            oninput: move |e| form_description.set(e.value()),
+                        }
+                    }
+                }
+                div { class: "settings-card-foot",
+                    button {
+                        class: "btn primary sm",
+                        r#type: "button",
+                        disabled: busy(),
+                        onclick: move |_| {
+                            let name = form_name();
+                            let desc = form_description();
+                            busy.set(true);
+                            spawn(async move {
+                                let res = call(session, move |creds| {
+                                    let c = client(&creds)?;
+                                    c.create_governance_profile_from_current(&name, &desc)
+                                        .map_err(|e| e.to_string())?;
+                                    c.list_governance_profiles().map_err(|e| e.to_string())
+                                })
+                                .await;
+                                busy.set(false);
+                                match res {
+                                    Ok(next) => {
+                                        profiles.set(next);
+                                        form_name.set(String::new());
+                                        form_description.set(String::new());
+                                        error_msg.set(None);
+                                        notice.set(Some("Profile saved from current governance state.".into()));
+                                    }
+                                    Err(err) => error_msg.set(Some(err)),
+                                }
+                            });
+                        },
+                        "Save current as profile"
+                    }
+                }
+            }
+
+            // -- import TOML -----------------------------------------------------------
+            div { class: "boundary-form",
+                h4 { class: "section-title", "Import TOML profile" }
+                div { class: "field",
+                    label { class: "field-label", "TOML document" }
+                    textarea {
+                        class: "input mono",
+                        rows: 6,
+                        placeholder: "Paste a governance profile TOML document here...",
+                        value: "{import_toml}",
+                        oninput: move |e| import_toml.set(e.value()),
+                    }
+                }
+                div { class: "field",
+                    label { class: "field-label", "Profile name" }
+                    input {
+                        class: "input",
+                        r#type: "text",
+                        placeholder: "e.g. Imported template",
+                        value: "{import_name}",
+                        oninput: move |e| import_name.set(e.value()),
+                    }
+                }
+                div { class: "settings-card-foot",
+                    button {
+                        class: "btn ghost sm",
+                        r#type: "button",
+                        disabled: busy(),
+                        onclick: move |_| {
+                            let toml = import_toml();
+                            let name = import_name();
+                            busy.set(true);
+                            spawn(async move {
+                                let res = call(session, move |creds| {
+                                    let c = client(&creds)?;
+                                    c.import_governance_profile(&name, "", &toml)
+                                        .map_err(|e| e.to_string())?;
+                                    c.list_governance_profiles().map_err(|e| e.to_string())
+                                })
+                                .await;
+                                busy.set(false);
+                                match res {
+                                    Ok(next) => {
+                                        profiles.set(next);
+                                        import_toml.set(String::new());
+                                        import_name.set(String::new());
+                                        error_msg.set(None);
+                                        notice.set(Some("TOML profile imported.".into()));
+                                    }
+                                    Err(err) => error_msg.set(Some(err)),
+                                }
+                            });
+                        },
+                        "Import TOML"
                     }
                 }
             }
