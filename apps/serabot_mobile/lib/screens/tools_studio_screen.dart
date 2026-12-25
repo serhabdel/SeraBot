@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
+import '../integrity_models.dart';
 import '../tools_studio_models.dart';
 import '../widgets.dart';
+import 'integrity_sheet.dart';
 
 /// Custom Tools (`custom.<slug>`), Managed Python Workspace packages, and Custom
 /// Remote HTTPS MCP Servers (server `0.75.0`, mobile parity `0.75.2`).
@@ -23,9 +25,11 @@ class _ToolsStudioScreenState extends State<ToolsStudioScreen> {
   List<CustomTool> _tools = const [];
   PythonWorkspaceStatus? _python;
   List<CustomMcpServer> _mcpServers = const [];
+  List<IntegrityPin>? _integrityPins;
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  String? _integrityError;
 
   final _packagesCtrl = TextEditingController();
 
@@ -57,15 +61,86 @@ class _ToolsStudioScreenState extends State<ToolsStudioScreen> {
         _tools = results[0] as List<CustomTool>;
         _python = results[1] as PythonWorkspaceStatus;
         _mcpServers = results[2] as List<CustomMcpServer>;
-        _loading = false;
       });
     } on ApiException catch (e) {
       if (mounted) {
-        setState(() {
-          _error = e.messageForUser();
-          _loading = false;
-        });
+        setState(() => _error = e.messageForUser());
       }
+    }
+    // Integrity loads on its own leg: an older server (404) or a failing
+    // route must not blank the other tabs.
+    await _loadIntegrity();
+    if (mounted) {
+      setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadIntegrity() async {
+    try {
+      final pins = await widget.app.client.marketplaceIntegrity();
+      if (!mounted) return;
+      setState(() {
+        _integrityPins = pins;
+        _integrityError = null;
+      });
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _integrityError = e.messageForUser());
+      }
+    }
+  }
+
+  Future<void> _acceptIntegrityChange(IntegrityPin pin) async {
+    setState(() => _busy = true);
+    try {
+      await widget.app.client.acceptIntegrityChange(pin.id);
+      await _loadIntegrity();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _blockIntegrityPin(IntegrityPin pin) async {
+    final ok = await confirmAction(
+      context,
+      title: 'Block tool?',
+      message:
+          'Block "${pin.toolName}" on ${pin.serverUrl}? Bots cannot call it '
+          'until you unblock it.',
+      confirmLabel: 'Block',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await widget.app.client.blockIntegrityPin(pin.id);
+      await _loadIntegrity();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _unblockIntegrityPin(IntegrityPin pin) async {
+    setState(() => _busy = true);
+    try {
+      await widget.app.client.unblockIntegrityPin(pin.id);
+      await _loadIntegrity();
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.messageForUser())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -286,8 +361,8 @@ class _ToolsStudioScreenState extends State<ToolsStudioScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return DefaultTabController(
-      length: 3,
-      initialIndex: widget.initialTab.clamp(0, 2),
+      length: 4,
+      initialIndex: widget.initialTab.clamp(0, 3),
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Tools Studio'),
@@ -299,10 +374,12 @@ class _ToolsStudioScreenState extends State<ToolsStudioScreen> {
             ),
           ],
           bottom: const TabBar(
+            isScrollable: true,
             tabs: [
               Tab(text: 'Custom Tools'),
               Tab(text: 'Python'),
               Tab(text: 'Custom MCP'),
+              Tab(text: 'Integrity'),
             ],
           ),
         ),
@@ -321,6 +398,7 @@ class _ToolsStudioScreenState extends State<ToolsStudioScreen> {
                         _customToolsTab(context, scheme),
                         _pythonTab(context, scheme),
                         _customMcpTab(context, scheme),
+                        _integrityTab(context, scheme),
                       ],
                     ),
                   ),
@@ -625,6 +703,153 @@ class _ToolsStudioScreenState extends State<ToolsStudioScreen> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _integrityTab(BuildContext context, ColorScheme scheme) {
+    final pins = _integrityPins;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 80),
+      children: [
+        Text(
+          'Tool-schema integrity pins. When a marketplace MCP server changes '
+          'a tool schema, the change is flagged until you accept it or block '
+          'the tool.',
+          style: Theme.of(context)
+              .textTheme
+              .bodySmall
+              ?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 12),
+        if (_integrityError != null) ...[
+          ErrorBanner(_integrityError!, onRetry: _loadIntegrity),
+          const SizedBox(height: 12),
+        ],
+        if (pins == null && _integrityError == null)
+          const Padding(
+            padding: EdgeInsets.only(top: 48),
+            child: Center(
+              child: Text(
+                'This server does not expose tool-schema integrity yet.',
+              ),
+            ),
+          )
+        else if (pins != null && pins.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 48),
+            child: Center(child: Text('No tool schemas pinned yet.')),
+          )
+        else if (pins != null)
+          for (final p in pins) _integrityCard(context, scheme, p),
+      ],
+    );
+  }
+
+  Widget _integrityCard(
+    BuildContext context,
+    ColorScheme scheme,
+    IntegrityPin p,
+  ) {
+    return Card(
+      key: Key('integrity-pin-${p.id}'),
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    p.toolName.isEmpty ? '(unnamed tool)' : p.toolName,
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleSmall
+                        ?.copyWith(fontFamily: 'monospace'),
+                  ),
+                ),
+                IntegrityStatusBadge(
+                  key: Key('integrity-badge-${p.id}'),
+                  status: p.status,
+                ),
+              ],
+            ),
+            if (p.serverUrl.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                p.serverUrl,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Text(
+              'Pinned ${shortHash(p.schemaSha256)} · last seen ${shortHash(p.lastSchemaSha256)}',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    fontFamily: 'monospace',
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+            if (p.pinnedAt.isNotEmpty || p.lastSeenAt.isNotEmpty)
+              Text(
+                [
+                  if (p.pinnedAt.isNotEmpty) 'pinned ${shortTime(p.pinnedAt)}',
+                  if (p.lastSeenAt.isNotEmpty)
+                    'seen ${shortTime(p.lastSeenAt)}',
+                ].join(' · '),
+                style: Theme.of(context)
+                    .textTheme
+                    .labelSmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                TextButton.icon(
+                  key: Key('integrity-diff-${p.id}'),
+                  onPressed:
+                      _busy ? null : () => showSchemaDiffSheet(context, pin: p),
+                  icon: const Icon(Icons.difference_outlined, size: 18),
+                  label: const Text('Diff'),
+                ),
+                if (p.isChanged)
+                  FilledButton.tonalIcon(
+                    key: Key('integrity-accept-${p.id}'),
+                    onPressed: _busy ? null : () => _acceptIntegrityChange(p),
+                    icon: const Icon(Icons.check_circle_outline, size: 18),
+                    label: const Text('Accept change'),
+                  ),
+                if (p.isBlocked)
+                  FilledButton.tonalIcon(
+                    key: Key('integrity-unblock-${p.id}'),
+                    onPressed: _busy ? null : () => _unblockIntegrityPin(p),
+                    icon: const Icon(Icons.lock_open_outlined, size: 18),
+                    label: const Text('Unblock'),
+                  )
+                else if (!p.isRemoved)
+                  TextButton.icon(
+                    key: Key('integrity-block-${p.id}'),
+                    onPressed: _busy ? null : () => _blockIntegrityPin(p),
+                    icon: Icon(
+                      Icons.block_outlined,
+                      size: 18,
+                      color: scheme.error,
+                    ),
+                    label: Text(
+                      'Block tool',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
