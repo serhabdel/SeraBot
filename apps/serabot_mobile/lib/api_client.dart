@@ -2044,6 +2044,79 @@ class ApiClient {
     );
   }
 
+  // ------------------------------------------- WebAuthn passkey step-up --
+  // (0.75.6) Critical approvals for a member with a registered passkey must
+  // be confirmed with a WebAuthn assertion instead of a single tap.
+
+  /// Begin passkey registration; returns the creation options JSON.
+  Future<Map<String, dynamic>> webauthnRegisterOptions() async =>
+      await _request(
+        'POST',
+        ['v1', 'webauthn', 'register', 'options'],
+        body: const {},
+      );
+
+  /// Complete passkey registration with the authenticator's response.
+  Future<Map<String, dynamic>> webauthnRegisterVerify(
+    Map<String, dynamic> credential,
+    String name,
+  ) async =>
+      await _request(
+        'POST',
+        ['v1', 'webauthn', 'register', 'verify'],
+        body: {'credential': credential, 'name': name},
+      );
+
+  /// List the acting user's registered passkeys.
+  Future<List<WebAuthnCredential>> webauthnCredentials() async {
+    final json = await _request('GET', ['v1', 'webauthn', 'credentials']);
+    final list = json['credentials'] as List<dynamic>? ?? [];
+    if (list.length > 50) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return list
+        .map((e) => WebAuthnCredential.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Remove one of the acting user's passkeys.
+  Future<void> webauthnDeleteCredential(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'webauthn', 'credentials', id]);
+  }
+
+  /// Begin an assertion ceremony; returns the request options JSON. When
+  /// [approvalId] is set the challenge is bound to that approval.
+  Future<Map<String, dynamic>> webauthnAssertOptions({String? approvalId}) async =>
+      await _request(
+        'POST',
+        ['v1', 'webauthn', 'assert', 'options'],
+        body: {'approval_id': approvalId},
+      );
+
+  /// Verify a standalone assertion (proof of possession).
+  Future<Map<String, dynamic>> webauthnAssertVerify(
+    Map<String, dynamic> credential,
+  ) async =>
+      await _request(
+        'POST',
+        ['v1', 'webauthn', 'assert', 'verify'],
+        body: {'credential': credential},
+      );
+
+  /// Confirm a Critical approval with a WebAuthn assertion bound to it.
+  Future<Map<String, dynamic>> webauthnConfirmApproval(
+    String id,
+    Map<String, dynamic> credential,
+  ) async {
+    _checkId(id);
+    return await _request(
+      'POST',
+      ['v1', 'approvals', id, 'webauthn-confirm'],
+      body: {'credential': credential},
+    );
+  }
+
   /// Personal tasks (`GET /v1/tasks`). Returns `supported: false` on 404.
   Future<TasksResponse> tasks({String? status}) async {
     final query = <String, String>{};

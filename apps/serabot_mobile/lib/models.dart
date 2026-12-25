@@ -294,6 +294,7 @@ class ApprovalItem {
     this.headline,
     this.conversationId,
     this.destination,
+    this.webauthnRequired = false,
   });
 
   factory ApprovalItem.fromJson(Map<String, dynamic> json) {
@@ -312,6 +313,7 @@ class ApprovalItem {
       headline: head is String && head.trim().isNotEmpty ? head.trim() : null,
       conversationId: conv is String && conv.trim().isNotEmpty ? conv : null,
       destination: dest is String && dest.trim().isNotEmpty ? dest : null,
+      webauthnRequired: json['webauthn_required'] == true,
     );
   }
 
@@ -324,8 +326,43 @@ class ApprovalItem {
   final String? headline;
   final String? conversationId;
   final String? destination;
+  /// True when this Critical approval must be confirmed with a passkey
+  /// (WebAuthn step-up, 0.75.6) instead of a single tap.
+  final bool webauthnRequired;
 
   bool get isCritical => riskTier == 'critical';
+}
+
+/// One registered passkey (WebAuthn credential) for step-up approvals
+/// (0.75.6). The public key is never sent to the client.
+class WebAuthnCredential {
+  const WebAuthnCredential({
+    required this.id,
+    required this.credentialId,
+    required this.name,
+    required this.createdAt,
+    this.lastUsedAt,
+    this.counter = 0,
+  });
+
+  factory WebAuthnCredential.fromJson(Map<String, dynamic> json) {
+    final lastUsed = json['last_used_at'];
+    return WebAuthnCredential(
+      id: json['id'] as String,
+      credentialId: json['credential_id'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      createdAt: json['created_at'] as String? ?? '',
+      lastUsedAt: lastUsed is String && lastUsed.isNotEmpty ? lastUsed : null,
+      counter: (json['counter'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String id;
+  final String credentialId;
+  final String name;
+  final String createdAt;
+  final String? lastUsedAt;
+  final int counter;
 }
 
 class HealthInfo {

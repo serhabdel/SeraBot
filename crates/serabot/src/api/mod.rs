@@ -103,6 +103,7 @@ mod tests;
 mod traces;
 mod triage;
 mod vault;
+mod webauthn;
 mod whatsapp_link;
 mod workflows;
 mod workspace;
@@ -1094,6 +1095,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(browser_live::routes())
         .merge(local::routes())
         .merge(custom_tools::routes())
+        .merge(webauthn::routes())
         .layer(middleware::from_fn_with_state(shared.clone(), rate_limit))
         .layer(middleware::from_fn_with_state(shared.clone(), authorize));
     crate::web::router()

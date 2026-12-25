@@ -3738,6 +3738,10 @@ pub struct Approval {
     pub risk_tier: Option<String>,
     pub summary: String,
     pub expires_at: String,
+    /// True when this Critical approval must be confirmed with a passkey
+    /// (WebAuthn step-up, 0.75.6) instead of a single tap.
+    #[serde(default)]
+    pub webauthn_required: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4923,6 +4927,82 @@ impl ApiClient {
             }),
         )?;
         Ok(())
+    }
+
+    // ------------------------------------------- WebAuthn passkey step-up --
+    // (0.75.6) Critical approvals for a member with a registered passkey are
+    // confirmed with a WebAuthn assertion instead of a single tap.
+
+    /// Begin passkey registration; returns the creation options JSON.
+    pub fn webauthn_register_options(&self) -> Result<serde_json::Value, ApiError> {
+        self.request::<serde_json::Value, serde_json::Value>(
+            Method::POST,
+            &["v1", "webauthn", "register", "options"],
+            &[],
+            Some(&serde_json::json!({})),
+        )
+    }
+
+    /// Complete passkey registration with the authenticator's response.
+    pub fn webauthn_register_verify(
+        &self,
+        credential: &serde_json::Value,
+        name: &str,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.request::<serde_json::Value, serde_json::Value>(
+            Method::POST,
+            &["v1", "webauthn", "register", "verify"],
+            &[],
+            Some(&serde_json::json!({ "credential": credential, "name": name })),
+        )
+    }
+
+    /// List the acting user's registered passkeys.
+    pub fn webauthn_credentials(&self) -> Result<serde_json::Value, ApiError> {
+        self.get::<serde_json::Value>(&["v1", "webauthn", "credentials"], &[])
+    }
+
+    /// Remove one of the acting user's passkeys by row id.
+    pub fn webauthn_delete_credential(&self, id: &str) -> Result<(), ApiError> {
+        check_id(id)?;
+        self.request::<(), ()>(
+            Method::DELETE,
+            &["v1", "webauthn", "credentials", id],
+            &[],
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Begin an assertion ceremony, optionally bound to an approval id.
+    pub fn webauthn_assert_options(
+        &self,
+        approval_id: Option<&str>,
+    ) -> Result<serde_json::Value, ApiError> {
+        if let Some(id) = approval_id {
+            check_id(id)?;
+        }
+        self.request::<serde_json::Value, serde_json::Value>(
+            Method::POST,
+            &["v1", "webauthn", "assert", "options"],
+            &[],
+            Some(&serde_json::json!({ "approval_id": approval_id })),
+        )
+    }
+
+    /// Confirm a Critical approval with a WebAuthn assertion bound to it.
+    pub fn webauthn_confirm_approval(
+        &self,
+        id: &str,
+        credential: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        check_id(id)?;
+        self.request::<serde_json::Value, serde_json::Value>(
+            Method::POST,
+            &["v1", "approvals", id, "webauthn-confirm"],
+            &[],
+            Some(&serde_json::json!({ "credential": credential })),
+        )
     }
 
     pub fn standing_grants(

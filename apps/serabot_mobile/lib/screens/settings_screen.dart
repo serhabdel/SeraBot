@@ -26,6 +26,7 @@ import 'evals_screen.dart';
 import 'jobs_screen.dart';
 import 'mail_screen.dart';
 import 'memory_screen.dart';
+import 'passkeys_screen.dart';
 import 'prompts_screen.dart';
 import 'skill_proposals_screen.dart';
 import 'today_screen.dart';
@@ -415,6 +416,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => MailScreen(app: widget.app),
+              ),
+            ),
+          ),
+          const Divider(),
+          _section(context, 'Security'),
+          ListTile(
+            key: const Key('passkeys-settings'),
+            leading: const Icon(Icons.fingerprint),
+            title: const Text('Passkeys'),
+            subtitle: const Text(
+              'Confirm critical approvals with a biometric or PIN (step-up)',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => PasskeysScreen(app: widget.app),
               ),
             ),
           ),

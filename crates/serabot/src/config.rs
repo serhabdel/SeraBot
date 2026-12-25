@@ -108,6 +108,9 @@ pub struct Config {
     /// `[python]`: managed Python library workspace for PDF, Office, charts, and custom tools.
     #[serde(default)]
     pub python: PythonConfig,
+    /// `[webauthn]`: passkey step-up for critical approvals (0.75.6).
+    #[serde(default)]
+    pub webauthn: WebAuthnConfig,
     #[serde(skip)]
     pub base_dir: PathBuf,
     /// Admin-console bot config overrides (tools/skills/require_approval),
@@ -158,6 +161,7 @@ impl Default for Config {
             claude_gateway: ClaudeGatewayConfig::default(),
             pdf: PdfConfig::default(),
             python: PythonConfig::default(),
+            webauthn: WebAuthnConfig::default(),
             base_dir: PathBuf::from("."),
             bot_config_overrides: BTreeMap::new(),
         }
@@ -3589,6 +3593,84 @@ impl Default for LibraryConfig {
 
 fn default_library_onedrive_folder() -> String {
     "SeraBot Library".into()
+}
+
+/// `[webauthn]` passkey step-up for critical approvals (0.75.6).
+///
+/// The relying-party id defaults to `localhost`, which WebAuthn allows for
+/// loopback desktop servers; the origin is derived from the server bind port
+/// unless overridden, so the RP id and origin host always agree.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebAuthnConfig {
+    /// Master switch for passkey registration and step-up confirmation.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Relying-party id (a bare host name). Must be a suffix of the origin
+    /// host; `localhost` is valid for the loopback desktop server.
+    #[serde(default = "default_webauthn_rp_id")]
+    pub rp_id: String,
+    /// Human-readable relying-party name shown by the authenticator.
+    #[serde(default = "default_webauthn_rp_name")]
+    pub rp_name: String,
+    /// The exact web origin the ceremonies run under. Empty derives
+    /// `http://{rp_id}:{server port}` from the server bind address.
+    #[serde(default)]
+    pub origin: String,
+    /// Minutes a registration/assertion challenge stays valid (max 5).
+    #[serde(default = "default_webauthn_challenge_ttl")]
+    pub challenge_ttl_minutes: i64,
+}
+
+impl Default for WebAuthnConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rp_id: default_webauthn_rp_id(),
+            rp_name: default_webauthn_rp_name(),
+            origin: String::new(),
+            challenge_ttl_minutes: default_webauthn_challenge_ttl(),
+        }
+    }
+}
+
+impl WebAuthnConfig {
+    /// Build the relying party, deriving the origin from `server_bind`
+    /// (for example `127.0.0.1:8787`) when `origin` is left empty.
+    pub fn relying_party(&self, server_bind: &str) -> crate::webauthn::RelyingParty {
+        let port = server_bind
+            .rsplit(':')
+            .next()
+            .filter(|p| p.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or("8787");
+        let origin = if self.origin.trim().is_empty() {
+            format!("http://{}:{port}", self.rp_id)
+        } else {
+            self.origin.clone()
+        };
+        crate::webauthn::RelyingParty {
+            id: self.rp_id.clone(),
+            name: self.rp_name.clone(),
+            origin,
+        }
+    }
+
+    /// Challenge lifetime, clamped to the 5-minute ceiling the security
+    /// invariants require.
+    pub fn challenge_ttl(&self) -> chrono::Duration {
+        chrono::Duration::minutes(self.challenge_ttl_minutes.clamp(1, 5))
+    }
+}
+
+fn default_webauthn_rp_id() -> String {
+    "localhost".into()
+}
+
+fn default_webauthn_rp_name() -> String {
+    "SeraBot".into()
+}
+
+fn default_webauthn_challenge_ttl() -> i64 {
+    5
 }
 
 impl Default for WhatsappLinkConfig {
