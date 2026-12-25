@@ -217,9 +217,13 @@ mod tests {
 
         // Simulate a schema change: the server now advertises v2.
         let tool_v2 = tool_json("search", schema_v2.clone());
-        let changes =
-            crate::mcp_integrity::check_tool_schemas(&store, &alice.id, server, std::slice::from_ref(&tool_v2))
-                .unwrap();
+        let changes = crate::mcp_integrity::check_tool_schemas(
+            &store,
+            &alice.id,
+            server,
+            std::slice::from_ref(&tool_v2),
+        )
+        .unwrap();
         assert_eq!(changes.len(), 1);
         match &changes[0] {
             crate::mcp_integrity::SchemaChange::SchemaChanged { tool_name, .. } => {
