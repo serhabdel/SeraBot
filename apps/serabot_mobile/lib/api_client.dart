@@ -3629,20 +3629,17 @@ class ApiClient {
     }
   }
 
-  /// `GET /v1/collections/{id}/bots/{bot_name}`: the bot's collection
-  /// assignments. The server ignores the collection id on this route and
-  /// returns every assignment of [botName]; [collectionId] is any one of the
-  /// user's collection ids, which the path requires. [botName] is the bot id
-  /// slug as the fleet knows it (e.g. `main`). Empty on 404.
+  /// `GET /v1/bots/{bot_name}/collections`: every collection assigned to the
+  /// bot (0.75.4; moved off `/v1/collections/{id}/bots/{bot_name}` in 0.75.6 —
+  /// the collection id in that path was never used to filter). [botName] is
+  /// the bot id slug as the fleet knows it (e.g. `main`). Empty on 404.
   Future<List<BotCollectionAssignment>> botCollectionAssignments(
-    String collectionId,
     String botName,
   ) async {
-    _checkId(collectionId);
     _checkId(botName);
     final json = await _requestOptional(
       'GET',
-      ['v1', 'collections', collectionId, 'bots', botName],
+      ['v1', 'bots', botName, 'collections'],
     );
     if (json == null) {
       return const [];

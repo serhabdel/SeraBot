@@ -197,6 +197,7 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
         }
         if sel == SettingsSection::About {
             AboutCard { session }
+            crate::ui_settings_page::WorkspacePortabilityCard { session }
         }
     };
     rsx! {

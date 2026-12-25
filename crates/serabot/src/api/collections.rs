@@ -29,11 +29,15 @@ pub(super) fn routes() -> Router<Arc<ApiState>> {
         )
         .route(
             "/v1/collections/{id}/bots/{bot_name}",
-            get(list_bot_collections).put(assign_bot_collection),
+            put(assign_bot_collection),
         )
         .route(
             "/v1/collections/{id}/bots/{bot_name}/remove",
             post(remove_bot_collection),
+        )
+        .route(
+            "/v1/bots/{bot_name}/collections",
+            get(list_bot_collections),
         )
         .route("/v1/documents/{id}/chunks/{idx}", get(get_document_chunk))
         .route("/v1/documents/{id}/quality", get(get_document_quality))
@@ -225,12 +229,15 @@ async fn remove_collection_document(
     Ok(Json(json!({ "removed": true })))
 }
 
-/// `GET /v1/collections/{id}/bots/{bot_name}` — list the acting user's bot
-/// assignments for a collection. (Also usable per-bot via the store.)
+/// `GET /v1/bots/{bot_name}/collections` — list every collection assigned to
+/// one of the acting user's bots (0.75.6: moved off
+/// `/v1/collections/{id}/bots/{bot_name}`, whose `{id}` path param was
+/// ignored — the route lists all of the bot's assignments, not one
+/// collection's).
 async fn list_bot_collections(
     State(state): State<Arc<ApiState>>,
     Extension(user): Extension<ActingUser>,
-    Path((_id, bot_name)): Path<(String, String)>,
+    Path(bot_name): Path<String>,
 ) -> Result<Json<Value>> {
     let assignments = state.store.list_bot_collections(&user.id, &bot_name)?;
     Ok(Json(json!({ "assignments": assignments })))
@@ -552,7 +559,7 @@ mod tests {
             .clone()
             .oneshot(request_with_token(
                 "GET",
-                &format!("/v1/collections/{}/bots/main", coll.id),
+                "/v1/bots/main/collections",
                 &alice_tok,
                 None,
             ))

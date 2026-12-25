@@ -2452,7 +2452,7 @@ struct CollectionDocumentsReply {
     documents: Vec<CollectionMember>,
 }
 
-/// `GET /v1/collections/{id}/bots/{bot}` reply envelope.
+/// `GET /v1/bots/{bot}/collections` reply envelope.
 #[derive(Clone, Debug, Default, Deserialize)]
 struct BotCollectionsReply {
     #[serde(default)]
@@ -6981,19 +6981,16 @@ impl ApiClient {
         Ok(reply.documents)
     }
 
-    /// `GET /v1/collections/{id}/bots/{bot}`: the bot's collection assignments
-    /// (0.75.4). The server answers with every assignment of the bot — the
-    /// collection id in the path is not used to filter — so one call lists them
-    /// all; `collection_id` only has to be a well-formed id.
+    /// `GET /v1/bots/{bot}/collections`: every collection assigned to the bot
+    /// (0.75.4; moved off `/v1/collections/{id}/bots/{bot}` in 0.75.6 — the
+    /// collection id in that path was never used to filter).
     pub fn list_bot_collections(
         &self,
-        collection_id: &str,
         bot_name: &str,
     ) -> Result<Vec<BotCollectionAssignment>, ApiError> {
-        check_scope_id(collection_id)?;
         check_bot_name(bot_name)?;
         let reply: BotCollectionsReply =
-            self.get(&["v1", "collections", collection_id, "bots", bot_name], &[])?;
+            self.get(&["v1", "bots", bot_name, "collections"], &[])?;
         Ok(reply.assignments)
     }
 
