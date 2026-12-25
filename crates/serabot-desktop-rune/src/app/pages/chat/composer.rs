@@ -4,6 +4,13 @@
 //! `Session::composer` holds the text, so a draft survives leaving the page. The box has
 //! its own editor for the caret and undo; when the session's text changed elsewhere (a
 //! suggestion, a sent message) the editor takes it over.
+//!
+//! Known limitation (0.75.6, plan pillar 2.4): no voice recording here. The Dioxus
+//! desktop records through the WebView2 `MediaRecorder` API (`audio_capture.rs`), which
+//! this crate does not have. The pinned Rune rev offers no microphone capture either:
+//! `rune-audio` only decodes containers and `rune-speech` only synthesizes speech. Adding
+//! capture would mean a new native dependency (WASAPI) and a new design, so the mic
+//! button stays out of this composer until then.
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -21,7 +28,7 @@ use serabot_desktop::{Role, TaskStatus, teams};
 
 use super::helpers::{self, COLUMN, button, ghost_icon, line, para};
 use super::rows;
-use super::{Popup, approvals, files, live, queue, room, room_mut, runs, toggle_popup};
+use super::{Popup, approvals, files, live, queue, room, room_mut, runs, sync_composer_draft, toggle_popup};
 use crate::app::{App, icons};
 
 const BOX: &str = "composer";
@@ -58,12 +65,10 @@ pub fn stop_with_escape(s: &mut App) -> bool {
 
 // The draft
 
-/// The editor, holding what the session holds.
+/// The editor, holding what the session holds. A pure accessor: the runtime
+/// borrows it several times around one edit, so it must never write — the
+/// session text is synced in by [`sync_composer_draft`] before the view builds.
 fn draft_mut(s: &mut App) -> &mut TextEdit {
-    if room(s).draft.text != s.session.composer {
-        let text = s.session.composer.clone();
-        room_mut(s).draft.replace_text(&text);
-    }
     &mut room_mut(s).draft
 }
 
@@ -90,6 +95,8 @@ fn edited(s: &mut App) {
 }
 
 fn sent(s: &mut App, tx: &mut Tx) {
+    // The session cleared the composer on send or queue; the editor follows.
+    sync_composer_draft(s);
     let room = room_mut(s);
     room.recall = None;
     room.away_from = None;
@@ -168,7 +175,7 @@ fn suggestions(s: &App) -> Option<(&'static str, Vec<Suggestion>)> {
 
 fn pick(s: &mut App, tx: &mut Tx, next: String) {
     s.session.replace_composer(next);
-    draft_mut(s);
+    sync_composer_draft(s);
     let room = room_mut(s);
     room.pick = 0;
     room.pick_closed = true;
@@ -177,6 +184,7 @@ fn pick(s: &mut App, tx: &mut Tx, next: String) {
 
 fn run_slash(s: &mut App, action: SlashAction) {
     s.session.replace_composer(String::new());
+    sync_composer_draft(s);
     match action {
         SlashAction::NewChat => {
             if let Some(bot) = s.session.conversation_bot(&s.session.conversation) {
@@ -215,7 +223,7 @@ fn recall(s: &mut App, older: bool) -> bool {
         return false;
     }
     s.session.replace_composer(text.unwrap_or_default());
-    draft_mut(s);
+    sync_composer_draft(s);
     room_mut(s).recall = index;
     true
 }
@@ -520,6 +528,7 @@ fn held_draft(s: &App, k: &Kit) -> Option<El> {
                     .gap(8.0)
                     .child(button(k, "Put it back", ButtonVariant::Neutral, |s| {
                         s.session.restore_held_draft();
+                        sync_composer_draft(s);
                     }))
                     .child(button(k, "Check transcript", ButtonVariant::Ghost, |s| {
                         s.session.retry_history();
@@ -548,6 +557,7 @@ fn secret_guard(s: &App, k: &Kit) -> Option<El> {
                                 let safe =
                                     chat_compose::redact_sensitive_draft(&s.session.composer);
                                 s.session.replace_composer(safe);
+                                sync_composer_draft(s);
                                 focus(tx);
                             })
                             .build(k),
@@ -712,6 +722,7 @@ fn tools(s: &App, k: &Kit, accepts: bool, expanded: bool) -> El {
                 .disabled(!accepts || full)
                 .on_press(|s: &mut App, tx: &mut Tx| {
                     s.session.queue_composer();
+                    sync_composer_draft(s);
                     focus(tx);
                 })
                 .build(k)

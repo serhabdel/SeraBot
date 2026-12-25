@@ -90,6 +90,9 @@ pub(super) struct CollectionRow {
 #[derive(Default)]
 pub struct State {
     search: TextEdit,
+    /// The management page is open in the chat pane (there is no
+    /// `Section::Bots`, so the shell shows it over the Chat section).
+    pub manage: bool,
     /// Key of the row whose menu is open ("new" for the New menu).
     menu: Option<String>,
     collapsed: BTreeSet<String>,
@@ -203,14 +206,21 @@ pub fn overlays(app: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) {
     dialogs::draw(app, k, layer);
 }
 
-/// The bot management view: list, create, edit, health and library.
-/// Not wired into the shell yet: there is no `Section::Bots` (docs/wip-0.75.5.md).
-#[allow(dead_code)]
+/// The bot management view: list, create, edit, health and library. Shown in
+/// the chat pane while `State::manage` holds (there is no `Section::Bots`);
+/// the sidebar's robot button opens it and "Back to chats" closes it.
 pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
     app.ui.bots.health.keep_awake(cx);
     let session = &app.session;
     let actions = row()
         .gap(8.0)
+        .child(
+            Button::new("Back to chats")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut App| s.ui.bots.manage = false)
+                .build(k)
+                .key("manage-back"),
+        )
         .child(
             Button::new("Meet your team")
                 .variant(ButtonVariant::Neutral)
@@ -424,6 +434,10 @@ fn scene_chat(app: &mut App) {
 
 pub const SCENES: &[Scene] = &[
     ("bots", scene_chat),
+    ("bots-manage", |app| {
+        scene_chat(app);
+        app.ui.bots.manage = true;
+    }),
     ("bots-empty", |app| {
         shell::signed_in(app, Section::Chat);
         app.session.state.conversations_loaded = true;
@@ -470,6 +484,18 @@ mod tests {
     #[test]
     fn every_scene_draws() {
         renders(SCENES);
+    }
+
+    #[test]
+    fn manage_opens_from_the_sidebar_and_back_returns_to_chats() {
+        let mut rt = runtime(scene("bots").1, (1280.0, 820.0), Theme::Dark);
+        assert!(!rt.state.ui.bots.manage);
+        press(&mut rt, "manage-bots");
+        assert!(rt.state.ui.bots.manage);
+        assert!(shows(&rt, "Back to chats"));
+        press(&mut rt, "manage-back");
+        assert!(!rt.state.ui.bots.manage);
+        assert!(!shows(&rt, "Back to chats"));
     }
 
     #[test]

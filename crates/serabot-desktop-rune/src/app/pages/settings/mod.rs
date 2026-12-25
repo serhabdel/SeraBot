@@ -2,6 +2,7 @@
 //! the left, one group of settings on the right.
 
 mod account;
+mod computer;
 mod connections;
 mod custom_tools;
 mod members;
@@ -33,6 +34,7 @@ pub struct State {
     watch: Option<Instant>,
     prefs: preferences::Forms,
     connections: connections::Forms,
+    computer: computer::Forms,
     safety: safety::Forms,
     rules: rules::Forms,
     members: members::Forms,
@@ -359,7 +361,7 @@ fn nav(app: &App, k: &Kit) -> El {
 }
 
 /// The blocks of one group, under its title.
-fn group(app: &App, k: &Kit) -> El {
+fn group(app: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     let section = app.session.settings_section;
     let blocks = if !visible(app, section) {
         vec![widgets::empty(
@@ -382,6 +384,7 @@ fn group(app: &App, k: &Kit) -> El {
             SettingsSection::Telegram => connections::telegram(app, k),
             SettingsSection::WebSearch => connections::web_search(app, k),
             SettingsSection::Tools => tools::view(app, k),
+            SettingsSection::ComputerControl => computer::view(app, k, cx, layer),
             SettingsSection::Safety => safety::view(app, k),
             SettingsSection::Members => members::members(app, k),
             SettingsSection::Audit => members::audit(app, k),
@@ -489,7 +492,10 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
         cx.wake_at_unix(now + 150);
     }
 
-    let content = other_page(app, k, cx, layer).unwrap_or_else(|| group(app, k));
+    let content = match other_page(app, k, cx, layer) {
+        Some(page) => page,
+        None => group(app, k, cx, layer),
+    };
     let mut pane = col()
         .grow(1.0)
         .min_w(0.0)
@@ -531,6 +537,7 @@ fn load(app: &mut App, section: SettingsSection) {
         SettingsSection::Admin => app.session.refresh_status(),
         SettingsSection::Safety => safety::load(app),
         SettingsSection::Tools => tools::load(app),
+        SettingsSection::ComputerControl => computer::load(app),
         SettingsSection::Members => members::load_members(app),
         SettingsSection::Audit => members::load_audit(app),
         _ => {}

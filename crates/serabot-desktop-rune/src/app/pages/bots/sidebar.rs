@@ -43,6 +43,7 @@ enum Open {
 }
 
 fn open(app: &mut App, what: &Open) {
+    app.ui.bots.manage = false;
     match what {
         Open::Bot(id) => app.session.open_bot_chat(id.clone()),
         Open::Conversation(id) => app.session.open_conversation(id.clone()),
@@ -547,6 +548,16 @@ pub fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .role("heading")
                 .grow(1.0)
                 .min_w(0.0),
+        )
+        .child(
+            IconButton::new(&icons::ROBOT)
+                .label("Manage bots".to_owned())
+                .help("Manage bots".to_owned())
+                .variant(IconButtonVariant::Ghost)
+                .side(28.0)
+                .on_press(|s: &mut App| s.ui.bots.manage = true)
+                .build(k)
+                .key("manage-bots"),
         )
         .child(new_menu(app, k, layer));
     let mut search = row().w_full().items_center().gap(4.0).child(

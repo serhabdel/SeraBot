@@ -24,6 +24,8 @@ mod scenes;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use group::sync_rules_draft;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col};
@@ -149,6 +151,24 @@ pub(super) fn room_mut(s: &mut App) -> &mut Room {
         };
     }
     &mut s.ui.chat.room
+}
+
+/// Takes the session's composer text into the room's editor, materializing the
+/// room for the open conversation when there is none yet. Runs from the app's
+/// frame poll before the view builds, and from handlers that replace the
+/// composer text, so the box always shows and edits what the session holds.
+///
+/// The edit lens itself must stay a pure accessor: the runtime borrows it
+/// several times around a single keystroke, and syncing here would wipe the
+/// just-typed character before `on_change` carries it into the session.
+pub(crate) fn sync_composer_draft(s: &mut App) {
+    if s.ui.chat.room.id != s.session.conversation {
+        room_mut(s);
+    }
+    if room(s).draft.text != s.session.composer {
+        let text = s.session.composer.clone();
+        room_mut(s).draft.replace_text(&text);
+    }
 }
 
 /// Opens `popup`, or closes it when it is the open one.

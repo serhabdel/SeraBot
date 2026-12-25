@@ -58,6 +58,11 @@ const IDLE_TICK_SECS: f64 = 0.12;
 /// Runs the session's pending work. True only when something visible changed,
 /// so a resting window draws nothing.
 pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
+    // Before the view builds, the composer's editor takes over the session
+    // text whenever it changed elsewhere (a sent message, a restored draft, a
+    // picked suggestion, another page filling the box).
+    pages::chat::sync_composer_draft(app);
+    pages::chat::sync_rules_draft(app);
     let woken = app.session.ui_wake.swap(false, Ordering::AcqRel);
     let due = now - app.last_tick >= IDLE_TICK_SECS;
     let mut changed = false;
