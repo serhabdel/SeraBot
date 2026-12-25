@@ -105,9 +105,8 @@ const MIGRATION_62: &str = include_str!("../migrations/0062_doc_collections.sql"
 const MIGRATION_63: &str = include_str!("../migrations/0063_triage_and_delivery.sql");
 const MIGRATION_64: &str = include_str!("../migrations/0064_budget_policy.sql");
 const MIGRATION_65: &str = include_str!("../migrations/0065_workspace_bundles.sql");
-// NOTE: other 0.75.6 sessions add MIGRATION_67/68 at this same location;
-// the integrator fixes ordering at merge time.
 const MIGRATION_66: &str = include_str!("../migrations/0066_governance_profiles.sql");
+const MIGRATION_67: &str = include_str!("../migrations/0067_mcp_integrity.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -1319,11 +1318,14 @@ impl Store {
             connection.pragma_update(None, "user_version", 65)?;
         }
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        // NOTE: other 0.75.6 sessions add `version < 67` / `version < 68`
-        // blocks at this same location; the integrator fixes ordering at merge.
         if version < 66 {
             connection.execute_batch(MIGRATION_66)?;
             connection.pragma_update(None, "user_version", 66)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 67 {
+            connection.execute_batch(MIGRATION_67)?;
+            connection.pragma_update(None, "user_version", 67)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.

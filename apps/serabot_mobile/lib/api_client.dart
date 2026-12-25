@@ -12,6 +12,7 @@ import 'computer_models.dart';
 import 'health_models.dart';
 import 'costs_models.dart';
 import 'governance_models.dart';
+import 'integrity_models.dart';
 import 'jobs_models.dart';
 import 'mail_models.dart';
 import 'models.dart';
@@ -3366,6 +3367,71 @@ class ApiClient {
   Future<void> deleteCustomMcpServer(String slug) async {
     _checkCustomSlug(slug);
     await _request('DELETE', ['v1', 'marketplace', 'custom', slug]);
+  }
+
+  // ---- v0.75.6 MCP tool-schema integrity (Pillar 4) ----
+
+  /// `GET /v1/marketplace/integrity`: every pinned tool schema with its
+  /// status. Null when the server predates integrity pins (404), so the
+  /// screen shows a "not supported" note instead of an error.
+  Future<List<IntegrityPin>?> marketplaceIntegrity() async {
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'marketplace', 'integrity'],
+    );
+    if (json == null) return null;
+    try {
+      return parseIntegrityPins(json, 'pins');
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `GET /v1/marketplace/integrity/changes`: only the pins whose schema
+  /// changed and still need an accept/block decision. Null on older servers.
+  Future<List<IntegrityPin>?> marketplaceIntegrityChanges() async {
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'marketplace', 'integrity', 'changes'],
+    );
+    if (json == null) return null;
+    try {
+      return parseIntegrityPins(json, 'changes');
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `POST /v1/marketplace/integrity/{id}/accept`: re-pin to the last seen
+  /// hash, marking the change as reviewed.
+  Future<void> acceptIntegrityChange(String id) async {
+    _checkId(id);
+    await _request(
+      'POST',
+      ['v1', 'marketplace', 'integrity', id, 'accept'],
+      body: const {},
+    );
+  }
+
+  /// `POST /v1/marketplace/integrity/{id}/block`: the tool stops being
+  /// callable until it is unblocked.
+  Future<void> blockIntegrityPin(String id) async {
+    _checkId(id);
+    await _request(
+      'POST',
+      ['v1', 'marketplace', 'integrity', id, 'block'],
+      body: const {},
+    );
+  }
+
+  /// `POST /v1/marketplace/integrity/{id}/unblock`: back to `pinned`.
+  Future<void> unblockIntegrityPin(String id) async {
+    _checkId(id);
+    await _request(
+      'POST',
+      ['v1', 'marketplace', 'integrity', id, 'unblock'],
+      body: const {},
+    );
   }
 
   /// `POST /v1/automation/freeze` (`0.75.3`).

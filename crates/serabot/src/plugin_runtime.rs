@@ -489,8 +489,152 @@ impl PluginTools {
                 "plugin tools were skipped (oversized schema or manifest filter)"
             );
         }
+        // 0.75.6 Pillar 4: hash every tool schema and compare against the
+        // caller's pins. New tools are auto-pinned on first sight; changed
+        // tools are flagged (status `changed`) and removed tools marked, so
+        // the gateway can require approval or deny before the next call.
+        if let Server::Http { url } = &app.server {
+            self.check_schema_integrity(user_id, url, &tools);
+        }
         self.cache.put(&owner, Arc::new(tools.clone()));
         Ok(tools)
+    }
+
+    /// Compare one server's fresh tool list against the caller's schema pins
+    /// and persist the outcome. Failures are logged, never raised: an
+    /// integrity-write problem must not hide a working tool list.
+    fn check_schema_integrity(&self, user_id: &str, server_url: &str, tools: &[Value]) {
+        let result = (|| -> Result<()> {
+            let changes =
+                crate::mcp_integrity::check_tool_schemas(&self.store, user_id, server_url, tools)?;
+            for change in &changes {
+                match change {
+                    crate::mcp_integrity::SchemaChange::NewTool { tool_name, .. } => {
+                        // Auto-pin on first sight.
+                        if let Some(tool) = tools.iter().find(|t| {
+                            t.get("name").and_then(Value::as_str) == Some(tool_name.as_str())
+                        }) {
+                            crate::mcp_integrity::pin_schema(
+                                &self.store,
+                                user_id,
+                                server_url,
+                                tool_name,
+                                tool,
+                            )?;
+                        }
+                    }
+                    crate::mcp_integrity::SchemaChange::SchemaChanged {
+                        tool_name,
+                        old_sha,
+                        new_sha,
+                    } => {
+                        // Keep the old pin, record the new hash and body, flag as changed.
+                        if let Some(tool) = tools.iter().find(|t| {
+                            t.get("name").and_then(Value::as_str) == Some(tool_name.as_str())
+                        }) {
+                            let body = crate::mcp_integrity::schema_canonical_json(tool)?;
+                            self.store.upsert_schema_pin(
+                                user_id,
+                                server_url,
+                                tool_name,
+                                new_sha,
+                                &body,
+                                "changed",
+                            )?;
+                        }
+                        let _ = self.store.record_audit(
+                            user_id,
+                            "mcp_integrity.schema_changed",
+                            Some(tool_name),
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(&json!({
+                                "server_url": server_url,
+                                "old_sha": old_sha,
+                                "new_sha": new_sha,
+                            })),
+                        );
+                        tracing::warn!(
+                            user_id = %user_id,
+                            server_url = %server_url,
+                            tool = %tool_name,
+                            "MCP tool schema changed since pin"
+                        );
+                    }
+                    crate::mcp_integrity::SchemaChange::RemovedTool { tool_name, .. } => {
+                        if let Some(pin) =
+                            self.store.get_schema_pin(user_id, server_url, tool_name)?
+                        {
+                            self.store
+                                .update_pin_status(user_id, &pin.id, "removed")?;
+                        }
+                        let _ = self.store.record_audit(
+                            user_id,
+                            "mcp_integrity.tool_removed",
+                            Some(tool_name),
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(&json!({ "server_url": server_url })),
+                        );
+                    }
+                }
+            }
+            // Refresh last_seen on unchanged pins so `last_seen_at` stays fresh.
+            for tool in tools {
+                let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if changes.iter().any(|c| c.tool_name() == name) {
+                    continue;
+                }
+                if let (Ok(sha), Ok(body)) = (
+                    crate::mcp_integrity::schema_sha256(tool),
+                    crate::mcp_integrity::schema_canonical_json(tool),
+                ) {
+                    let _ =
+                        self.store
+                            .touch_schema_pin(user_id, server_url, name, &sha, &body);
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            tracing::warn!(
+                user_id = %user_id,
+                server_url = %server_url,
+                %error,
+                "MCP schema integrity check failed"
+            );
+        }
+    }
+
+    /// The integrity status of one `plugin.<slug>.<tool>` name for the caller,
+    /// for the gateway's allowlist evaluation. `None` when the name is not a
+    /// plugin tool, the plugin is not enabled, or no pin exists yet.
+    pub async fn integrity_status_for(&self, user_id: &str, name: &str) -> Option<String> {
+        let rest = name.strip_prefix(PREFIX)?;
+        let plugins = self.enabled_for(user_id).ok()?;
+        for manifest in &plugins {
+            for app in http_apps(manifest) {
+                let space = format!("{}.", namespace(manifest, app));
+                let Some(tool_name) = rest.strip_prefix(&space) else {
+                    continue;
+                };
+                let Server::Http { url } = &app.server else {
+                    continue;
+                };
+                return self
+                    .store
+                    .schema_pin_status(user_id, url, tool_name)
+                    .ok()
+                    .flatten();
+            }
+        }
+        None
     }
 
     /// Run one MCP operation against an app with the caller's credential. On a

@@ -80,6 +80,7 @@ mod logs;
 mod mail;
 mod mail_extras;
 mod marketplace;
+mod mcp_integrity;
 mod media;
 mod memories;
 mod messages;
@@ -1039,6 +1040,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(budget::routes())
         .merge(evals::routes())
         .merge(governance::routes())
+        .merge(mcp_integrity::routes())
         .merge(routine_pipelines::routes())
         .merge(collections::routes())
         .merge(triage::routes())
