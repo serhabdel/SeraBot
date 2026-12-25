@@ -53,10 +53,14 @@ fn collections(app: &mut App, bot: &str, id: String, change: Collection) {
             Collection::Remove => client.remove_bot_collection(&id, &bot),
         }
         .map_err(|error| error.to_string())?;
-        let assignments = client.list_bot_collections(&bot).map_err(|e| e.to_string())?;
+        let assignments = client
+            .list_bot_collections(&bot)
+            .map_err(|e| e.to_string())?;
         let mut rows = Vec::new();
         for collection in client.list_collections().map_err(|e| e.to_string())? {
-            let assigned = assignments.iter().find(|row| row.collection_id == collection.id);
+            let assigned = assignments
+                .iter()
+                .find(|row| row.collection_id == collection.id);
             rows.push(CollectionRow {
                 strict: assigned.as_ref().is_some_and(|row| row.strict),
                 assigned: assigned.is_some(),

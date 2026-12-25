@@ -28,7 +28,9 @@ use serabot_desktop::{Role, TaskStatus, teams};
 
 use super::helpers::{self, COLUMN, button, ghost_icon, line, para};
 use super::rows;
-use super::{Popup, approvals, files, live, queue, room, room_mut, runs, sync_composer_draft, toggle_popup};
+use super::{
+    Popup, approvals, files, live, queue, room, room_mut, runs, sync_composer_draft, toggle_popup,
+};
 use crate::app::{App, icons};
 
 const BOX: &str = "composer";

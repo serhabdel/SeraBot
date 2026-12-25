@@ -107,7 +107,10 @@ fn typing_after_an_external_replace_reaches_the_session() {
     press(&mut rt, "composer-text");
     type_text(&mut rt, "x");
     assert_eq!(rt.state.session.composer.len(), "Ask @".len() + 1);
-    assert!(rt.state.session.composer.contains('x'), "typed text was lost");
+    assert!(
+        rt.state.session.composer.contains('x'),
+        "typed text was lost"
+    );
 }
 
 #[test]

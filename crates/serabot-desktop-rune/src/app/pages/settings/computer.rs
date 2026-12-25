@@ -149,7 +149,10 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> Vec<El
     }
     match &snapshot.phase {
         PhaseView::Live(live) => body.push(live_details(k, live)),
-        PhaseView::Starting => body.push(ui::small(k, "Starting DeskDive. This can take a few seconds.")),
+        PhaseView::Starting => body.push(ui::small(
+            k,
+            "Starting DeskDive. This can take a few seconds.",
+        )),
         PhaseView::Stopping => body.push(ui::small(k, "Closing DeskDive.")),
         PhaseView::Idle => body.push(idle_line(k, &snapshot.install)),
     }
@@ -192,12 +195,10 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> Vec<El
         .w_full()
         .items_center()
         .gap(8.0)
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(ui::small(k, "Press Esc twice at any time to stop DeskDive.")),
-        );
+        .child(row().grow(1.0).min_w(0.0).child(ui::small(
+            k,
+            "Press Esc twice at any time to stop DeskDive.",
+        )));
     if !idle {
         foot = foot.child(
             Button::new("Stop")
@@ -290,7 +291,10 @@ fn start_dialog(app: &App, k: &Kit, layer: &mut Vec<El>, idle: bool) {
 
     let mut body = col().w_full().gap(12.0);
     if bots.is_empty() {
-        body = body.child(ui::small(k, "No bot is switched on. Switch one on under Bots, then come back."));
+        body = body.child(ui::small(
+            k,
+            "No bot is switched on. Switch one on under Bots, then come back.",
+        ));
     } else {
         let options: Vec<SelectOption> = bots
             .iter()

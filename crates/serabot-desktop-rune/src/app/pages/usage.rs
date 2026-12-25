@@ -52,7 +52,11 @@ pub struct State {
 
 impl State {
     fn days(&self) -> u32 {
-        if self.days == 0 { DEFAULT_DAYS } else { self.days }
+        if self.days == 0 {
+            DEFAULT_DAYS
+        } else {
+            self.days
+        }
     }
 }
 
@@ -315,7 +319,10 @@ fn channels_card(app: &App, k: &Kit, days: u32) -> El {
     let slot = app.ui.usage.insights.get();
     let mut body = Vec::new();
     if let Some(error) = &slot.error {
-        body.push(cards::error(k, &format!("Insights could not be loaded: {error}")));
+        body.push(cards::error(
+            k,
+            &format!("Insights could not be loaded: {error}"),
+        ));
     } else if let Some(current) = &slot.value {
         let total: i64 = current.channels.iter().map(|row| row.turns).sum();
         if current.channels.is_empty() {
@@ -372,11 +379,17 @@ fn budget_card(app: &App, k: &Kit) -> El {
                 ),
             ));
         } else {
-            body.push(cards::small(k, "No monthly budget set — the breaker is off."));
+            body.push(cards::small(
+                k,
+                "No monthly budget set — the breaker is off.",
+            ));
         }
     }
     if let Some(error) = &slot.error {
-        body.push(cards::error(k, &format!("Budget could not be loaded: {error}")));
+        body.push(cards::error(
+            k,
+            &format!("Budget could not be loaded: {error}"),
+        ));
     }
     if slot.value.is_some() {
         body.push(cards::choices(
@@ -425,17 +438,18 @@ fn budget_card(app: &App, k: &Kit) -> El {
         }
         let saving = slot.busy;
         body.push(
-            row()
-                .w_full()
-                .justify_end()
-                .child(
-                    Button::new(if saving { "Saving\u{2026}" } else { "Save policy" })
-                        .variant(ButtonVariant::Submit)
-                        .disabled(saving)
-                        .on_press(save_policy)
-                        .build(k)
-                        .key("usage-budget-save"),
-                ),
+            row().w_full().justify_end().child(
+                Button::new(if saving {
+                    "Saving\u{2026}"
+                } else {
+                    "Save policy"
+                })
+                .variant(ButtonVariant::Submit)
+                .disabled(saving)
+                .on_press(save_policy)
+                .build(k)
+                .key("usage-budget-save"),
+            ),
         );
     } else if slot.error.is_none() {
         body.push(cards::small(k, "Loading budget\u{2026}"));
@@ -464,8 +478,7 @@ fn leaderboard(k: &Kit, first: &str, entries: &[RouteRoiEntry]) -> El {
                     .w(widths[0]),
             )
             .children(
-                head
-                    .iter()
+                head.iter()
                     .skip(1)
                     .zip(widths.iter().skip(1))
                     .map(|(label, width)| {
@@ -492,10 +505,25 @@ fn leaderboard(k: &Kit, first: &str, entries: &[RouteRoiEntry]) -> El {
                         .wrap(),
                 )
                 .child(cell(k, format_cents(entry.cost_cents), widths[1], false))
-                .child(cell(k, cards::group_digits(entry.total_tokens), widths[2], false))
+                .child(cell(
+                    k,
+                    cards::group_digits(entry.total_tokens),
+                    widths[2],
+                    false,
+                ))
                 .child(cell(k, format!("{cache_pct}%"), widths[3], false))
-                .child(cell(k, human_latency(entry.latency_p50_ms), widths[4], false))
-                .child(cell(k, human_latency(entry.latency_p95_ms), widths[5], false))
+                .child(cell(
+                    k,
+                    human_latency(entry.latency_p50_ms),
+                    widths[4],
+                    false,
+                ))
+                .child(cell(
+                    k,
+                    human_latency(entry.latency_p95_ms),
+                    widths[5],
+                    false,
+                ))
                 .child(cell(k, failovers, widths[6], entry.failover_count > 0)),
         );
     }
@@ -514,7 +542,10 @@ fn roi_card(app: &App, k: &Kit, days: u32) -> El {
     let slot = state.roi.get();
     let mut body = Vec::new();
     if let Some(error) = &slot.error {
-        body.push(cards::error(k, &format!("Route ROI could not be loaded: {error}")));
+        body.push(cards::error(
+            k,
+            &format!("Route ROI could not be loaded: {error}"),
+        ));
     } else if let Some(report) = &slot.value {
         if report.per_bot.is_empty() && report.per_routine.is_empty() {
             body.push(cards::small(k, "No route metrics in this period yet."));
@@ -533,7 +564,10 @@ fn roi_card(app: &App, k: &Kit, days: u32) -> El {
     }
     let footprint = state.footprint.get();
     if let Some(error) = &footprint.error {
-        body.push(cards::error(k, &format!("Tool footprint could not be loaded: {error}")));
+        body.push(cards::error(
+            k,
+            &format!("Tool footprint could not be loaded: {error}"),
+        ));
     } else if let Some(report) = &footprint.value
         && !report.bots.is_empty()
     {
@@ -600,15 +634,20 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, _layer: &mut Vec<El>) -> El {
         cards::once(format!("usage-load-insights-{days}"), |s: &mut App, _| {
             load_insights(s)
         }),
-        cards::once("usage-load-budget".to_owned(), |s: &mut App, _| load_budget(s)),
-        cards::once(format!("usage-load-roi-{days}"), |s: &mut App, _| load_roi(s)),
+        cards::once("usage-load-budget".to_owned(), |s: &mut App, _| {
+            load_budget(s)
+        }),
+        cards::once(format!("usage-load-roi-{days}"), |s: &mut App, _| {
+            load_roi(s)
+        }),
     ];
     // The form follows the envelope: a new revision remounts this and copies
     // the saved policy into the switch and the fields.
     let revision = state.budget.get().revision;
-    blocks.push(cards::once(format!("usage-budget-form-{revision}"), |s: &mut App, _| {
-        sync_budget_form(s)
-    }));
+    blocks.push(cards::once(
+        format!("usage-budget-form-{revision}"),
+        |s: &mut App, _| sync_budget_form(s),
+    ));
     blocks.push(channels_card(app, k, days));
     blocks.push(budget_card(app, k));
     blocks.push(roi_card(app, k, days));
