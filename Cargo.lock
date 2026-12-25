@@ -7418,7 +7418,7 @@ dependencies = [
 
 [[package]]
 name = "serabot"
-version = "0.75.5"
+version = "0.75.6"
 dependencies = [
  "age",
  "anyhow",
@@ -7488,7 +7488,7 @@ dependencies = [
 
 [[package]]
 name = "serabot-desktop"
-version = "0.75.5"
+version = "0.75.6"
 dependencies = [
  "base64 0.22.1",
  "dioxus",
