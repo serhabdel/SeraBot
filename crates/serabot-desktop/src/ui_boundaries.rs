@@ -574,11 +574,12 @@ pub fn GovernanceProfilesCard(session: Signal<Session>) -> Element {
                                             disabled: busy(),
                                             onclick: move |_| {
                                                 let id = id_preview.clone();
+                                                let id_call = id.clone();
                                                 busy.set(true);
                                                 spawn(async move {
                                                     let res = call(session, move |creds| {
                                                         client(&creds)?
-                                                            .apply_governance_profile(&id, true)
+                                                            .apply_governance_profile(&id_call, true)
                                                             .map_err(|e| e.to_string())
                                                     })
                                                     .await;

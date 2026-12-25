@@ -1319,7 +1319,6 @@ impl Store {
             connection.pragma_update(None, "user_version", 65)?;
         }
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version < 66 {
             connection.execute_batch(MIGRATION_66)?;
             connection.pragma_update(None, "user_version", 66)?;
