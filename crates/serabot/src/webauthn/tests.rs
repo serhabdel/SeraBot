@@ -116,7 +116,7 @@ struct TestKey {
 fn generate_key() -> TestKey {
     let signing = SigningKey::random(&mut rand::rngs::OsRng);
     let verifying = signing.verifying_key();
-    let cose_public_key = cose_ec2_key(&verifying);
+    let cose_public_key = cose_ec2_key(verifying);
     let mut credential_id = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut credential_id);
     TestKey {
@@ -208,16 +208,22 @@ fn es256_assertion_verifies_and_detects_tampering() {
     let challenge = generate_challenge();
     let public_key_b64 = b64url_encode(&key.cose_public_key);
 
-    let assertion = craft_assertion(&rp, &key, &challenge, 1, FLAG_USER_PRESENT | FLAG_USER_VERIFIED);
-    let verified =
-        verify_assertion(&rp, &assertion, &public_key_b64, 0, &challenge).unwrap();
+    let assertion = craft_assertion(
+        &rp,
+        &key,
+        &challenge,
+        1,
+        FLAG_USER_PRESENT | FLAG_USER_VERIFIED,
+    );
+    let verified = verify_assertion(&rp, &assertion, &public_key_b64, 0, &challenge).unwrap();
     assert_eq!(verified.new_counter, 1);
-    assert_eq!(verified.credential_id_b64, b64url_encode(&key.credential_id));
+    assert_eq!(
+        verified.credential_id_b64,
+        b64url_encode(&key.credential_id)
+    );
 
     // Wrong challenge must fail.
-    assert!(
-        verify_assertion(&rp, &assertion, &public_key_b64, 0, &generate_challenge()).is_err()
-    );
+    assert!(verify_assertion(&rp, &assertion, &public_key_b64, 0, &generate_challenge()).is_err());
 
     // Tampered signature must fail.
     let mut tampered = assertion.clone();
@@ -225,7 +231,13 @@ fn es256_assertion_verifies_and_detects_tampering() {
     assert!(verify_assertion(&rp, &tampered, &public_key_b64, 0, &challenge).is_err());
 
     // Wrong origin must fail.
-    let bad_origin = craft_assertion(&rp, &key, &challenge, 1, FLAG_USER_PRESENT | FLAG_USER_VERIFIED);
+    let bad_origin = craft_assertion(
+        &rp,
+        &key,
+        &challenge,
+        1,
+        FLAG_USER_PRESENT | FLAG_USER_VERIFIED,
+    );
     let mut bad = bad_origin.clone();
     let client = client_data_json("webauthn.get", &challenge, "https://evil.example");
     bad["response"]["clientDataJSON"] = json!(b64url_encode(&client));
@@ -251,22 +263,46 @@ fn assertion_counter_anti_replay() {
 
     // Stored counter 5, new counter 5 -> replay, reject.
     let challenge = generate_challenge();
-    let assertion = craft_assertion(&rp, &key, &challenge, 5, FLAG_USER_PRESENT | FLAG_USER_VERIFIED);
+    let assertion = craft_assertion(
+        &rp,
+        &key,
+        &challenge,
+        5,
+        FLAG_USER_PRESENT | FLAG_USER_VERIFIED,
+    );
     assert!(verify_assertion(&rp, &assertion, &public_key_b64, 5, &challenge).is_err());
 
     // Stored counter 5, new counter 4 -> reject.
     let challenge = generate_challenge();
-    let assertion = craft_assertion(&rp, &key, &challenge, 4, FLAG_USER_PRESENT | FLAG_USER_VERIFIED);
+    let assertion = craft_assertion(
+        &rp,
+        &key,
+        &challenge,
+        4,
+        FLAG_USER_PRESENT | FLAG_USER_VERIFIED,
+    );
     assert!(verify_assertion(&rp, &assertion, &public_key_b64, 5, &challenge).is_err());
 
     // Stored counter 5, new counter 6 -> accept.
     let challenge = generate_challenge();
-    let assertion = craft_assertion(&rp, &key, &challenge, 6, FLAG_USER_PRESENT | FLAG_USER_VERIFIED);
+    let assertion = craft_assertion(
+        &rp,
+        &key,
+        &challenge,
+        6,
+        FLAG_USER_PRESENT | FLAG_USER_VERIFIED,
+    );
     assert!(verify_assertion(&rp, &assertion, &public_key_b64, 5, &challenge).is_ok());
 
     // Both zero (authenticator without counters) -> accept.
     let challenge = generate_challenge();
-    let assertion = craft_assertion(&rp, &key, &challenge, 0, FLAG_USER_PRESENT | FLAG_USER_VERIFIED);
+    let assertion = craft_assertion(
+        &rp,
+        &key,
+        &challenge,
+        0,
+        FLAG_USER_PRESENT | FLAG_USER_VERIFIED,
+    );
     assert!(verify_assertion(&rp, &assertion, &public_key_b64, 0, &challenge).is_ok());
 }
 

@@ -885,7 +885,8 @@ mod tests {
             "Control my PC for a moment",
             "What is on my screen right now?",
         ] {
-            let loaded = auto_preload_packs(&["all".into()], false, &[], prompt, &allowed, |_| true);
+            let loaded =
+                auto_preload_packs(&["all".into()], false, &[], prompt, &allowed, |_| true);
             assert!(loaded.contains("computer"), "prompt: {prompt}");
         }
         // A plain greeting still loads nothing.

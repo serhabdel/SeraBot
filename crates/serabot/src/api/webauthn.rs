@@ -19,10 +19,7 @@ pub fn routes() -> Router<Arc<ApiState>> {
         .route("/v1/webauthn/register/options", post(register_options))
         .route("/v1/webauthn/register/verify", post(register_verify))
         .route("/v1/webauthn/credentials", get(list_credentials))
-        .route(
-            "/v1/webauthn/credentials/{id}",
-            delete(delete_credential),
-        )
+        .route("/v1/webauthn/credentials/{id}", delete(delete_credential))
         .route("/v1/webauthn/assert/options", post(assert_options))
         .route("/v1/webauthn/assert/verify", post(assert_verify))
         .route(
@@ -127,7 +124,9 @@ pub(super) async fn register_verify(
         .consume_challenge(&challenge)?
         .ok_or_else(|| SeraError::Validation("unknown or expired challenge".into()))?;
     if consumed.user_id != user.id || consumed.kind != CHALLENGE_KIND_REGISTRATION {
-        return Err(SeraError::Validation("challenge does not match this registration".into()));
+        return Err(SeraError::Validation(
+            "challenge does not match this registration".into(),
+        ));
     }
     let verified = webauthn::verify_registration(&rp, &request.credential, &challenge)?;
     let name = request.name.unwrap_or_default();
@@ -217,7 +216,10 @@ pub(super) async fn assert_options(
         expires_at,
     )?;
     let credentials = state.store.list_webauthn_credentials(&user.id)?;
-    let allow: Vec<String> = credentials.iter().map(|c| c.credential_id.clone()).collect();
+    let allow: Vec<String> = credentials
+        .iter()
+        .map(|c| c.credential_id.clone())
+        .collect();
     if allow.is_empty() {
         return Err(SeraError::InvalidState(
             "no passkey registered; register one first".into(),
@@ -243,15 +245,22 @@ async fn verify_assertion_ceremony(
         .consume_challenge(&challenge)?
         .ok_or_else(|| SeraError::Validation("unknown or expired challenge".into()))?;
     if consumed.user_id != user.id || consumed.kind != CHALLENGE_KIND_ASSERTION {
-        return Err(SeraError::Validation("challenge does not match this assertion".into()));
+        return Err(SeraError::Validation(
+            "challenge does not match this assertion".into(),
+        ));
     }
     let credential_id = webauthn::extract_credential_id(credential)?;
     let stored = state
         .store
         .get_webauthn_credential(&user.id, &credential_id)
         .map_err(|_| SeraError::Validation("unknown passkey".into()))?;
-    let verified =
-        webauthn::verify_assertion(&rp, credential, &stored.public_key, stored.counter, &challenge)?;
+    let verified = webauthn::verify_assertion(
+        &rp,
+        credential,
+        &stored.public_key,
+        stored.counter,
+        &challenge,
+    )?;
     state.store.update_credential_counter(
         &user.id,
         &credential_id,
@@ -288,7 +297,9 @@ pub(super) async fn assert_verify(
                 .into(),
         ));
     }
-    Ok(Json(json!({ "verified": true, "credential_id": credential_id })))
+    Ok(Json(
+        json!({ "verified": true, "credential_id": credential_id }),
+    ))
 }
 
 /// `POST /v1/approvals/{id}/webauthn-confirm`: verify a WebAuthn assertion
@@ -501,12 +512,7 @@ mod tests {
 
     // ------------------------------------------------------------ tests --
 
-    async fn register_passkey(
-        app: &Router,
-        token: &str,
-        key: &TestKey,
-        name: &str,
-    ) -> Value {
+    async fn register_passkey(app: &Router, token: &str, key: &TestKey, name: &str) -> Value {
         let options_resp = app
             .clone()
             .oneshot(request_with_token(
@@ -539,7 +545,9 @@ mod tests {
     async fn challenge_is_single_use_and_expires() {
         let policy = crate::policy::Policy::empty();
         let (_app, _config, store) = app_with_policy(true, policy);
-        let alice = store.create_user("sub-wa-c", "c@example.example", "C").unwrap();
+        let alice = store
+            .create_user("sub-wa-c", "c@example.example", "C")
+            .unwrap();
 
         // Single-use: a consumed challenge cannot be consumed again.
         let challenge = webauthn::generate_challenge();
@@ -602,8 +610,12 @@ mod tests {
     async fn credential_crud_is_uid_scoped() {
         let policy = crate::policy::Policy::empty();
         let (_app, _config, store) = app_with_policy(true, policy);
-        let alice = store.create_user("sub-wa-a", "a@example.example", "Alice").unwrap();
-        let bob = store.create_user("sub-wa-b", "b@example.example", "Bob").unwrap();
+        let alice = store
+            .create_user("sub-wa-a", "a@example.example", "Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-wa-b", "b@example.example", "Bob")
+            .unwrap();
 
         let row = store
             .save_webauthn_credential(&alice.id, "cred-alice", "pubkey-alice", "Alice key", 0)
@@ -618,12 +630,24 @@ mod tests {
         assert!(store.has_webauthn_credentials(&alice.id).unwrap());
 
         // Bob cannot read Alice's credential by credential id.
-        assert!(store.get_webauthn_credential(&bob.id, "cred-alice").is_err());
-        assert!(store.get_webauthn_credential(&alice.id, "cred-alice").is_ok());
+        assert!(
+            store
+                .get_webauthn_credential(&bob.id, "cred-alice")
+                .is_err()
+        );
+        assert!(
+            store
+                .get_webauthn_credential(&alice.id, "cred-alice")
+                .is_ok()
+        );
 
         // Bob cannot delete Alice's row.
         assert!(!store.delete_webauthn_credential(&bob.id, &row.id).unwrap());
-        assert!(store.get_webauthn_credential(&alice.id, "cred-alice").is_ok());
+        assert!(
+            store
+                .get_webauthn_credential(&alice.id, "cred-alice")
+                .is_ok()
+        );
 
         // Counter update is scoped and persists.
         store
@@ -649,7 +673,11 @@ mod tests {
         );
 
         // Alice deletes her own row.
-        assert!(store.delete_webauthn_credential(&alice.id, &row.id).unwrap());
+        assert!(
+            store
+                .delete_webauthn_credential(&alice.id, &row.id)
+                .unwrap()
+        );
         assert!(!store.has_webauthn_credentials(&alice.id).unwrap());
     }
 
@@ -657,8 +685,12 @@ mod tests {
     async fn gateway_enforcement_requires_step_up_only_for_critical_with_passkey() {
         let policy = crate::policy::Policy::empty();
         let (app, _config, store) = app_with_policy(true, policy.clone());
-        let alice = store.create_user("sub-wa-ga", "ga@example.example", "Alice").unwrap();
-        let bob = store.create_user("sub-wa-gb", "gb@example.example", "Bob").unwrap();
+        let alice = store
+            .create_user("sub-wa-ga", "ga@example.example", "Alice")
+            .unwrap();
+        let bob = store
+            .create_user("sub-wa-gb", "gb@example.example", "Bob")
+            .unwrap();
         let alice_tok = mint_for(&store, &alice.id, "wa-ga");
         let bob_tok = mint_for(&store, &bob.id, "wa-gb");
 
@@ -670,7 +702,14 @@ mod tests {
         // Helper to create a pending approval for a tool.
         let make_approval = |user_id: &str, tool: &str| {
             let task = store
-                .enqueue_task(user_id, "chat", "main", &json!({"prompt":"hi"}), 0, Utc::now())
+                .enqueue_task(
+                    user_id,
+                    "chat",
+                    "main",
+                    &json!({"prompt":"hi"}),
+                    0,
+                    Utc::now(),
+                )
                 .unwrap();
             let action = store
                 .create_action(
@@ -788,7 +827,9 @@ mod tests {
     async fn end_to_end_registration_assertion_and_approval_confirm() {
         let policy = crate::policy::Policy::empty();
         let (app, _config, store) = app_with_policy(true, policy.clone());
-        let alice = store.create_user("sub-wa-e2e", "e2e@example.example", "Alice").unwrap();
+        let alice = store
+            .create_user("sub-wa-e2e", "e2e@example.example", "Alice")
+            .unwrap();
         let alice_tok = mint_for(&store, &alice.id, "wa-e2e");
         let key = generate_key();
 
@@ -814,7 +855,14 @@ mod tests {
 
         // Create a Critical approval.
         let task = store
-            .enqueue_task(&alice.id, "chat", "main", &json!({"prompt":"hi"}), 0, Utc::now())
+            .enqueue_task(
+                &alice.id,
+                "chat",
+                "main",
+                &json!({"prompt":"hi"}),
+                0,
+                Utc::now(),
+            )
             .unwrap();
         let action = store
             .create_action(

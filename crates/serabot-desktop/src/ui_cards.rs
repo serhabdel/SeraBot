@@ -632,9 +632,11 @@ pub(crate) fn ApprovalCard(
     #[props(default = false)] busy: bool,
     #[props(default)] on_decide: Option<EventHandler<ApprovalDecision>>,
     /// True when this Critical approval requires passkey step-up (0.75.6).
-    #[props(default = false)] webauthn_required: bool,
+    #[props(default = false)]
+    webauthn_required: bool,
     /// Emits the approval id when the member chooses passkey confirmation.
-    #[props(default)] on_webauthn: Option<EventHandler<String>>,
+    #[props(default)]
+    on_webauthn: Option<EventHandler<String>>,
 ) -> Element {
     let mut confirm_always = use_signal(|| false);
     let local_busy = use_signal(|| false);

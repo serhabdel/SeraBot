@@ -6,11 +6,11 @@
 
 use crate::ui::Icon;
 use dioxus::prelude::*;
+use serabot_desktop::ApiClient;
 use serabot_desktop::local_folders::BotScope;
 use serabot_desktop::session::{Session, SettingsGroup, SettingsSection, Theme};
 use serabot_desktop::theme::Tone;
 use serabot_desktop::worker::Credentials;
-use serabot_desktop::ApiClient;
 
 use crate::ui_widgets::{SecretField, StatusChip};
 

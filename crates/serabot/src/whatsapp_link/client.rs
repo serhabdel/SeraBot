@@ -1428,7 +1428,10 @@ impl crate::gateway::Tool for WhatsappLinkSendTool {
             &jid,
             &text,
         );
-        if let Ok(Some(entry)) = self.link.store.check_idempotency(&context.user_id, &idem_key)
+        if let Ok(Some(entry)) = self
+            .link
+            .store
+            .check_idempotency(&context.user_id, &idem_key)
             && entry.status == crate::triage::DELIVERY_SENT
         {
             return Ok(crate::gateway::ToolOutput {

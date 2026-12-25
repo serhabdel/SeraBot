@@ -542,7 +542,7 @@ mod tests {
         ] {
             let resp = app
                 .clone()
-                .oneshot(request_with_token(&method, &path, &bob_tok, None))
+                .oneshot(request_with_token(method, &path, &bob_tok, None))
                 .await
                 .unwrap();
             assert_eq!(

@@ -35,8 +35,8 @@ pub(super) async fn list_approvals(
     State(state): State<Arc<ApiState>>,
     Extension(user): Extension<ActingUser>,
 ) -> Result<Json<Value>> {
-    let has_passkeys = state.config.webauthn.enabled
-        && state.store.has_webauthn_credentials(&user.id)?;
+    let has_passkeys =
+        state.config.webauthn.enabled && state.store.has_webauthn_credentials(&user.id)?;
     let approvals = state
         .store
         .list_pending_approvals(&user.id, 100)?
@@ -47,8 +47,7 @@ pub(super) async fn list_approvals(
                 .split_once("\nPayload:")
                 .map(|(head, _)| head.trim())
                 .unwrap_or_else(|| approval.summary.trim());
-            let webauthn_required =
-                webauthn_required_for(&state, &approval.tool, has_passkeys);
+            let webauthn_required = webauthn_required_for(&state, &approval.tool, has_passkeys);
             json!({
                 "id": approval.id,
                 "action_id": approval.action_id,
@@ -159,8 +158,8 @@ pub(super) async fn decide_approval(
     // out.
     if decision != Decision::Deny {
         let approval = state.store.get_approval(&user.id, &id)?;
-        let has_passkeys = state.config.webauthn.enabled
-            && state.store.has_webauthn_credentials(&user.id)?;
+        let has_passkeys =
+            state.config.webauthn.enabled && state.store.has_webauthn_credentials(&user.id)?;
         if webauthn_required_for(&state, &approval.tool, has_passkeys) {
             return Err(SeraError::Forbidden(
                 "this critical approval requires passkey confirmation".into(),

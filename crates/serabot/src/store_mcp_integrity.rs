@@ -36,8 +36,7 @@ pub struct SchemaPinRow {
     pub status: String,
 }
 
-const PIN_COLUMNS: &str =
-    "id, user_id, server_url, tool_name, schema_sha256, schema_json, pinned_at, last_seen_at, last_schema_sha256, last_schema_json, status";
+const PIN_COLUMNS: &str = "id, user_id, server_url, tool_name, schema_sha256, schema_json, pinned_at, last_seen_at, last_schema_sha256, last_schema_json, status";
 
 fn pin_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SchemaPinRow> {
     Ok(SchemaPinRow {
@@ -163,9 +162,10 @@ impl Store {
                 status
             ],
         )?;
-        self.get_schema_pin(user_id, server_url, tool_name)?.ok_or_else(|| {
-            crate::error::SeraError::Internal("schema pin vanished after upsert".into())
-        })
+        self.get_schema_pin(user_id, server_url, tool_name)?
+            .ok_or_else(|| {
+                crate::error::SeraError::Internal("schema pin vanished after upsert".into())
+            })
     }
 
     /// Move only the `last_seen_at` / `last_schema_sha256` / `last_schema_json`

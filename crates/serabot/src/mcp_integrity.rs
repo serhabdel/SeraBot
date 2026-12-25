@@ -159,8 +159,10 @@ mod tests {
 
     #[test]
     fn schema_hash_is_deterministic_regardless_of_key_order() {
-        let a = json!({"name": "t", "inputSchema": {"type": "object", "properties": {"b": 1, "a": 2}}});
-        let b = json!({"inputSchema": {"properties": {"a": 2, "b": 1}, "type": "object"}, "name": "t"});
+        let a =
+            json!({"name": "t", "inputSchema": {"type": "object", "properties": {"b": 1, "a": 2}}});
+        let b =
+            json!({"inputSchema": {"properties": {"a": 2, "b": 1}, "type": "object"}, "name": "t"});
         assert_eq!(schema_sha256(&a).unwrap(), schema_sha256(&b).unwrap());
     }
 
@@ -176,16 +178,29 @@ mod tests {
         let tool = json!({"name": "t", "description": "d", "inputSchema": {"type": "object"}});
         let body = schema_canonical_json(&tool).unwrap();
         let parsed: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(schema_sha256(&tool).unwrap(), schema_sha256(&parsed).unwrap());
+        assert_eq!(
+            schema_sha256(&tool).unwrap(),
+            schema_sha256(&parsed).unwrap()
+        );
     }
 
     #[test]
     fn schema_change_tool_name_accessor() {
-        let c = SchemaChange::NewTool { tool_name: "x".into(), new_sha: "abc".into() };
+        let c = SchemaChange::NewTool {
+            tool_name: "x".into(),
+            new_sha: "abc".into(),
+        };
         assert_eq!(c.tool_name(), "x");
-        let c = SchemaChange::SchemaChanged { tool_name: "y".into(), old_sha: "a".into(), new_sha: "b".into() };
+        let c = SchemaChange::SchemaChanged {
+            tool_name: "y".into(),
+            old_sha: "a".into(),
+            new_sha: "b".into(),
+        };
         assert_eq!(c.tool_name(), "y");
-        let c = SchemaChange::RemovedTool { tool_name: "z".into(), old_sha: "a".into() };
+        let c = SchemaChange::RemovedTool {
+            tool_name: "z".into(),
+            old_sha: "a".into(),
+        };
         assert_eq!(c.tool_name(), "z");
     }
 }

@@ -1843,9 +1843,9 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
     // Routine pipelines (0.75.4, wired into the view in 0.75.6).
     let mut pipelines_loaded = use_signal(|| false);
     let mut pipelines_supported = use_signal(|| true);
-    let mut pipelines = use_signal(|| Vec::<PipelineInfo>::new());
+    let mut pipelines = use_signal(Vec::<PipelineInfo>::new);
     let mut pipeline_runs =
-        use_signal(|| std::collections::HashMap::<String, Vec<PipelineRunInfo>>::new());
+        use_signal(std::collections::HashMap::<String, Vec<PipelineRunInfo>>::new);
     if !freeze_loaded() && session.read().credentials.is_some() {
         freeze_loaded.set(true);
         let creds = session.read().credentials.clone();
@@ -1885,20 +1885,17 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
                             creds.token.clone(),
                         )
                         .ok()
-                        .map(|c| {
-                            match c.list_pipelines() {
-                                Ok(list) => {
-                                    let mut runs_map =
-                                        std::collections::HashMap::new();
-                                    for p in &list {
-                                        if let Ok(runs) = c.list_pipeline_runs(&p.id) {
-                                            runs_map.insert(p.id.clone(), runs);
-                                        }
+                        .map(|c| match c.list_pipelines() {
+                            Ok(list) => {
+                                let mut runs_map = std::collections::HashMap::new();
+                                for p in &list {
+                                    if let Ok(runs) = c.list_pipeline_runs(&p.id) {
+                                        runs_map.insert(p.id.clone(), runs);
                                     }
-                                    Some((list, runs_map))
                                 }
-                                Err(_) => None,
+                                Some((list, runs_map))
                             }
+                            Err(_) => None,
                         })
                         .unwrap_or(None);
                         let _ = tx.send(result);

@@ -101,9 +101,10 @@ async fn run_api<T: Send + 'static>(
     std::thread::Builder::new()
         .name("serabot-webauthn".into())
         .spawn(move || {
-            let result = serabot_desktop::ApiClient::new(creds.endpoint.clone(), creds.token.clone())
-                .map_err(|e| e.to_string())
-                .and_then(|client| call(&client));
+            let result =
+                serabot_desktop::ApiClient::new(creds.endpoint.clone(), creds.token.clone())
+                    .map_err(|e| e.to_string())
+                    .and_then(|client| call(&client));
             let _ = tx.send(result);
         })
         .map_err(|e| format!("Could not start request thread: {e}"))?;

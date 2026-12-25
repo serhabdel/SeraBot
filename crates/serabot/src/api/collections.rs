@@ -35,10 +35,7 @@ pub(super) fn routes() -> Router<Arc<ApiState>> {
             "/v1/collections/{id}/bots/{bot_name}/remove",
             post(remove_bot_collection),
         )
-        .route(
-            "/v1/bots/{bot_name}/collections",
-            get(list_bot_collections),
-        )
+        .route("/v1/bots/{bot_name}/collections", get(list_bot_collections))
         .route("/v1/documents/{id}/chunks/{idx}", get(get_document_chunk))
         .route("/v1/documents/{id}/quality", get(get_document_quality))
 }

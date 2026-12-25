@@ -534,12 +534,7 @@ impl PluginTools {
                         }) {
                             let body = crate::mcp_integrity::schema_canonical_json(tool)?;
                             self.store.upsert_schema_pin(
-                                user_id,
-                                server_url,
-                                tool_name,
-                                new_sha,
-                                &body,
-                                "changed",
+                                user_id, server_url, tool_name, new_sha, &body, "changed",
                             )?;
                         }
                         let _ = self.store.record_audit(
@@ -567,8 +562,7 @@ impl PluginTools {
                         if let Some(pin) =
                             self.store.get_schema_pin(user_id, server_url, tool_name)?
                         {
-                            self.store
-                                .update_pin_status(user_id, &pin.id, "removed")?;
+                            self.store.update_pin_status(user_id, &pin.id, "removed")?;
                         }
                         let _ = self.store.record_audit(
                             user_id,
@@ -595,9 +589,9 @@ impl PluginTools {
                     crate::mcp_integrity::schema_sha256(tool),
                     crate::mcp_integrity::schema_canonical_json(tool),
                 ) {
-                    let _ =
-                        self.store
-                            .touch_schema_pin(user_id, server_url, name, &sha, &body);
+                    let _ = self
+                        .store
+                        .touch_schema_pin(user_id, server_url, name, &sha, &body);
                 }
             }
             Ok(())

@@ -8,7 +8,10 @@ use super::*;
 pub fn routes() -> Router<Arc<ApiState>> {
     Router::new()
         .route("/v1/marketplace/integrity", get(list_integrity))
-        .route("/v1/marketplace/integrity/changes", get(list_integrity_changes))
+        .route(
+            "/v1/marketplace/integrity/changes",
+            get(list_integrity_changes),
+        )
         .route("/v1/marketplace/integrity/{id}/accept", post(accept_change))
         .route("/v1/marketplace/integrity/{id}/block", post(block_pin))
         .route("/v1/marketplace/integrity/{id}/unblock", post(unblock_pin))
@@ -168,7 +171,12 @@ mod tests {
         // Bob has no pins and cannot see Alice's.
         let bob_list = app
             .clone()
-            .oneshot(request_with_token("GET", "/v1/marketplace/integrity", &bob_tok, None))
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/marketplace/integrity",
+                &bob_tok,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(bob_list.status(), StatusCode::OK);
@@ -178,7 +186,12 @@ mod tests {
         // Alice sees her pin.
         let alice_list = app
             .clone()
-            .oneshot(request_with_token("GET", "/v1/marketplace/integrity", &alice_tok, None))
+            .oneshot(request_with_token(
+                "GET",
+                "/v1/marketplace/integrity",
+                &alice_tok,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(alice_list.status(), StatusCode::OK);
@@ -205,7 +218,7 @@ mod tests {
         // Simulate a schema change: the server now advertises v2.
         let tool_v2 = tool_json("search", schema_v2.clone());
         let changes =
-            crate::mcp_integrity::check_tool_schemas(&store, &alice.id, server, &[tool_v2.clone()])
+            crate::mcp_integrity::check_tool_schemas(&store, &alice.id, server, std::slice::from_ref(&tool_v2))
                 .unwrap();
         assert_eq!(changes.len(), 1);
         match &changes[0] {
@@ -327,9 +340,6 @@ mod tests {
             kinds.contains(&"removed"),
             "expected a RemovedTool: {kinds:?}"
         );
-        assert!(
-            !kinds.contains(&"changed"),
-            "alpha is unchanged: {kinds:?}"
-        );
+        assert!(!kinds.contains(&"changed"), "alpha is unchanged: {kinds:?}");
     }
 }

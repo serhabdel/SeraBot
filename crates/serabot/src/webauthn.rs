@@ -121,8 +121,9 @@ enum Cbor {
 impl Cbor {
     fn as_i64(&self) -> Result<i64> {
         match self {
-            Cbor::Unsigned(value) => i64::try_from(*value)
-                .map_err(|_| validation("CBOR integer out of range")),
+            Cbor::Unsigned(value) => {
+                i64::try_from(*value).map_err(|_| validation("CBOR integer out of range"))
+            }
             Cbor::Negative(value) => Ok(*value),
             _ => Err(validation("expected a CBOR integer")),
         }
@@ -395,7 +396,9 @@ fn parse_client_data_challenge(
         .and_then(Value::as_str)
         .ok_or_else(|| validation("clientDataJSON missing origin"))?;
     if origin != rp.origin {
-        return Err(validation("clientDataJSON origin does not match the RP origin"));
+        return Err(validation(
+            "clientDataJSON origin does not match the RP origin",
+        ));
     }
     value
         .get("challenge")
@@ -433,7 +436,9 @@ fn parse_authenticator_data(bytes: &[u8], expect_attested: bool) -> Result<Authe
         return Err(validation("user-present flag not set"));
     }
     if flags & FLAG_USER_VERIFIED == 0 {
-        return Err(validation("user-verified flag not set (step-up requires UV)"));
+        return Err(validation(
+            "user-verified flag not set (step-up requires UV)",
+        ));
     }
 
     let has_attested = flags & FLAG_ATTESTED_CREDENTIAL_DATA != 0;
@@ -565,8 +570,8 @@ fn verify_assertion_signature(
         CoseKey::Rs256 { modulus, exponent } => {
             let n = rsa::BigUint::from_bytes_be(modulus);
             let e = rsa::BigUint::from_bytes_be(exponent);
-            let key = rsa::RsaPublicKey::new(n, e)
-                .map_err(|_| validation("invalid RSA public key"))?;
+            let key =
+                rsa::RsaPublicKey::new(n, e).map_err(|_| validation("invalid RSA public key"))?;
             let hashed = Sha256::digest(&signed);
             let scheme = rsa::Pkcs1v15Sign {
                 hash_len: Some(32),
@@ -765,7 +770,12 @@ pub fn verify_assertion(
     let signature = b64url_decode(signature_b64)?;
     let public_key_bytes = b64url_decode(stored_public_key_b64)?;
     let (cose_key, _) = parse_cose_key(&public_key_bytes)?;
-    verify_assertion_signature(&cose_key, &authenticator_data, &client_data_json, &signature)?;
+    verify_assertion_signature(
+        &cose_key,
+        &authenticator_data,
+        &client_data_json,
+        &signature,
+    )?;
 
     // Anti-replay: the counter must strictly increase unless the authenticator
     // does not implement counters (both zero).

@@ -7069,8 +7069,7 @@ impl ApiClient {
         bot_name: &str,
     ) -> Result<Vec<BotCollectionAssignment>, ApiError> {
         check_bot_name(bot_name)?;
-        let reply: BotCollectionsReply =
-            self.get(&["v1", "bots", bot_name, "collections"], &[])?;
+        let reply: BotCollectionsReply = self.get(&["v1", "bots", bot_name, "collections"], &[])?;
         Ok(reply.assignments)
     }
 
