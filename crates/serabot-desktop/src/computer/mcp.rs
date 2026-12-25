@@ -387,8 +387,20 @@ fn failure_line(stderr: &str) -> Option<String> {
 
 /// Start DeskDive and finish the handshake. The error is ready to show.
 pub fn launch(exe: &Path, config: &Path) -> Result<McpClient, String> {
-    let mut child = command(exe, config).spawn().map_err(|_| {
-        "DeskDive could not be started. Remove it, install it again, then press Start.".to_owned()
+    let mut child = command(exe, config).spawn().map_err(|error| {
+        // Name the failure class so the owner can act on it: a missing file
+        // means a broken install, a permission error usually means Windows
+        // Security blocked the unsigned binary, anything else is transient.
+        let reason = match error.kind() {
+            std::io::ErrorKind::NotFound => "the program file is missing",
+            std::io::ErrorKind::PermissionDenied => {
+                "Windows did not allow it to run; check Windows Security > Protection history and allow the file if Defender flagged it"
+            }
+            _ => "Windows reported an error",
+        };
+        format!(
+            "DeskDive could not be started: {reason}. Remove it, install it again, then press Start."
+        )
     })?;
     let (input, output, errors) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let mut process = Process(child);
