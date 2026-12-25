@@ -86,7 +86,7 @@ class CollectionMember {
 }
 
 /// One bot-to-collection assignment
-/// (`GET /v1/collections/{id}/bots/{bot_name}` row).
+/// (`GET /v1/bots/{bot_name}/collections` row).
 class BotCollectionAssignment {
   const BotCollectionAssignment({
     required this.botName,
@@ -335,7 +335,7 @@ List<CollectionMember> parseCollectionMembers(Map<String, dynamic> json) {
   return out;
 }
 
-/// The `assignments` list of a `GET /v1/collections/{id}/bots/{bot}` body.
+/// The `assignments` list of a `GET /v1/bots/{bot}/collections` body.
 List<BotCollectionAssignment> parseBotCollectionAssignments(
   Map<String, dynamic> json,
 ) {

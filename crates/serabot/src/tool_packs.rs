@@ -507,9 +507,21 @@ pub fn auto_preload_packs(
         "use my pc",
         "use my computer",
         "my screen",
+        "my desktop",
+        "see my screen",
+        "see my desktop",
+        "look at my screen",
+        "look at my desktop",
+        "watch my screen",
+        "your screen",
+        "your desktop",
         "deskdive",
         "pc_observe",
         "pc_act",
+        "pc_status",
+        "click on my",
+        "type on my",
+        "mouse and keyboard",
     ]) {
         packs.insert("computer".to_owned());
     }
@@ -626,7 +638,7 @@ impl Tool for PackListTool {
         ToolSpec {
             name: PACK_LIST_TOOL.into(),
             description:
-                "List on-demand capability tool packs (office, python, custom, routines, browser, image, local, mail, cloud, social, projects, jobs, vault, fleet) you can load with pack_load when needed."
+                "List on-demand capability tool packs (office, python, custom, routines, browser, image, local, mail, cloud, social, projects, jobs, vault, fleet, computer) you can load with pack_load when needed."
                     .into(),
             parameters: json!({
                 "type": "object",
@@ -863,6 +875,23 @@ mod tests {
             |_| true,
         );
         assert!(loaded.contains("mail"));
+
+        // Computer control keywords pre-load the computer pack so the pc_*
+        // tools become visible without a pack_load round trip.
+        for prompt in [
+            "Can you look at my screen?",
+            "See my desktop and tell me what is open",
+            "Use my computer to click the OK button",
+            "Control my PC for a moment",
+            "What is on my screen right now?",
+        ] {
+            let loaded =
+                auto_preload_packs(&["all".into()], false, &[], prompt, &allowed, |_| true);
+            assert!(loaded.contains("computer"), "prompt: {prompt}");
+        }
+        // A plain greeting still loads nothing.
+        let loaded = auto_preload_packs(&["all".into()], false, &[], "Hello!", &allowed, |_| true);
+        assert!(!loaded.contains("computer"));
     }
 
     #[tokio::test]

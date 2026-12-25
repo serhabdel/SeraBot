@@ -1840,6 +1840,12 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
     let mut freeze_loaded = use_signal(|| false);
     let mut freeze_busy = use_signal(|| false);
     let mut automation_frozen = use_signal(|| false);
+    // Routine pipelines (0.75.4, wired into the view in 0.75.6).
+    let mut pipelines_loaded = use_signal(|| false);
+    let mut pipelines_supported = use_signal(|| true);
+    let mut pipelines = use_signal(Vec::<PipelineInfo>::new);
+    let mut pipeline_runs =
+        use_signal(std::collections::HashMap::<String, Vec<PipelineRunInfo>>::new);
     if !freeze_loaded() && session.read().credentials.is_some() {
         freeze_loaded.set(true);
         let creds = session.read().credentials.clone();
@@ -1861,6 +1867,48 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
                     });
                 if let Ok(frozen) = rx.await {
                     automation_frozen.set(frozen);
+                }
+            }
+        });
+    }
+    if !pipelines_loaded() && session.read().credentials.is_some() {
+        pipelines_loaded.set(true);
+        let creds = session.read().credentials.clone();
+        spawn(async move {
+            if let Some(creds) = creds {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let _ = std::thread::Builder::new()
+                    .name("serabot-wf-pipelines-load".into())
+                    .spawn(move || {
+                        let result = serabot_desktop::ApiClient::new(
+                            creds.endpoint.clone(),
+                            creds.token.clone(),
+                        )
+                        .ok()
+                        .map(|c| match c.list_pipelines() {
+                            Ok(list) => {
+                                let mut runs_map = std::collections::HashMap::new();
+                                for p in &list {
+                                    if let Ok(runs) = c.list_pipeline_runs(&p.id) {
+                                        runs_map.insert(p.id.clone(), runs);
+                                    }
+                                }
+                                Some((list, runs_map))
+                            }
+                            Err(_) => None,
+                        })
+                        .unwrap_or(None);
+                        let _ = tx.send(result);
+                    });
+                if let Ok(result) = rx.await {
+                    match result {
+                        Some((list, runs_map)) => {
+                            pipelines.set(list);
+                            pipeline_runs.set(runs_map);
+                            pipelines_supported.set(true);
+                        }
+                        None => pipelines_supported.set(false),
+                    }
                 }
             }
         });
@@ -2492,6 +2540,99 @@ pub fn WorkflowsView(session: Signal<Session>) -> Element {
                                                         on_select: move |name: String| {
                                                             selected_node_id.set(None);
                                                             selected.set(Some(SelectedWorkflow::Source(name)));
+                                                        },
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Routine pipelines (0.75.4, wired in 0.75.6).
+                            section { class: "wf-section",
+                                div { class: "wf-section-head",
+                                    h2 { class: "wf-section-title", "Routine pipelines" }
+                                    span { class: "wf-section-count", "{pipelines.read().len()}" }
+                                }
+                                if !pipelines_supported() {
+                                    WfEmpty {
+                                        icon: "alert",
+                                        title: "Pipelines unavailable",
+                                        text: "This server does not expose /v1/pipelines yet. Update SeraBot to manage routine pipelines."
+                                    }
+                                } else if pipelines.read().is_empty() {
+                                    WfEmpty {
+                                        icon: "workflows",
+                                        title: "No pipelines configured",
+                                        text: "Routine pipelines chain fetch, extract and deliver steps into one scheduled run."
+                                    }
+                                } else {
+                                    div { class: "wf-cards card-grid", role: "list",
+                                        for pipeline in pipelines.read().iter() {
+                                            {
+                                                let pid = pipeline.id.clone();
+                                                let runs = pipeline_runs
+                                                    .read()
+                                                    .get(&pid)
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                rsx! {
+                                                    PipelineCard {
+                                                        key: "{pid}",
+                                                        pipeline: pipeline.clone(),
+                                                        runs,
+                                                        on_run: move |id: String| {
+                                                            let creds = session.read().credentials.clone();
+                                                            spawn(async move {
+                                                                if let Some(creds) = creds {
+                                                                    let (tx, rx) = tokio::sync::oneshot::channel();
+                                                                    let rid = id.clone();
+                                                                    let rid_thread = rid.clone();
+                                                                    let _ = std::thread::Builder::new()
+                                                                        .name("serabot-wf-pipeline-run".into())
+                                                                        .spawn(move || {
+                                                                            let res = serabot_desktop::ApiClient::new(
+                                                                                creds.endpoint.clone(),
+                                                                                creds.token.clone(),
+                                                                            )
+                                                                            .ok()
+                                                                            .map(|c| {
+                                                                                let _ = c.run_pipeline(&rid_thread, None);
+                                                                                c.list_pipeline_runs(&rid_thread).unwrap_or_default()
+                                                                            });
+                                                                            let _ = tx.send(res);
+                                                                        });
+                                                                    if let Ok(Some(runs)) = rx.await {
+                                                                        pipeline_runs.write().insert(rid, runs);
+                                                                    }
+                                                                }
+                                                            });
+                                                        },
+                                                        on_delete: move |id: String| {
+                                                            let creds = session.read().credentials.clone();
+                                                            spawn(async move {
+                                                                if let Some(creds) = creds {
+                                                                    let (tx, rx) = tokio::sync::oneshot::channel();
+                                                                    let rid = id.clone();
+                                                                    let rid_thread = rid.clone();
+                                                                    let _ = std::thread::Builder::new()
+                                                                        .name("serabot-wf-pipeline-delete".into())
+                                                                        .spawn(move || {
+                                                                            let res = serabot_desktop::ApiClient::new(
+                                                                                creds.endpoint.clone(),
+                                                                                creds.token.clone(),
+                                                                            )
+                                                                            .ok()
+                                                                            .map(|c| c.delete_pipeline(&rid_thread).is_ok());
+                                                                            let _ = tx.send(res);
+                                                                        });
+                                                                    if let Ok(Some(true)) = rx.await {
+                                                                        pipelines.write().retain(|p| p.id != rid);
+                                                                        pipeline_runs.write().remove(&rid);
+                                                                    }
+                                                                }
+                                                            });
                                                         },
                                                     }
                                                 }

@@ -3,10 +3,6 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use serabot_desktop::ApiClient;
-
-use crate::app::App;
-
 pub const OFFLINE: &str = "Not connected to the server.";
 
 #[derive(Debug)]
@@ -46,12 +42,6 @@ impl<T> Default for Remote<T> {
     }
 }
 
-/// A client for the signed-in server.
-pub fn client(app: &App) -> Option<ApiClient> {
-    let credentials = app.session.credentials.clone()?;
-    ApiClient::new(credentials.endpoint.clone(), credentials.token.clone()).ok()
-}
-
 impl<T: Send + 'static> Remote<T> {
     pub fn get(&self) -> MutexGuard<'_, Slot<T>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -89,12 +79,6 @@ impl<T: Send + 'static> Remote<T> {
         if !self.get().busy {
             self.spawn(run, done);
         }
-    }
-
-    pub fn fail(&self, message: impl Into<String>) {
-        let mut slot = self.get();
-        slot.error = Some(message.into());
-        slot.notice = None;
     }
 
     fn spawn(

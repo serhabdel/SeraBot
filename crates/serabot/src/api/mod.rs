@@ -70,6 +70,7 @@ mod custom_tools;
 mod documents;
 mod evals;
 mod files;
+mod governance;
 mod handoffs;
 mod job_search;
 mod jobs;
@@ -79,6 +80,7 @@ mod logs;
 mod mail;
 mod mail_extras;
 mod marketplace;
+mod mcp_integrity;
 mod media;
 mod memories;
 mod messages;
@@ -103,6 +105,7 @@ mod tests;
 mod traces;
 mod triage;
 mod vault;
+mod webauthn;
 mod whatsapp_link;
 mod workflows;
 mod workspace;
@@ -1037,6 +1040,8 @@ pub fn router(state: ApiState) -> Router {
         .merge(boundaries::routes())
         .merge(budget::routes())
         .merge(evals::routes())
+        .merge(governance::routes())
+        .merge(mcp_integrity::routes())
         .merge(routine_pipelines::routes())
         .merge(collections::routes())
         .merge(triage::routes())
@@ -1094,6 +1099,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(browser_live::routes())
         .merge(local::routes())
         .merge(custom_tools::routes())
+        .merge(webauthn::routes())
         .layer(middleware::from_fn_with_state(shared.clone(), rate_limit))
         .layer(middleware::from_fn_with_state(shared.clone(), authorize));
     crate::web::router()

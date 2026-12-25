@@ -159,7 +159,8 @@ class _NameDialogState extends State<_NameDialog> {
 
 /// Name, picture, instructions, model and abilities of one bot
 /// (`GET/PUT /v1/bots/{id}`, `PUT /v1/bots/{id}/avatar`), plus its document
-/// collection assignments (0.75.4: `GET/PUT /v1/collections/{id}/bots/{bot}`,
+/// collection assignments (0.75.4: `GET /v1/bots/{bot}/collections`,
+/// `PUT /v1/collections/{id}/bots/{bot}`,
 /// `POST /v1/collections/{id}/bots/{bot}/remove`).
 class BotSettingsScreen extends StatefulWidget {
   const BotSettingsScreen({
@@ -277,15 +278,9 @@ class _BotSettingsScreenState extends State<BotSettingsScreen> {
         }
         return;
       }
-      var assignments = const <BotCollectionAssignment>[];
-      if (collections.isNotEmpty) {
-        // The server ignores the collection id on this route and returns every
-        // assignment of the bot; the path still requires one collection id.
-        assignments = await widget.app.client.botCollectionAssignments(
-          collections.first.id,
-          widget.botId,
-        );
-      }
+      final assignments = await widget.app.client.botCollectionAssignments(
+        widget.botId,
+      );
       if (!mounted) {
         return;
       }

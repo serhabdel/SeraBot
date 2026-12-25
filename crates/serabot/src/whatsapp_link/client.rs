@@ -1418,9 +1418,47 @@ impl crate::gateway::Tool for WhatsappLinkSendTool {
         context: &crate::gateway::ToolContext,
     ) -> Result<crate::gateway::ToolOutput> {
         let (jid, text) = send_args(&args)?;
+
+        // Pillar 3 (0.75.4): idempotent delivery ledger. The key is deterministic
+        // (user + channel + destination + content), so a retried send that already
+        // succeeded is recognised and skipped instead of duplicated.
+        let idem_key = crate::triage::idempotency_key(
+            &context.user_id,
+            crate::triage::CHANNEL_WHATSAPP,
+            &jid,
+            &text,
+        );
+        if let Ok(Some(entry)) = self
+            .link
+            .store
+            .check_idempotency(&context.user_id, &idem_key)
+            && entry.status == crate::triage::DELIVERY_SENT
+        {
+            return Ok(crate::gateway::ToolOutput {
+                content: format!("Already sent to {jid} (idempotent retry skipped)."),
+                data: Some(serde_json::json!({
+                    "already_sent": true,
+                    "to": jid,
+                    "idempotency_key": idem_key,
+                })),
+                destination: Some(format!("whatsapp:{jid}")),
+                ..Default::default()
+            });
+        }
+
         self.link
             .send_text_to(&context.user_id, &jid, &text)
             .await?;
+
+        // Best-effort: a ledger write failure must never fail a sent message.
+        let _ = self.link.store.record_delivery(
+            &context.user_id,
+            &idem_key,
+            crate::triage::CHANNEL_WHATSAPP,
+            &jid,
+            crate::triage::DELIVERY_SENT,
+        );
+
         Ok(crate::gateway::ToolOutput {
             content: "Sent on WhatsApp.".into(),
             destination: Some(format!("whatsapp:{jid}")),

@@ -631,6 +631,12 @@ pub(crate) fn ApprovalCard(
     #[props(default = false)] allow_standing_grant: bool,
     #[props(default = false)] busy: bool,
     #[props(default)] on_decide: Option<EventHandler<ApprovalDecision>>,
+    /// True when this Critical approval requires passkey step-up (0.75.6).
+    #[props(default = false)]
+    webauthn_required: bool,
+    /// Emits the approval id when the member chooses passkey confirmation.
+    #[props(default)]
+    on_webauthn: Option<EventHandler<String>>,
 ) -> Element {
     let mut confirm_always = use_signal(|| false);
     let local_busy = use_signal(|| false);
@@ -835,24 +841,42 @@ pub(crate) fn ApprovalCard(
                 }
             }
             div { class: "approval-card-actions",
-                button {
-                    class: "btn primary sm",
-                    r#type: "button",
-                    disabled: is_busy,
-                    onclick: {
-                        let id = id.clone();
-                        move |_| {
-                            trigger_decision(
-                                session,
-                                confirm_always,
-                                local_busy,
-                                on_decide,
-                                id.clone(),
-                                ApprovalDecision::Once,
-                            );
-                        }
-                    },
-                    "Approve"
+                if webauthn_required {
+                    button {
+                        class: "btn primary sm",
+                        r#type: "button",
+                        disabled: is_busy || on_webauthn.is_none(),
+                        title: "Confirm this critical action with your passkey",
+                        onclick: {
+                            let id = id.clone();
+                            move |_| {
+                                if let Some(handler) = on_webauthn {
+                                    handler.call(id.clone());
+                                }
+                            }
+                        },
+                        "Confirm with passkey"
+                    }
+                } else {
+                    button {
+                        class: "btn primary sm",
+                        r#type: "button",
+                        disabled: is_busy,
+                        onclick: {
+                            let id = id.clone();
+                            move |_| {
+                                trigger_decision(
+                                    session,
+                                    confirm_always,
+                                    local_busy,
+                                    on_decide,
+                                    id.clone(),
+                                    ApprovalDecision::Once,
+                                );
+                            }
+                        },
+                        "Approve"
+                    }
                 }
                 if can_always {
                     if confirm_always() {
@@ -1037,6 +1061,7 @@ mod tests {
             risk_tier: None,
             summary: "Send report to https://example.com".into(),
             expires_at: "2026-11-15T19:00:00Z".into(),
+            webauthn_required: false,
         }
     }
 

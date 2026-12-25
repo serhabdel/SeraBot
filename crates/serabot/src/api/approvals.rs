@@ -21,10 +21,22 @@ pub(super) async fn task(
     Ok(Json(json!({"task": task_view(&task)})))
 }
 
+/// True when this tool's approval requires WebAuthn step-up for the acting
+/// user: the feature is enabled, the tool is Critical tier, and the member has
+/// at least one registered passkey. Members without a passkey always keep the
+/// single-tap flow.
+pub(super) fn webauthn_required_for(state: &ApiState, tool: &str, has_passkeys: bool) -> bool {
+    state.config.webauthn.enabled
+        && has_passkeys
+        && crate::gateway::approval_risk_tier(tool) == crate::gateway::ApprovalRiskTier::Critical
+}
+
 pub(super) async fn list_approvals(
     State(state): State<Arc<ApiState>>,
     Extension(user): Extension<ActingUser>,
 ) -> Result<Json<Value>> {
+    let has_passkeys =
+        state.config.webauthn.enabled && state.store.has_webauthn_credentials(&user.id)?;
     let approvals = state
         .store
         .list_pending_approvals(&user.id, 100)?
@@ -35,6 +47,7 @@ pub(super) async fn list_approvals(
                 .split_once("\nPayload:")
                 .map(|(head, _)| head.trim())
                 .unwrap_or_else(|| approval.summary.trim());
+            let webauthn_required = webauthn_required_for(&state, &approval.tool, has_passkeys);
             json!({
                 "id": approval.id,
                 "action_id": approval.action_id,
@@ -43,6 +56,7 @@ pub(super) async fn list_approvals(
                 "summary": approval.summary,
                 "headline": headline,
                 "expires_at": approval.expires_at,
+                "webauthn_required": webauthn_required,
             })
         })
         .collect::<Vec<_>>();
@@ -137,6 +151,21 @@ pub(super) async fn decide_approval(
             ));
         }
     };
+    // Step-up (0.75.6): a Critical approval for a member with a registered
+    // passkey must be confirmed through WebAuthn
+    // (`POST /v1/approvals/{id}/webauthn-confirm`), not a single tap. Denying
+    // always stays available, and members without a passkey are never locked
+    // out.
+    if decision != Decision::Deny {
+        let approval = state.store.get_approval(&user.id, &id)?;
+        let has_passkeys =
+            state.config.webauthn.enabled && state.store.has_webauthn_credentials(&user.id)?;
+        if webauthn_required_for(&state, &approval.tool, has_passkeys) {
+            return Err(SeraError::Forbidden(
+                "this critical approval requires passkey confirmation".into(),
+            ));
+        }
+    }
     let result = state
         .runtime
         .handle_approval(&user.id, &id, decision)

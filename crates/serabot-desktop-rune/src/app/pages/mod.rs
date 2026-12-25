@@ -41,8 +41,6 @@ pub struct Pages {
     pub providers: providers::State,
     pub settings: settings::State,
     pub tasks: tasks::State,
-    #[allow(dead_code)]
-    // the usage page is barely started (docs/wip-0.75.5.md); nothing reads its state yet
     pub usage: usage::State,
     pub vault: vault::State,
     pub workflows: workflows::State,

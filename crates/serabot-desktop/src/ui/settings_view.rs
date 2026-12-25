@@ -197,6 +197,7 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
         }
         if sel == SettingsSection::About {
             AboutCard { session }
+            crate::ui_settings_page::WorkspacePortabilityCard { session }
         }
     };
     rsx! {
@@ -783,6 +784,7 @@ pub(super) fn SettingsView(session: Signal<Session>, overlay: Signal<Overlay>) -
                     if sel == SettingsSection::Safety {
                         super::approvals::ApprovalsView { session }
                         crate::ui_boundaries::BoundaryRulesCard { session }
+                        crate::ui_boundaries::GovernanceProfilesCard { session }
                         crate::ui_evals::SafetyEvalsCard { session }
                         crate::ui_triage::TriageCard { session }
                     }

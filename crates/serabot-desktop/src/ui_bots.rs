@@ -1412,13 +1412,7 @@ fn load_collection_rows(
     spawn(async move {
         let res = run_collections_job(session, move |client| {
             let collections = client.list_collections()?;
-            // The server answers this route with every assignment of the bot
-            // (the collection id in the path is not used to filter), so one
-            // call lists them all. With no collections there are none either.
-            let assignments = match collections.first() {
-                Some(first) => client.list_bot_collections(&first.id, &bot)?,
-                None => Vec::new(),
-            };
+            let assignments = client.list_bot_collections(&bot)?;
             Ok((collections, assignments))
         })
         .await;

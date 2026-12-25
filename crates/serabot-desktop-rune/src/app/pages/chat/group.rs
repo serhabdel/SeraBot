@@ -147,13 +147,22 @@ fn member_row(session: &Session, k: &Kit, id: &str) -> El {
         .child(line(session.bot_display_name(id), k.ty.ui, k.c.text_base).grow(1.0))
 }
 
-/// The editor of the group rules, holding what the session holds.
+/// The editor of the group rules, holding what the session holds. A pure
+/// accessor: the runtime borrows it several times around one edit, so it must
+/// never write — the session text is synced in by [`sync_rules_draft`]
+/// before the view builds.
 fn rules_mut(s: &mut App) -> &mut TextEdit {
+    &mut room_mut(s).rules
+}
+
+/// Takes the session's rules draft into the room's editor. Runs from the
+/// app's frame poll before the view builds, so the box shows and edits what
+/// the session holds even when the team record arrived elsewhere.
+pub(crate) fn sync_rules_draft(s: &mut App) {
     if room(s).rules.text != s.session.team_rules_draft {
         let text = s.session.team_rules_draft.clone();
         room_mut(s).rules.replace_text(&text);
     }
-    &mut room_mut(s).rules
 }
 
 fn rules(s: &App, k: &Kit) -> El {

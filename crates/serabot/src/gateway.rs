@@ -841,6 +841,39 @@ impl Gateway {
             tool = %name,
             "gateway tool execute"
         );
+
+        // 0.75.6 Pillar 4: MCP tool-schema integrity. A plugin tool whose
+        // schema changed since its pin requires approval before first use
+        // after the change; a blocked tool is denied outright. Both are
+        // enforced here at the gateway, not only in a UI.
+        let mut integrity_requires_approval = false;
+        if name.starts_with(PLUGIN_PREFIX)
+            && let Some(plugins) = &self.plugins
+            && let Some(status) = plugins.integrity_status_for(&context.user_id, name).await
+        {
+            match status.as_str() {
+                "blocked" => {
+                    self.store.record_audit(
+                        &context.actor,
+                        "mcp_integrity.blocked_denied",
+                        Some(name),
+                        context.task_id.as_deref(),
+                        None,
+                        None,
+                        Some(self.policy.version()),
+                        None,
+                    )?;
+                    return Err(SeraError::Forbidden(format!(
+                        "tool {name} is blocked: its MCP schema changed and the change was not accepted"
+                    )));
+                }
+                "changed" => {
+                    integrity_requires_approval = true;
+                }
+                _ => {}
+            }
+        }
+
         let canonical = canonical_json(&args)?;
         let hash = canonical_hash(&args)?;
 
@@ -953,7 +986,8 @@ impl Gateway {
         }
         if !own_chat
             && (tool.requires_approval(&args)
-                || (self.respect_bot_lists && context.require_approval.contains(name)))
+                || (self.respect_bot_lists && context.require_approval.contains(name))
+                || integrity_requires_approval)
         {
             if let Some(output) = self
                 .check_standing_grant(tool.as_ref(), &args, &hash, context)

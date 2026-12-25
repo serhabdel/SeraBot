@@ -628,6 +628,69 @@ impl ApiClient {
         Ok(env.tools)
     }
 
+    /// `GET /v1/marketplace/integrity` (0.75.6): every pinned tool schema
+    /// with its status.
+    pub fn list_integrity(&self) -> Result<Vec<crate::marketplace::IntegrityPin>, ApiError> {
+        let env: crate::marketplace::IntegrityList =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "marketplace", "integrity"], None)?;
+        Ok(env.pins)
+    }
+
+    /// `GET /v1/marketplace/integrity/changes` (0.75.6): only the pins with
+    /// an unaccepted change.
+    pub fn list_integrity_changes(
+        &self,
+    ) -> Result<Vec<crate::marketplace::IntegrityPin>, ApiError> {
+        let env: crate::marketplace::IntegrityChanges = self.panel_json::<_, ()>(
+            Method::GET,
+            &["v1", "marketplace", "integrity", "changes"],
+            None,
+        )?;
+        Ok(env.changes)
+    }
+
+    /// `POST /v1/marketplace/integrity/{id}/accept` (0.75.6): re-pin the tool
+    /// to its last-seen schema.
+    pub fn accept_integrity_change(
+        &self,
+        id: &str,
+    ) -> Result<crate::marketplace::IntegrityPin, ApiError> {
+        self.integrity_pin_action(id, "accept")
+    }
+
+    /// `POST /v1/marketplace/integrity/{id}/block` (0.75.6): deny the tool
+    /// until it is reviewed.
+    pub fn block_integrity_pin(
+        &self,
+        id: &str,
+    ) -> Result<crate::marketplace::IntegrityPin, ApiError> {
+        self.integrity_pin_action(id, "block")
+    }
+
+    /// `POST /v1/marketplace/integrity/{id}/unblock` (0.75.6): lift a block.
+    pub fn unblock_integrity_pin(
+        &self,
+        id: &str,
+    ) -> Result<crate::marketplace::IntegrityPin, ApiError> {
+        self.integrity_pin_action(id, "unblock")
+    }
+
+    fn integrity_pin_action(
+        &self,
+        id: &str,
+        leaf: &str,
+    ) -> Result<crate::marketplace::IntegrityPin, ApiError> {
+        if !valid_id(id) {
+            return Err(ApiError::Validation("That pin id is not valid."));
+        }
+        let env: IntegrityPinEnvelope = self.panel_json(
+            Method::POST,
+            &["v1", "marketplace", "integrity", id, leaf],
+            Some(&serde_json::json!({})),
+        )?;
+        Ok(env.pin)
+    }
+
     /// `PUT /v1/routines/{name}` supporting custom routines and extended schedules (v0.75.0).
     pub fn put_custom_routine(
         &self,
@@ -769,6 +832,118 @@ impl ApiClient {
         )?;
         Ok(env.proposal)
     }
+
+    /// `GET /v1/governance/profiles` (0.75.6): list saved governance profiles.
+    pub fn list_governance_profiles(&self) -> Result<Vec<GovernanceProfileRecord>, ApiError> {
+        let env: GovernanceProfilesEnvelope =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "governance", "profiles"], None)?;
+        Ok(env.profiles)
+    }
+
+    /// `POST /v1/governance/profiles` (0.75.6): create a profile from the
+    /// caller's current governance state.
+    pub fn create_governance_profile_from_current(
+        &self,
+        name: &str,
+        description: &str,
+    ) -> Result<GovernanceProfileRecord, ApiError> {
+        let env: GovernanceProfileEnvelope = self.panel_json(
+            Method::POST,
+            &["v1", "governance", "profiles"],
+            Some(&GovernanceProfileCreateBody {
+                name,
+                description,
+                toml: None,
+                from_current: true,
+            }),
+        )?;
+        Ok(env.profile)
+    }
+
+    /// `GET /v1/governance/profiles/{id}` (0.75.6): get one profile with its TOML.
+    pub fn get_governance_profile(&self, id: &str) -> Result<GovernanceProfileDetail, ApiError> {
+        let env: GovernanceProfileDetailEnvelope =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "governance", "profiles", id], None)?;
+        Ok(env.profile)
+    }
+
+    /// `PUT /v1/governance/profiles/{id}` (0.75.6): update a profile.
+    pub fn update_governance_profile(
+        &self,
+        id: &str,
+        name: &str,
+        description: &str,
+        toml: &str,
+    ) -> Result<GovernanceProfileRecord, ApiError> {
+        let env: GovernanceProfileEnvelope = self.panel_json(
+            Method::PUT,
+            &["v1", "governance", "profiles", id],
+            Some(&GovernanceProfileUpdateBody {
+                name,
+                description,
+                toml,
+            }),
+        )?;
+        Ok(env.profile)
+    }
+
+    /// `DELETE /v1/governance/profiles/{id}` (0.75.6).
+    pub fn delete_governance_profile(&self, id: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value =
+            self.panel_json::<_, ()>(Method::DELETE, &["v1", "governance", "profiles", id], None)?;
+        Ok(())
+    }
+
+    /// `GET /v1/governance/profiles/{id}/export` (0.75.6): download the TOML.
+    pub fn export_governance_profile(&self, id: &str) -> Result<String, ApiError> {
+        let bytes = self.panel_exchange::<()>(
+            Method::GET,
+            &["v1", "governance", "profiles", id, "export"],
+            None,
+        )?;
+        String::from_utf8(bytes.to_vec()).map_err(|_| ApiError::InvalidResponse)
+    }
+
+    /// `POST /v1/governance/profiles/{id}/apply` (0.75.6): apply a profile,
+    /// optionally as a dry-run diff preview.
+    pub fn apply_governance_profile(
+        &self,
+        id: &str,
+        dry_run: bool,
+    ) -> Result<GovernanceApplyReport, ApiError> {
+        let query = [("dry_run", if dry_run { "true" } else { "false" })];
+        let bytes = self.panel_exchange_query::<()>(
+            Method::POST,
+            &["v1", "governance", "profiles", id, "apply"],
+            &query,
+            None,
+        )?;
+        serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidResponse)
+    }
+
+    /// `POST /v1/governance/export-current` (0.75.6): export current state as TOML.
+    pub fn export_current_governance(&self) -> Result<GovernanceExportCurrent, ApiError> {
+        self.panel_json::<_, ()>(Method::POST, &["v1", "governance", "export-current"], None)
+    }
+
+    /// `POST /v1/governance/import` (0.75.6): import TOML as a new profile.
+    pub fn import_governance_profile(
+        &self,
+        name: &str,
+        description: &str,
+        toml: &str,
+    ) -> Result<GovernanceProfileRecord, ApiError> {
+        let env: GovernanceProfileEnvelope = self.panel_json(
+            Method::POST,
+            &["v1", "governance", "import"],
+            Some(&GovernanceProfileImportBody {
+                name,
+                description,
+                toml,
+            }),
+        )?;
+        Ok(env.profile)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -883,6 +1058,125 @@ struct BoundariesEnvelope {
 #[derive(Debug, Deserialize)]
 struct BoundaryEnvelope {
     boundary: BoundaryRuleRecord,
+}
+
+// ---------------------------------------------------------------------------
+// Governance profiles (0.75.6, Pillar 3)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct GovernanceProfileSummary {
+    #[serde(default)]
+    pub boundary_rules: usize,
+    #[serde(default)]
+    pub safety_eval_cases: usize,
+    #[serde(default)]
+    pub bot_configs: usize,
+    #[serde(default)]
+    pub turn_limits: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct GovernanceProfileRecord {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub summary: GovernanceProfileSummary,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct GovernanceProfileDetail {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub toml: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub summary: GovernanceProfileSummary,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct GovernanceApplyChange {
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub change: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct GovernanceApplyReport {
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub changes: Vec<GovernanceApplyChange>,
+    #[serde(default)]
+    pub applied: usize,
+    #[serde(default)]
+    pub skipped: usize,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct GovernanceExportCurrent {
+    #[serde(default)]
+    pub toml: String,
+    #[serde(default)]
+    pub summary: GovernanceProfileSummary,
+}
+
+#[derive(Serialize)]
+struct GovernanceProfileCreateBody<'a> {
+    name: &'a str,
+    description: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toml: Option<&'a str>,
+    from_current: bool,
+}
+
+#[derive(Serialize)]
+struct GovernanceProfileUpdateBody<'a> {
+    name: &'a str,
+    description: &'a str,
+    toml: &'a str,
+}
+
+#[derive(Serialize)]
+struct GovernanceProfileImportBody<'a> {
+    name: &'a str,
+    description: &'a str,
+    toml: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct GovernanceProfilesEnvelope {
+    #[serde(default)]
+    profiles: Vec<GovernanceProfileRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GovernanceProfileEnvelope {
+    profile: GovernanceProfileRecord,
+}
+
+#[derive(Debug, Deserialize)]
+struct GovernanceProfileDetailEnvelope {
+    profile: GovernanceProfileDetail,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -1079,6 +1373,11 @@ struct CustomMcpSingleEnvelope {
 struct CustomMcpToolsEnvelope {
     #[serde(default)]
     tools: Vec<CustomMcpToolRow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IntegrityPinEnvelope {
+    pin: crate::marketplace::IntegrityPin,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

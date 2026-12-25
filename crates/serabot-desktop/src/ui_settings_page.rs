@@ -6,9 +6,11 @@
 
 use crate::ui::Icon;
 use dioxus::prelude::*;
+use serabot_desktop::ApiClient;
 use serabot_desktop::local_folders::BotScope;
 use serabot_desktop::session::{Session, SettingsGroup, SettingsSection, Theme};
 use serabot_desktop::theme::Tone;
+use serabot_desktop::worker::Credentials;
 
 use crate::ui_widgets::{SecretField, StatusChip};
 
@@ -1166,6 +1168,285 @@ pub fn BotScopePicker(
                         span { "{title}" }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Run one blocking API job on a worker thread and await its result.
+async fn call_api<T, F>(session: Signal<Session>, job: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(std::sync::Arc<Credentials>) -> Result<T, String> + Send + 'static,
+{
+    let creds = session.read().credentials.clone();
+    let Some(creds) = creds else {
+        return Err("Not signed in.".into());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Err(err) = std::thread::Builder::new()
+        .name("serabot-workspace".into())
+        .spawn(move || {
+            let _ = tx.send(job(creds));
+        })
+    {
+        return Err(format!("Could not start request thread: {err}"));
+    }
+    rx.await
+        .map_err(|_| "Request thread exited unexpectedly.".to_owned())?
+}
+
+fn api_client(creds: &Credentials) -> Result<ApiClient, String> {
+    ApiClient::new(creds.endpoint.clone(), creds.token.clone()).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn save_bundle_dialog(filename: &str, bytes: &[u8]) -> Result<Option<String>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name(filename)
+        .add_filter("ZIP", &["zip"])
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    std::fs::write(&path, bytes).map_err(|e| format!("Failed writing bundle: {e}"))?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[cfg(not(windows))]
+fn save_bundle_dialog(filename: &str, bytes: &[u8]) -> Result<Option<String>, String> {
+    let _ = (filename, bytes);
+    Err("File save dialog is available on Windows desktop builds.".into())
+}
+
+#[cfg(windows)]
+fn pick_bundle_dialog() -> Option<Vec<u8>> {
+    let path = rfd::FileDialog::new()
+        .set_title("Choose a workspace bundle")
+        .add_filter("ZIP", &["zip"])
+        .pick_file()?;
+    std::fs::read(&path).ok()
+}
+
+#[cfg(not(windows))]
+fn pick_bundle_dialog() -> Option<Vec<u8>> {
+    None
+}
+
+/// Settings > About: workspace export/import (0.75.4 Pillar 5, wired in
+/// 0.75.6). Export downloads a signed, credential-free ZIP of the member's
+/// bots, prompts, skills, rules, routines, collections and memories. Import
+/// verifies the manifest signature before applying anything.
+#[component]
+pub fn WorkspacePortabilityCard(session: Signal<Session>) -> Element {
+    let mut busy = use_signal(|| false);
+    let mut notice = use_signal(|| Option::<String>::None);
+    let mut error_msg = use_signal(|| Option::<String>::None);
+    let mut import_mode = use_signal(|| Option::<String>::None);
+    let mut pending_import_bytes = use_signal(|| Option::<Vec<u8>>::None);
+
+    let do_export = move |_| {
+        busy.set(true);
+        notice.set(None);
+        error_msg.set(None);
+        spawn(async move {
+            let res = call_api(session, |creds| {
+                api_client(&creds)?
+                    .workspace_bundle_export()
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            busy.set(false);
+            match res {
+                Ok((filename, bytes)) => match save_bundle_dialog(&filename, &bytes) {
+                    Ok(Some(path)) => {
+                        notice.set(Some(format!(
+                            "Exported {} KB signed bundle to {path}.",
+                            bytes.len() / 1024
+                        )));
+                    }
+                    Ok(None) => {}
+                    Err(e) => error_msg.set(Some(e)),
+                },
+                Err(e) => error_msg.set(Some(e)),
+            }
+        });
+    };
+
+    let do_pick_import = move |_| {
+        notice.set(None);
+        error_msg.set(None);
+        if let Some(bytes) = pick_bundle_dialog() {
+            if bytes.is_empty() {
+                error_msg.set(Some("That file is empty.".into()));
+                return;
+            }
+            pending_import_bytes.set(Some(bytes));
+            import_mode.set(Some("skip".into()));
+        }
+    };
+
+    rsx! {
+        div { class: "card",
+            div { class: "settings-card-head",
+                div { class: "settings-card-head-copy",
+                    h3 { class: "card-title", "Workspace export & import" }
+                    p { class: "settings-card-desc",
+                        "Download a signed ZIP of your bots, prompts, skills, rules, routines, collections and memories. Secrets and credentials are never included."
+                    }
+                }
+                if busy() {
+                    span { class: "spinner", title: "Working" }
+                }
+            }
+            div { class: "settings-card-foot",
+                span { class: "tiny muted",
+                    "The manifest signature is verified before anything is applied on import."
+                }
+                div { class: "settings-card-foot-actions",
+                    button {
+                        class: "btn ghost sm",
+                        r#type: "button",
+                        disabled: busy(),
+                        onclick: do_export,
+                        Icon { name: "download", size: 14 }
+                        "Export workspace"
+                    }
+                    button {
+                        class: "btn primary sm",
+                        r#type: "button",
+                        disabled: busy(),
+                        onclick: do_pick_import,
+                        Icon { name: "upload", size: 14 }
+                        "Import workspace"
+                    }
+                }
+            }
+            if import_mode.read().is_some() {
+                div { class: "vault-confirm", role: "alertdialog", "aria-label": "Import conflict mode",
+                    span { class: "caption",
+                        "How should rows that already exist be handled? Skip keeps your current rows. Rename imports copies with a \"(imported)\" suffix. Overwrite replaces your current rows."
+                    }
+                    div { class: "settings-card-foot-actions",
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let Some(bytes) = pending_import_bytes.read().clone() else { return; };
+                                import_mode.set(None);
+                                pending_import_bytes.set(None);
+                                busy.set(true);
+                                notice.set(None);
+                                error_msg.set(None);
+                                spawn(async move {
+                                    let res = call_api(session, move |creds| {
+                                        api_client(&creds)?
+                                            .workspace_import("skip", &bytes)
+                                            .map_err(|e| e.to_string())
+                                    })
+                                    .await;
+                                    busy.set(false);
+                                    match res {
+                                        Ok(report) => {
+                                            let imported = report["imported"].as_i64().unwrap_or(0);
+                                            let skipped = report["skipped"].as_i64().unwrap_or(0);
+                                            let renamed = report["renamed"].as_i64().unwrap_or(0);
+                                            let overwritten = report["overwritten"].as_i64().unwrap_or(0);
+                                            notice.set(Some(format!(
+                                                "Imported {imported}, skipped {skipped}, renamed {renamed}, overwritten {overwritten}."
+                                            )));
+                                        }
+                                        Err(e) => error_msg.set(Some(e)),
+                                    }
+                                });
+                            },
+                            "Skip"
+                        }
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let Some(bytes) = pending_import_bytes.read().clone() else { return; };
+                                import_mode.set(None);
+                                pending_import_bytes.set(None);
+                                busy.set(true);
+                                notice.set(None);
+                                error_msg.set(None);
+                                spawn(async move {
+                                    let res = call_api(session, move |creds| {
+                                        api_client(&creds)?
+                                            .workspace_import("rename", &bytes)
+                                            .map_err(|e| e.to_string())
+                                    })
+                                    .await;
+                                    busy.set(false);
+                                    match res {
+                                        Ok(report) => {
+                                            let imported = report["imported"].as_i64().unwrap_or(0);
+                                            let skipped = report["skipped"].as_i64().unwrap_or(0);
+                                            let renamed = report["renamed"].as_i64().unwrap_or(0);
+                                            let overwritten = report["overwritten"].as_i64().unwrap_or(0);
+                                            notice.set(Some(format!(
+                                                "Imported {imported}, skipped {skipped}, renamed {renamed}, overwritten {overwritten}."
+                                            )));
+                                        }
+                                        Err(e) => error_msg.set(Some(e)),
+                                    }
+                                });
+                            },
+                            "Rename"
+                        }
+                        button {
+                            class: "btn danger sm",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let Some(bytes) = pending_import_bytes.read().clone() else { return; };
+                                import_mode.set(None);
+                                pending_import_bytes.set(None);
+                                busy.set(true);
+                                notice.set(None);
+                                error_msg.set(None);
+                                spawn(async move {
+                                    let res = call_api(session, move |creds| {
+                                        api_client(&creds)?
+                                            .workspace_import("overwrite", &bytes)
+                                            .map_err(|e| e.to_string())
+                                    })
+                                    .await;
+                                    busy.set(false);
+                                    match res {
+                                        Ok(report) => {
+                                            let imported = report["imported"].as_i64().unwrap_or(0);
+                                            let skipped = report["skipped"].as_i64().unwrap_or(0);
+                                            let renamed = report["renamed"].as_i64().unwrap_or(0);
+                                            let overwritten = report["overwritten"].as_i64().unwrap_or(0);
+                                            notice.set(Some(format!(
+                                                "Imported {imported}, skipped {skipped}, renamed {renamed}, overwritten {overwritten}."
+                                            )));
+                                        }
+                                        Err(e) => error_msg.set(Some(e)),
+                                    }
+                                });
+                            },
+                            "Overwrite"
+                        }
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| {
+                                import_mode.set(None);
+                                pending_import_bytes.set(None);
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some(message) = notice.read().clone() {
+                div { class: "settings-notice-ok", role: "status", "{message}" }
+            }
+            if let Some(message) = error_msg.read().clone() {
+                div { class: "banner err", role: "alert", span { "{message}" } }
             }
         }
     }

@@ -12,6 +12,7 @@ import 'computer_models.dart';
 import 'health_models.dart';
 import 'costs_models.dart';
 import 'governance_models.dart';
+import 'integrity_models.dart';
 import 'jobs_models.dart';
 import 'mail_models.dart';
 import 'models.dart';
@@ -2044,6 +2045,79 @@ class ApiClient {
     );
   }
 
+  // ------------------------------------------- WebAuthn passkey step-up --
+  // (0.75.6) Critical approvals for a member with a registered passkey must
+  // be confirmed with a WebAuthn assertion instead of a single tap.
+
+  /// Begin passkey registration; returns the creation options JSON.
+  Future<Map<String, dynamic>> webauthnRegisterOptions() async =>
+      await _request(
+        'POST',
+        ['v1', 'webauthn', 'register', 'options'],
+        body: const {},
+      );
+
+  /// Complete passkey registration with the authenticator's response.
+  Future<Map<String, dynamic>> webauthnRegisterVerify(
+    Map<String, dynamic> credential,
+    String name,
+  ) async =>
+      await _request(
+        'POST',
+        ['v1', 'webauthn', 'register', 'verify'],
+        body: {'credential': credential, 'name': name},
+      );
+
+  /// List the acting user's registered passkeys.
+  Future<List<WebAuthnCredential>> webauthnCredentials() async {
+    final json = await _request('GET', ['v1', 'webauthn', 'credentials']);
+    final list = json['credentials'] as List<dynamic>? ?? [];
+    if (list.length > 50) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return list
+        .map((e) => WebAuthnCredential.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Remove one of the acting user's passkeys.
+  Future<void> webauthnDeleteCredential(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'webauthn', 'credentials', id]);
+  }
+
+  /// Begin an assertion ceremony; returns the request options JSON. When
+  /// [approvalId] is set the challenge is bound to that approval.
+  Future<Map<String, dynamic>> webauthnAssertOptions({String? approvalId}) async =>
+      await _request(
+        'POST',
+        ['v1', 'webauthn', 'assert', 'options'],
+        body: {'approval_id': approvalId},
+      );
+
+  /// Verify a standalone assertion (proof of possession).
+  Future<Map<String, dynamic>> webauthnAssertVerify(
+    Map<String, dynamic> credential,
+  ) async =>
+      await _request(
+        'POST',
+        ['v1', 'webauthn', 'assert', 'verify'],
+        body: {'credential': credential},
+      );
+
+  /// Confirm a Critical approval with a WebAuthn assertion bound to it.
+  Future<Map<String, dynamic>> webauthnConfirmApproval(
+    String id,
+    Map<String, dynamic> credential,
+  ) async {
+    _checkId(id);
+    return await _request(
+      'POST',
+      ['v1', 'approvals', id, 'webauthn-confirm'],
+      body: {'credential': credential},
+    );
+  }
+
   /// Personal tasks (`GET /v1/tasks`). Returns `supported: false` on 404.
   Future<TasksResponse> tasks({String? status}) async {
     final query = <String, String>{};
@@ -2955,6 +3029,129 @@ class ApiClient {
     return BoundaryDryRunReport.fromJson(json);
   }
 
+  // -------------------------------------------------------------------------
+  // Governance profiles (0.75.6, Pillar 3)
+  // -------------------------------------------------------------------------
+
+  /// `GET /v1/governance/profiles`.
+  Future<List<GovernanceProfileRecord>> listGovernanceProfiles() async {
+    final json = await _request('GET', ['v1', 'governance', 'profiles']);
+    final rows = json['profiles'];
+    if (rows is! List) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(GovernanceProfileRecord.fromJson)
+        .toList();
+  }
+
+  /// `POST /v1/governance/profiles` — create from current governance state.
+  Future<GovernanceProfileRecord> createGovernanceProfileFromCurrent({
+    required String name,
+    String description = '',
+  }) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'governance', 'profiles'],
+      body: {
+        'name': name,
+        'description': description,
+        'from_current': true,
+      },
+    );
+    final raw = json['profile'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return GovernanceProfileRecord.fromJson(raw);
+  }
+
+  /// `GET /v1/governance/profiles/{id}` — get one profile with its TOML.
+  Future<GovernanceProfileDetail> getGovernanceProfile(String id) async {
+    _checkId(id);
+    final json =
+        await _request('GET', ['v1', 'governance', 'profiles', id]);
+    final raw = json['profile'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return GovernanceProfileDetail.fromJson(raw);
+  }
+
+  /// `PUT /v1/governance/profiles/{id}` — update a profile.
+  Future<GovernanceProfileRecord> updateGovernanceProfile(
+    String id, {
+    required String name,
+    String description = '',
+    required String toml,
+  }) async {
+    _checkId(id);
+    final json = await _request(
+      'PUT',
+      ['v1', 'governance', 'profiles', id],
+      body: {
+        'name': name,
+        'description': description,
+        'toml': toml,
+      },
+    );
+    final raw = json['profile'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return GovernanceProfileRecord.fromJson(raw);
+  }
+
+  /// `DELETE /v1/governance/profiles/{id}`.
+  Future<void> deleteGovernanceProfile(String id) async {
+    _checkId(id);
+    await _request('DELETE', ['v1', 'governance', 'profiles', id]);
+  }
+
+  /// `POST /v1/governance/profiles/{id}/apply?dry_run=...`.
+  Future<GovernanceApplyReport> applyGovernanceProfile(
+    String id, {
+    bool dryRun = true,
+  }) async {
+    _checkId(id);
+    final json = await _request(
+      'POST',
+      ['v1', 'governance', 'profiles', id, 'apply'],
+      query: {'dry_run': dryRun ? 'true' : 'false'},
+    );
+    return GovernanceApplyReport.fromJson(json);
+  }
+
+  /// `POST /v1/governance/export-current` — export current state as TOML.
+  Future<GovernanceExportCurrent> exportCurrentGovernance() async {
+    final json =
+        await _request('POST', ['v1', 'governance', 'export-current']);
+    return GovernanceExportCurrent.fromJson(json);
+  }
+
+  /// `POST /v1/governance/import` — import TOML as a new profile.
+  Future<GovernanceProfileRecord> importGovernanceProfile({
+    required String name,
+    String description = '',
+    required String toml,
+  }) async {
+    final json = await _request(
+      'POST',
+      ['v1', 'governance', 'import'],
+      body: {
+        'name': name,
+        'description': description,
+        'toml': toml,
+      },
+    );
+    final raw = json['profile'];
+    if (raw is! Map<String, dynamic>) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+    return GovernanceProfileRecord.fromJson(raw);
+  }
+
   /// `GET /v1/skills/proposals?status=...`.
   Future<List<SkillProposal>> listSkillProposals({
     String status = 'pending',
@@ -3243,6 +3440,71 @@ class ApiClient {
   Future<void> deleteCustomMcpServer(String slug) async {
     _checkCustomSlug(slug);
     await _request('DELETE', ['v1', 'marketplace', 'custom', slug]);
+  }
+
+  // ---- v0.75.6 MCP tool-schema integrity (Pillar 4) ----
+
+  /// `GET /v1/marketplace/integrity`: every pinned tool schema with its
+  /// status. Null when the server predates integrity pins (404), so the
+  /// screen shows a "not supported" note instead of an error.
+  Future<List<IntegrityPin>?> marketplaceIntegrity() async {
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'marketplace', 'integrity'],
+    );
+    if (json == null) return null;
+    try {
+      return parseIntegrityPins(json, 'pins');
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `GET /v1/marketplace/integrity/changes`: only the pins whose schema
+  /// changed and still need an accept/block decision. Null on older servers.
+  Future<List<IntegrityPin>?> marketplaceIntegrityChanges() async {
+    final json = await _requestOptional(
+      'GET',
+      ['v1', 'marketplace', 'integrity', 'changes'],
+    );
+    if (json == null) return null;
+    try {
+      return parseIntegrityPins(json, 'changes');
+    } catch (_) {
+      throw ApiException(ApiErrorKind.invalidResponse);
+    }
+  }
+
+  /// `POST /v1/marketplace/integrity/{id}/accept`: re-pin to the last seen
+  /// hash, marking the change as reviewed.
+  Future<void> acceptIntegrityChange(String id) async {
+    _checkId(id);
+    await _request(
+      'POST',
+      ['v1', 'marketplace', 'integrity', id, 'accept'],
+      body: const {},
+    );
+  }
+
+  /// `POST /v1/marketplace/integrity/{id}/block`: the tool stops being
+  /// callable until it is unblocked.
+  Future<void> blockIntegrityPin(String id) async {
+    _checkId(id);
+    await _request(
+      'POST',
+      ['v1', 'marketplace', 'integrity', id, 'block'],
+      body: const {},
+    );
+  }
+
+  /// `POST /v1/marketplace/integrity/{id}/unblock`: back to `pinned`.
+  Future<void> unblockIntegrityPin(String id) async {
+    _checkId(id);
+    await _request(
+      'POST',
+      ['v1', 'marketplace', 'integrity', id, 'unblock'],
+      body: const {},
+    );
   }
 
   /// `POST /v1/automation/freeze` (`0.75.3`).
@@ -3629,20 +3891,17 @@ class ApiClient {
     }
   }
 
-  /// `GET /v1/collections/{id}/bots/{bot_name}`: the bot's collection
-  /// assignments. The server ignores the collection id on this route and
-  /// returns every assignment of [botName]; [collectionId] is any one of the
-  /// user's collection ids, which the path requires. [botName] is the bot id
-  /// slug as the fleet knows it (e.g. `main`). Empty on 404.
+  /// `GET /v1/bots/{bot_name}/collections`: every collection assigned to the
+  /// bot (0.75.4; moved off `/v1/collections/{id}/bots/{bot_name}` in 0.75.6 —
+  /// the collection id in that path was never used to filter). [botName] is
+  /// the bot id slug as the fleet knows it (e.g. `main`). Empty on 404.
   Future<List<BotCollectionAssignment>> botCollectionAssignments(
-    String collectionId,
     String botName,
   ) async {
-    _checkId(collectionId);
     _checkId(botName);
     final json = await _requestOptional(
       'GET',
-      ['v1', 'collections', collectionId, 'bots', botName],
+      ['v1', 'bots', botName, 'collections'],
     );
     if (json == null) {
       return const [];

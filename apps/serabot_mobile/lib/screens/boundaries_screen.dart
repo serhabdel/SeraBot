@@ -275,6 +275,8 @@ class _BoundariesScreenState extends State<BoundariesScreen> {
                     ),
                   const SizedBox(height: 8),
                   _TurnLimitsCard(client: widget.app.client),
+                  const SizedBox(height: 8),
+                  _GovernanceProfilesCard(client: widget.app.client),
                 ],
               ),
       ),
@@ -724,6 +726,550 @@ class _BoundaryEditorSheetState extends State<_BoundaryEditorSheet> {
                   child: const Text('Save'),
                 ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Governance Profiles card (0.75.6, Pillar 3): list saved profiles, export
+/// current state as TOML, import TOML, and apply with dry-run diff preview.
+class _GovernanceProfilesCard extends StatefulWidget {
+  const _GovernanceProfilesCard({required this.client});
+
+  final ApiClient client;
+
+  @override
+  State<_GovernanceProfilesCard> createState() =>
+      _GovernanceProfilesCardState();
+}
+
+class _GovernanceProfilesCardState extends State<_GovernanceProfilesCard> {
+  List<GovernanceProfileRecord> _profiles = const [];
+  bool _loading = true;
+  bool _busy = false;
+  String? _error;
+  String? _notice;
+  GovernanceApplyReport? _preview;
+  String? _previewProfileId;
+  String? _exportedToml;
+
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _descCtrl = TextEditingController();
+  final TextEditingController _importTomlCtrl = TextEditingController();
+  final TextEditingController _importNameCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    _importTomlCtrl.dispose();
+    _importNameCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final rows = await widget.client.listGovernanceProfiles();
+      if (!mounted) return;
+      setState(() {
+        _profiles = rows;
+        _loading = false;
+      });
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _loading = false;
+        });
+      }
+    } catch (_) {
+      // Older servers may not expose governance profiles yet.
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _exportCurrent() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final result = await widget.client.exportCurrentGovernance();
+      if (!mounted) return;
+      setState(() {
+        _exportedToml = result.toml;
+        _busy = false;
+        _notice = 'Current governance state exported as TOML below.';
+      });
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _saveCurrentAsProfile() async {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = 'Enter a profile name.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await widget.client.createGovernanceProfileFromCurrent(
+        name: name,
+        description: _descCtrl.text.trim(),
+      );
+      if (!mounted) return;
+      _nameCtrl.clear();
+      _descCtrl.clear();
+      setState(() {
+        _busy = false;
+        _notice = 'Profile saved from current governance state.';
+      });
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _importToml() async {
+    final name = _importNameCtrl.text.trim();
+    final toml = _importTomlCtrl.text.trim();
+    if (name.isEmpty || toml.isEmpty) {
+      setState(() => _error = 'Enter a profile name and a TOML document.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await widget.client.importGovernanceProfile(name: name, toml: toml);
+      if (!mounted) return;
+      _importNameCtrl.clear();
+      _importTomlCtrl.clear();
+      setState(() {
+        _busy = false;
+        _notice = 'TOML profile imported.';
+      });
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _previewProfile(GovernanceProfileRecord profile) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _preview = null;
+      _previewProfileId = null;
+    });
+    try {
+      final report = await widget.client.applyGovernanceProfile(
+        profile.id,
+        dryRun: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _preview = report;
+        _previewProfileId = profile.id;
+        _busy = false;
+      });
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _applyProfile(String id, {required bool dryRun}) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final report = await widget.client.applyGovernanceProfile(
+        id,
+        dryRun: dryRun,
+      );
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        if (dryRun) {
+          _preview = report;
+          _previewProfileId = id;
+        } else {
+          _preview = null;
+          _previewProfileId = null;
+          _notice =
+              'Profile applied: ${report.applied} changes, ${report.skipped} skipped.';
+        }
+      });
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _deleteProfile(GovernanceProfileRecord profile) async {
+    final ok = await confirmAction(
+      context,
+      title: 'Delete profile?',
+      message: 'Remove "${profile.name}"?',
+      confirmLabel: 'Delete',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await widget.client.deleteGovernanceProfile(profile.id);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _notice = 'Profile "${profile.name}" deleted.';
+      });
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _exportProfile(GovernanceProfileRecord profile) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final detail = await widget.client.getGovernanceProfile(profile.id);
+      if (!mounted) return;
+      setState(() {
+        _exportedToml = detail.toml;
+        _busy = false;
+        _notice = 'Profile "${profile.name}" exported as TOML below.';
+      });
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.messageForUser();
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final preview = _preview;
+    return Card(
+      key: const Key('governance-profiles-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.folder_shared_outlined, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Governance Profiles',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                IconButton(
+                  key: const Key('governance-profiles-refresh'),
+                  tooltip: 'Refresh',
+                  onPressed: _busy ? null : _load,
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Save boundary rules, safety evals, bot tool configs and turn limits as a portable TOML profile. Share repeatable team templates.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+            const SizedBox(height: 10),
+            if (_error != null) ...[
+              ErrorBanner(_error!),
+              const SizedBox(height: 8),
+            ],
+            if (_notice != null) ...[
+              Text(
+                _notice!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.primary,
+                    ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                FilledButton.tonal(
+                  key: const Key('governance-export-current'),
+                  onPressed: _busy ? null : _exportCurrent,
+                  child: const Text('Export current as TOML'),
+                ),
+              ],
+            ),
+            if (_exportedToml != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: const Key('governance-exported-toml'),
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: SelectableText(
+                  _exportedToml!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontFamily: 'monospace',
+                      ),
+                  maxLines: 12,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            if (_loading)
+              const Center(child: CircularProgressIndicator())
+            else if (_profiles.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('No governance profiles saved yet.'),
+              )
+            else
+              for (final profile in _profiles)
+                Card(
+                  key: Key('governance-profile-${profile.id}'),
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          profile.name,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${profile.summary.boundaryRules} rules · '
+                          '${profile.summary.safetyEvalCases} evals · '
+                          '${profile.summary.botConfigs} bots'
+                          '${profile.summary.turnLimits ? ' · turn limits' : ''}',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                        if (profile.description.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            profile.description,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: [
+                            TextButton(
+                              key: Key('governance-profile-export-${profile.id}'),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _exportProfile(profile),
+                              child: const Text('Export'),
+                            ),
+                            TextButton(
+                              key: Key('governance-profile-preview-${profile.id}'),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _previewProfile(profile),
+                              child: const Text('Preview'),
+                            ),
+                            TextButton(
+                              key: Key('governance-profile-apply-${profile.id}'),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _applyProfile(profile.id,
+                                      dryRun: false),
+                              child: const Text('Apply'),
+                            ),
+                            TextButton(
+                              key: Key('governance-profile-delete-${profile.id}'),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _deleteProfile(profile),
+                              child: Text(
+                                'Delete',
+                                style: TextStyle(color: scheme.error),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            if (preview != null) ...[
+              const SizedBox(height: 8),
+              Card(
+                key: const Key('governance-apply-preview'),
+                color: scheme.secondaryContainer,
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Dry-run preview: ${preview.applied} would apply, '
+                        '${preview.skipped} skipped.',
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      for (final change in preview.changes.take(15))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            '${change.change} [${change.section}] ${change.key} — ${change.detail}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          FilledButton(
+                            key: const Key('governance-apply-confirm'),
+                            onPressed: _busy || _previewProfileId == null
+                                ? null
+                                : () => _applyProfile(_previewProfileId!,
+                                    dryRun: false),
+                            child: const Text('Apply for real'),
+                          ),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _preview = null;
+                              _previewProfileId = null;
+                            }),
+                            child: const Text('Dismiss'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Text(
+              'Save current state as profile',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              key: const Key('governance-profile-name'),
+              controller: _nameCtrl,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Profile name'),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _descCtrl,
+              enabled: !_busy,
+              decoration:
+                  const InputDecoration(labelText: 'Description (optional)'),
+            ),
+            const SizedBox(height: 6),
+            FilledButton(
+              key: const Key('governance-save-current'),
+              onPressed: _busy ? null : _saveCurrentAsProfile,
+              child: const Text('Save current as profile'),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Import TOML profile',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              key: const Key('governance-import-toml'),
+              controller: _importTomlCtrl,
+              enabled: !_busy,
+              maxLines: 5,
+              decoration: const InputDecoration(
+                labelText: 'TOML document',
+                alignLabelWithHint: true,
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              key: const Key('governance-import-name'),
+              controller: _importNameCtrl,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Profile name'),
+            ),
+            const SizedBox(height: 6),
+            OutlinedButton(
+              key: const Key('governance-import-btn'),
+              onPressed: _busy ? null : _importToml,
+              child: const Text('Import TOML'),
             ),
           ],
         ),

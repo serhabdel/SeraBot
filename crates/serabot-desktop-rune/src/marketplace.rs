@@ -13,7 +13,7 @@
 //! cannot end at a plugin that looks on and does nothing. Disable and Uninstall stay available so an install made
 //! through the API can still be turned off and removed.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Upper bounds, so a bad response cannot balloon the screen.
 pub const MAX_PLUGINS: usize = 500;
@@ -1112,6 +1112,65 @@ pub struct GithubDeviceStatus {
 pub struct GithubDisconnected {
     #[serde(default)]
     pub manage_url: Option<String>,
+}
+
+/// One MCP tool-schema integrity pin (0.75.6 Pillar 4). The server hashes
+/// every tool schema on each tools/list and compares it against this pin.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct IntegrityPin {
+    pub id: String,
+    #[serde(default)]
+    pub server_url: String,
+    #[serde(default)]
+    pub tool_name: String,
+    #[serde(default)]
+    pub schema_sha256: String,
+    #[serde(default)]
+    pub schema_json: String,
+    #[serde(default)]
+    pub pinned_at: String,
+    #[serde(default)]
+    pub last_seen_at: String,
+    #[serde(default)]
+    pub last_schema_sha256: String,
+    #[serde(default)]
+    pub last_schema_json: String,
+    #[serde(default = "default_pin_status")]
+    pub status: String,
+}
+
+fn default_pin_status() -> String {
+    "pinned".to_owned()
+}
+
+impl IntegrityPin {
+    pub fn is_changed(&self) -> bool {
+        self.status == "changed"
+    }
+    pub fn is_blocked(&self) -> bool {
+        self.status == "blocked"
+    }
+    pub fn is_removed(&self) -> bool {
+        self.status == "removed"
+    }
+    /// True when the last-seen hash differs from the pinned one.
+    pub fn schemas_differ(&self) -> bool {
+        !self.schema_sha256.is_empty()
+            && !self.last_schema_sha256.is_empty()
+            && self.schema_sha256 != self.last_schema_sha256
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IntegrityList {
+    #[serde(default)]
+    pub pins: Vec<IntegrityPin>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IntegrityChanges {
+    #[serde(default)]
+    pub changes: Vec<IntegrityPin>,
 }
 
 #[cfg(test)]

@@ -105,6 +105,9 @@ const MIGRATION_62: &str = include_str!("../migrations/0062_doc_collections.sql"
 const MIGRATION_63: &str = include_str!("../migrations/0063_triage_and_delivery.sql");
 const MIGRATION_64: &str = include_str!("../migrations/0064_budget_policy.sql");
 const MIGRATION_65: &str = include_str!("../migrations/0065_workspace_bundles.sql");
+const MIGRATION_66: &str = include_str!("../migrations/0066_governance_profiles.sql");
+const MIGRATION_67: &str = include_str!("../migrations/0067_mcp_integrity.sql");
+const MIGRATION_68: &str = include_str!("../migrations/0068_webauthn.sql");
 
 /// One scheduled outgoing email row (`scheduled_mail`, 0.74.13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -1314,6 +1317,21 @@ impl Store {
         if version < 65 {
             connection.execute_batch(MIGRATION_65)?;
             connection.pragma_update(None, "user_version", 65)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 66 {
+            connection.execute_batch(MIGRATION_66)?;
+            connection.pragma_update(None, "user_version", 66)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 67 {
+            connection.execute_batch(MIGRATION_67)?;
+            connection.pragma_update(None, "user_version", 67)?;
+        }
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 68 {
+            connection.execute_batch(MIGRATION_68)?;
+            connection.pragma_update(None, "user_version", 68)?;
         }
         // VACUUM INTO (backups) may renumber rowids; rebuild the external-content
         // FTS index only when its row count no longer matches `memories`.
@@ -9839,7 +9857,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 65);
+        assert_eq!(version, 68);
         connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='conversations'",
@@ -9904,7 +9922,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 65);
+        assert_eq!(version, 68);
         assert!(store.list_device_tokens().unwrap().is_empty());
         // The team table arrives with the same migration batch.
         assert!(
@@ -9978,7 +9996,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 65);
+        assert_eq!(version, 68);
         let admin = admin(&store);
         let memory = crate::memory::get(&store, &admin, "mem-legacy").unwrap();
         assert_eq!(memory.origin, "explicit");
@@ -10067,7 +10085,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 65);
+        assert_eq!(version, 68);
 
         let admin = store.admin_user().unwrap().unwrap();
         assert_eq!(admin.id, ADMIN_USER_ID);
@@ -10198,7 +10216,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 65);
+        assert_eq!(version, 68);
 
         // Every scoped table carries user_id = the admin, and the column is
         // NOT NULL with a real foreign key.
@@ -10353,7 +10371,7 @@ mod tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 65);
+        assert_eq!(version, 68);
 
         // The old row is now the admin's, with the empty prompt the migration
         // header documents; startup seeding fills it from the template.
@@ -12834,7 +12852,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 65);
+        assert_eq!(version, 68);
 
         let alice = store
             .create_user("sub-59-a", "a59@example.example", "Alice")

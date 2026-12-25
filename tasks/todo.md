@@ -5,6 +5,19 @@ Gate per chunk: `scripts\cargo-win.bat check --workspace --all-targets` +
 `scripts\cargo-win.bat test --workspace --locked`. Push after each phase;
 never merge without the owner's OK.
 
+---
+
+## Release 0.75.6 — Completion & Hardening
+
+- [x] **P1 — Close 0.75.4 gaps**: send-path idempotency for WhatsApp/Telegram, PipelineCard wired into WorkflowsView, Workspace export/import in Desktop Settings, collections bots endpoint fix (`GET /v1/bots/{bot_name}/collections`).
+- [x] **P2 — Rune desktop parity & composer fix**: composer typing bug fixed (lens re-sync side effect), usage page, computer control screen, bots management. Voice recording documented as limitation.
+- [x] **DeskDive diagnostics**: child-spawn errors name the failure class (Defender call-out), `computer` pack added to `pack_list` description + auto-preload keywords.
+- [x] **P3 — Governance-as-Code** (migration 0066): TOML governance profiles with dry-run apply, 9 routes, Desktop + Mobile cards.
+- [x] **P4 — MCP Tool-Schema Integrity** (migration 0067): SHA-256 schema pins, gateway enforcement (blocked=denied, changed=force approval), 5 routes, Mobile Integrity tab, Desktop badges + diff viewer.
+- [x] **P5 — WebAuthn Step-Up** (migration 0068): passkey confirmation for Critical approvals, ES256+RS256 on p256/rsa, Desktop WebView2 button, Mobile biometric gate (native ceremony is follow-up).
+- [x] **Versions & docs**: `0.75.6`, `0.75.6+128`, `docs/release-0.75.6.md`, `docs/plan-0.75.6.md`, README, AGENTS.md, tasks/todo.md.
+- [ ] **Owner checks**: DeskDive on a real PC (new error messages name the cause), WebAuthn passkey registration + critical approval confirm on Desktop, mobile native WebAuthn (follow-up), Rune governance/integrity UI (follow-up).
+
 ## Phase 0 — boundary
 
 - [x] T0.1 Rewrite `AGENTS.md` product boundary to the approved
