@@ -15,7 +15,7 @@ use crate::ui_widgets::{SecretField, StatusChip};
 use dioxus::prelude::*;
 use serabot_desktop::integrations::{plugin_entry, plugin_tone};
 use serabot_desktop::marketplace::{
-    self, ConfigField, PluginAction, PluginDetail, PluginSummary, StatusFilter,
+    self, ConfigField, IntegrityPin, PluginAction, PluginDetail, PluginSummary, StatusFilter,
 };
 use serabot_desktop::session::Session;
 use serabot_desktop::theme::Tone;
@@ -480,6 +480,7 @@ pub fn MarketplaceTab(session: Signal<Session>, query: Signal<String>) -> Elemen
                 }
             }
             CustomMcpSection { session }
+            IntegritySection { session }
         }
     }
 }
@@ -904,6 +905,325 @@ fn CustomMcpSection(session: Signal<Session>) -> Element {
                         },
                         Icon { name: "check", size: 13 }
                         if is_editing.is_some() { "Update Server" } else { "Save Server" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The tone and word for one pin's status: pinned (ok), changed (warn),
+/// blocked (danger), removed or anything unknown (muted, so a newer server
+/// never breaks this client).
+fn integrity_status(status: &str) -> (Tone, String) {
+    match status {
+        "pinned" => (Tone::Ok, "Pinned".to_owned()),
+        "changed" => (Tone::Warn, "Changed".to_owned()),
+        "blocked" => (Tone::Danger, "Blocked".to_owned()),
+        "removed" => (Tone::Muted, "Removed".to_owned()),
+        other => (
+            Tone::Muted,
+            if other.is_empty() {
+                "Unknown".to_owned()
+            } else {
+                other.to_owned()
+            },
+        ),
+    }
+}
+
+/// "abcdef123456…" — enough to tell two SHA-256 hashes apart at a glance.
+fn short_hash(hash: &str) -> String {
+    let trimmed = hash.trim();
+    let prefix: String = trimmed.chars().take(12).collect();
+    if trimmed.chars().count() > 12 {
+        format!("{prefix}\u{2026}")
+    } else {
+        prefix
+    }
+}
+
+/// Pretty-prints a schema body when it is valid JSON; raw text otherwise.
+fn pretty_schema(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "(no schema body)".to_owned();
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_else(|_| trimmed.to_owned()),
+        Err(_) => trimmed.to_owned(),
+    }
+}
+
+/// One timestamp as "YYYY-MM-DD HH:MM", the short form used elsewhere.
+fn short_when(at: &str) -> String {
+    at.get(..16).unwrap_or(at).replace('T', " ")
+}
+
+/// Tool-schema integrity pins (0.75.6 Pillar 4): every marketplace MCP tool
+/// schema the server pinned for this member, with the status that falls out
+/// of comparing the pinned hash against the last one seen. A changed schema
+/// stays flagged until the member accepts it or blocks the tool; a blocked
+/// tool is denied by the gateway until it is unblocked.
+#[component]
+fn IntegritySection(session: Signal<Session>) -> Element {
+    let mut pins = use_signal(Vec::<IntegrityPin>::new);
+    let mut loaded = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| Option::<String>::None);
+    let mut notice = use_signal(|| Option::<String>::None);
+    let mut diff_pin = use_signal(|| Option::<IntegrityPin>::None);
+
+    let mut load_pins = move || {
+        busy.set(true);
+        spawn(async move {
+            let res = run_mcp_job(session, |c| {
+                mcp_client(&c)?.list_integrity().map_err(|e| e.to_string())
+            })
+            .await;
+            busy.set(false);
+            loaded.set(true);
+            match res {
+                Ok(list) => {
+                    pins.set(list);
+                    error.set(None);
+                }
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+
+    use_hook(load_pins);
+
+    // One accept/block/unblock decision, then reload the list.
+    let mut act = move |id: String, leaf: &'static str, done: &'static str| {
+        busy.set(true);
+        error.set(None);
+        notice.set(None);
+        spawn(async move {
+            let id_req = id.clone();
+            let res = run_mcp_job(session, move |c| {
+                let client = mcp_client(&c)?;
+                match leaf {
+                    "accept" => client.accept_integrity_change(&id_req),
+                    "block" => client.block_integrity_pin(&id_req),
+                    _ => client.unblock_integrity_pin(&id_req),
+                }
+                .map_err(|e| e.to_string())
+            })
+            .await;
+            match res {
+                Ok(_) => {
+                    if let Ok(next) = run_mcp_job(session, |c| {
+                        mcp_client(&c)?.list_integrity().map_err(|e| e.to_string())
+                    })
+                    .await
+                    {
+                        pins.set(next);
+                    }
+                    busy.set(false);
+                    notice.set(Some(done.to_owned()));
+                }
+                Err(e) => {
+                    busy.set(false);
+                    error.set(Some(e));
+                }
+            }
+        });
+    };
+
+    let list = pins.read().clone();
+    let is_busy = *busy.read();
+    let is_loaded = *loaded.read();
+    let diff = diff_pin.read().clone();
+
+    rsx! {
+        div { class: "card",
+            div { class: "settings-card-head",
+                div { class: "settings-card-head-copy",
+                    h3 { class: "card-title", "Tool-Schema Integrity" }
+                    p { class: "settings-card-desc",
+                        "Every marketplace MCP tool schema is pinned on first sight. When a server changes a schema, the change stays flagged here until you accept it or block the tool."
+                    }
+                }
+                div { class: "row-actions",
+                    button {
+                        class: "btn ghost sm",
+                        r#type: "button",
+                        disabled: is_busy,
+                        onclick: move |_| load_pins(),
+                        Icon { name: "refresh", size: 13 }
+                        "Refresh"
+                    }
+                }
+            }
+            if let Some(msg) = error.read().as_ref() {
+                div { class: "banner err", role: "alert", "{msg}" }
+            }
+            if let Some(msg) = notice.read().as_ref() {
+                div { class: "banner ok", role: "status", "{msg}" }
+            }
+            if !is_loaded && is_busy {
+                div { class: "row", role: "status", "aria-busy": "true",
+                    span { class: "spinner", "aria-hidden": "true" }
+                    span { class: "muted", "Loading integrity pins\u{2026}" }
+                }
+            } else if list.is_empty() {
+                p { class: "hint",
+                    "No tool schemas pinned yet. Pins appear once an installed MCP server's tools have been listed."
+                }
+            } else {
+                div { class: "roster", role: "list", "aria-label": "Tool-schema integrity pins",
+                    for pin in list {
+                        {
+                            let (tone, label) = integrity_status(&pin.status);
+                            let pin_diff = pin.clone();
+                            let id_accept = pin.id.clone();
+                            let id_block = pin.id.clone();
+                            let id_unblock = pin.id.clone();
+                            let changed = pin.is_changed();
+                            let blocked = pin.is_blocked();
+                            let removed = pin.is_removed();
+                            rsx! {
+                                div { key: "{pin.id}", class: "roster-row", role: "listitem",
+                                    div { class: "thread-copy",
+                                        span { class: "thread-title",
+                                            span { class: "chip mono",
+                                                if pin.tool_name.is_empty() { "(unnamed tool)" } else { "{pin.tool_name}" }
+                                            }
+                                            StatusChip { tone, text: label }
+                                        }
+                                        span { class: "thread-meta",
+                                            "{pin.server_url} · pinned {short_hash(&pin.schema_sha256)} · last seen {short_hash(&pin.last_schema_sha256)}"
+                                        }
+                                        if !pin.pinned_at.is_empty() || !pin.last_seen_at.is_empty() {
+                                            span { class: "thread-meta",
+                                                if !pin.pinned_at.is_empty() {
+                                                    "pinned {short_when(&pin.pinned_at)}"
+                                                }
+                                                if !pin.pinned_at.is_empty() && !pin.last_seen_at.is_empty() {
+                                                    " · "
+                                                }
+                                                if !pin.last_seen_at.is_empty() {
+                                                    "seen {short_when(&pin.last_seen_at)}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "row-actions",
+                                        button {
+                                            class: "btn ghost sm",
+                                            r#type: "button",
+                                            disabled: is_busy,
+                                            onclick: move |_| diff_pin.set(Some(pin_diff.clone())),
+                                            Icon { name: "code", size: 13 }
+                                            "Diff"
+                                        }
+                                        if changed {
+                                            button {
+                                                class: "btn primary sm",
+                                                r#type: "button",
+                                                disabled: is_busy,
+                                                onclick: move |_| act(id_accept.clone(), "accept", "Schema change accepted; the tool is re-pinned."),
+                                                Icon { name: "check", size: 13 }
+                                                "Accept change"
+                                            }
+                                        }
+                                        if blocked {
+                                            button {
+                                                class: "btn sm",
+                                                r#type: "button",
+                                                disabled: is_busy,
+                                                onclick: move |_| act(id_unblock.clone(), "unblock", "Tool unblocked."),
+                                                "Unblock"
+                                            }
+                                        } else if !removed {
+                                            button {
+                                                class: "btn danger sm",
+                                                r#type: "button",
+                                                disabled: is_busy,
+                                                onclick: move |_| act(id_block.clone(), "block", "Tool blocked until it is reviewed."),
+                                                "Block tool"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(pin) = diff {
+            {
+                let (tone, label) = integrity_status(&pin.status);
+                let pinned_body = pretty_schema(&pin.schema_json);
+                let seen_body = pretty_schema(&pin.last_schema_json);
+                rsx! {
+                    div { class: "mp-sheet-scrim", onclick: move |_| diff_pin.set(None) }
+                    aside {
+                        class: "mp-sheet",
+                        role: "dialog",
+                        "aria-modal": "true",
+                        "aria-label": "Schema diff",
+                        tabindex: "0",
+                        onkeydown: move |event: KeyboardEvent| {
+                            if event.key() == Key::Escape {
+                                event.prevent_default();
+                                diff_pin.set(None);
+                            }
+                        },
+                        div { class: "mp-sheet-head",
+                            div { class: "mp-head",
+                                div {
+                                    h2 { class: "mp-sheet-title",
+                                        if pin.tool_name.is_empty() { "(unnamed tool)" } else { "{pin.tool_name}" }
+                                    }
+                                    if !pin.server_url.is_empty() {
+                                        p { class: "muted", "{pin.server_url}" }
+                                    }
+                                }
+                            }
+                            button {
+                                class: "icon-btn",
+                                r#type: "button",
+                                title: "Close",
+                                "aria-label": "Close",
+                                autofocus: true,
+                                onclick: move |_| diff_pin.set(None),
+                                Icon { name: "x", size: 16 }
+                            }
+                        }
+                        div { class: "mp-sheet-body",
+                            div { class: "mp-status-line",
+                                StatusChip { tone, text: label }
+                                span { class: "chip mono", "pinned {short_hash(&pin.schema_sha256)}" }
+                                span { class: "chip mono", "seen {short_hash(&pin.last_schema_sha256)}" }
+                            }
+                            if !pin.pinned_at.is_empty() || !pin.last_seen_at.is_empty() {
+                                p { class: "tiny muted",
+                                    if !pin.pinned_at.is_empty() {
+                                        "pinned {short_when(&pin.pinned_at)}"
+                                    }
+                                    if !pin.pinned_at.is_empty() && !pin.last_seen_at.is_empty() {
+                                        " · "
+                                    }
+                                    if !pin.last_seen_at.is_empty() {
+                                        "last seen {short_when(&pin.last_seen_at)}"
+                                    }
+                                }
+                            }
+                            div { class: "integrity-diff-grid",
+                                div {
+                                    h3 { class: "mp-section-title", "Pinned schema" }
+                                    pre { class: "integrity-schema", "{pinned_body}" }
+                                }
+                                div {
+                                    h3 { class: "mp-section-title", "Last seen schema" }
+                                    pre { class: "integrity-schema", "{seen_body}" }
+                                }
+                            }
+                        }
                     }
                 }
             }

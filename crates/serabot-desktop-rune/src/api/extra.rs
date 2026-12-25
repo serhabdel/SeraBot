@@ -628,6 +628,69 @@ impl ApiClient {
         Ok(env.tools)
     }
 
+    /// `GET /v1/marketplace/integrity` (0.75.6): every pinned tool schema
+    /// with its status.
+    pub fn list_integrity(&self) -> Result<Vec<crate::marketplace::IntegrityPin>, ApiError> {
+        let env: crate::marketplace::IntegrityList =
+            self.panel_json::<_, ()>(Method::GET, &["v1", "marketplace", "integrity"], None)?;
+        Ok(env.pins)
+    }
+
+    /// `GET /v1/marketplace/integrity/changes` (0.75.6): only the pins with
+    /// an unaccepted change.
+    pub fn list_integrity_changes(
+        &self,
+    ) -> Result<Vec<crate::marketplace::IntegrityPin>, ApiError> {
+        let env: crate::marketplace::IntegrityChanges = self.panel_json::<_, ()>(
+            Method::GET,
+            &["v1", "marketplace", "integrity", "changes"],
+            None,
+        )?;
+        Ok(env.changes)
+    }
+
+    /// `POST /v1/marketplace/integrity/{id}/accept` (0.75.6): re-pin the tool
+    /// to its last-seen schema.
+    pub fn accept_integrity_change(
+        &self,
+        id: &str,
+    ) -> Result<crate::marketplace::IntegrityPin, ApiError> {
+        self.integrity_pin_action(id, "accept")
+    }
+
+    /// `POST /v1/marketplace/integrity/{id}/block` (0.75.6): deny the tool
+    /// until it is reviewed.
+    pub fn block_integrity_pin(
+        &self,
+        id: &str,
+    ) -> Result<crate::marketplace::IntegrityPin, ApiError> {
+        self.integrity_pin_action(id, "block")
+    }
+
+    /// `POST /v1/marketplace/integrity/{id}/unblock` (0.75.6): lift a block.
+    pub fn unblock_integrity_pin(
+        &self,
+        id: &str,
+    ) -> Result<crate::marketplace::IntegrityPin, ApiError> {
+        self.integrity_pin_action(id, "unblock")
+    }
+
+    fn integrity_pin_action(
+        &self,
+        id: &str,
+        leaf: &str,
+    ) -> Result<crate::marketplace::IntegrityPin, ApiError> {
+        if !valid_id(id) {
+            return Err(ApiError::Validation("That pin id is not valid."));
+        }
+        let env: IntegrityPinEnvelope = self.panel_json(
+            Method::POST,
+            &["v1", "marketplace", "integrity", id, leaf],
+            Some(&serde_json::json!({})),
+        )?;
+        Ok(env.pin)
+    }
+
     /// `PUT /v1/routines/{name}` supporting custom routines and extended schedules (v0.75.0).
     pub fn put_custom_routine(
         &self,
@@ -1310,6 +1373,11 @@ struct CustomMcpSingleEnvelope {
 struct CustomMcpToolsEnvelope {
     #[serde(default)]
     tools: Vec<CustomMcpToolRow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IntegrityPinEnvelope {
+    pin: crate::marketplace::IntegrityPin,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

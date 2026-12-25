@@ -1187,3 +1187,34 @@
   }
 }
 
+/* ------------------------------------------------- tool-schema integrity --- */
+/* 0.75.6: the Marketplace tab's integrity pins and the schema diff sheet. */
+
+.integrity-diff-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.integrity-schema {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: 1.55;
+  color: var(--label-1);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+}
+
+@media (max-width: 860px) {
+  .integrity-diff-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
