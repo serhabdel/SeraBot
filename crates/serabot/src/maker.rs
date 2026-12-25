@@ -512,6 +512,7 @@ pub struct TelegramDocumentTool {
     client: Arc<TelegramClient>,
     artifacts: Arc<ArtifactStore>,
     policy: Arc<crate::policy::Policy>,
+    store: crate::store::Store,
 }
 
 impl TelegramDocumentTool {
@@ -519,11 +520,13 @@ impl TelegramDocumentTool {
         client: Arc<TelegramClient>,
         artifacts: Arc<ArtifactStore>,
         policy: Arc<crate::policy::Policy>,
+        store: crate::store::Store,
     ) -> Self {
         Self {
             client,
             artifacts,
             policy,
+            store,
         }
     }
 }
@@ -596,9 +599,51 @@ impl Tool for TelegramDocumentTool {
             )));
         }
         let chat_id = self.client.chat_for(&context.user_id)?;
+
+        // Pillar 3 (0.75.4): idempotent delivery ledger. The key is deterministic
+        // (user + channel + destination + content), so a retried send that already
+        // succeeded is recognised and skipped instead of duplicated.
+        let delivery_content = format!("{hash}\n{caption}");
+        let idem_key = crate::triage::idempotency_key(
+            &context.user_id,
+            crate::triage::CHANNEL_TELEGRAM,
+            "telegram:user",
+            &delivery_content,
+        );
+        if let Ok(Some(entry)) = self.store.check_idempotency(&context.user_id, &idem_key)
+            && entry.status == crate::triage::DELIVERY_SENT
+        {
+            return Ok(ToolOutput {
+                content: format!(
+                    "Already delivered {} to Telegram (idempotent retry skipped).",
+                    artifact.filename
+                ),
+                data: Some(json!({
+                    "already_sent": true,
+                    "destination": "telegram",
+                    "filename": artifact.filename,
+                    "idempotency_key": idem_key,
+                })),
+                artifact_hash: Some(artifact.hash),
+                filename: Some(artifact.filename),
+                destination: Some("telegram:user".into()),
+                ..ToolOutput::default()
+            });
+        }
+
         self.client
             .send_document(chat_id, &artifact.filename, artifact.bytes, caption)
             .await?;
+
+        // Best-effort: a ledger write failure must never fail a sent message.
+        let _ = self.store.record_delivery(
+            &context.user_id,
+            &idem_key,
+            crate::triage::CHANNEL_TELEGRAM,
+            "telegram:user",
+            crate::triage::DELIVERY_SENT,
+        );
+
         Ok(ToolOutput {
             content: format!("Delivered {} to Telegram.", artifact.filename),
             data: Some(json!({"destination": "telegram", "filename": artifact.filename})),

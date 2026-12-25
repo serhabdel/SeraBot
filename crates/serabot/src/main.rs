@@ -864,6 +864,7 @@ async fn run(config_path: &std::path::Path) -> anyhow::Result<()> {
             client.clone(),
             artifacts.clone(),
             policy.clone(),
+            store.clone(),
         ))?;
         registry.register(serabot::maker::TelegramReplyFileTool::new(
             client.clone(),
