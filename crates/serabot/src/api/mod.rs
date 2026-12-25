@@ -70,6 +70,7 @@ mod custom_tools;
 mod documents;
 mod evals;
 mod files;
+mod governance;
 mod handoffs;
 mod job_search;
 mod jobs;
@@ -1037,6 +1038,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(boundaries::routes())
         .merge(budget::routes())
         .merge(evals::routes())
+        .merge(governance::routes())
         .merge(routine_pipelines::routes())
         .merge(collections::routes())
         .merge(triage::routes())
