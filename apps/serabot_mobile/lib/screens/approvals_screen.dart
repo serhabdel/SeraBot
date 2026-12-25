@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:local_auth/local_auth.dart';
+import 'package:flutter/services.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
@@ -95,6 +97,74 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
         setState(() => _busyId = null);
       }
     }
+  }
+
+  final LocalAuthentication _localAuth = LocalAuthentication();
+
+  /// Confirm a Critical approval with a passkey (WebAuthn step-up, 0.75.6).
+  ///
+  /// The biometric prompt is the user-verification gate. The cryptographic
+  /// assertion itself is produced by the platform passkey provider (Android
+  /// Credential Manager / iOS ASAuthorization) over the `serabot/webauthn`
+  /// method channel, because `local_auth` alone cannot sign a WebAuthn
+  /// challenge. Members without a registered passkey never see this path.
+  Future<void> _confirmWithPasskey(ApprovalItem a) async {
+    setState(() => _busyId = a.id);
+    try {
+      final verified = await _localAuth.authenticate(
+        localizedReason: 'Confirm this critical action with your passkey',
+        options: const AuthenticationOptions(biometricOnly: true),
+      );
+      if (!verified) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Passkey confirmation cancelled')),
+          );
+        }
+        return;
+      }
+      final options = await widget.app.client
+          .webauthnAssertOptions(approvalId: a.id);
+      final assertion = await _platformAssertion(options);
+      await widget.app.client.webauthnConfirmApproval(a.id, assertion);
+      await widget.app.refreshApprovals();
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _error = e.messageForUser());
+      }
+    } on MissingPluginException {
+      if (mounted) {
+        setState(() => _error =
+            'Passkey confirmation needs the platform passkey provider on this device');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = 'Passkey confirmation failed: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busyId = null);
+      }
+    }
+  }
+
+  /// Produce a WebAuthn assertion through the platform passkey provider.
+  /// The native Android Credential Manager / iOS ASAuthorization
+  /// implementation on the `serabot/webauthn` channel is a follow-up; until
+  /// it lands this throws [MissingPluginException].
+  Future<Map<String, dynamic>> _platformAssertion(
+    Map<String, dynamic> options,
+  ) async {
+    const channel = MethodChannel('serabot/webauthn');
+    final result = await channel.invokeMethod<Map<dynamic, dynamic>>(
+      'getAssertion',
+      {'options': options},
+    );
+    if (result == null) {
+      throw StateError('no assertion returned from the platform passkey provider');
+    }
+    return result.cast<String, dynamic>();
   }
 
   Future<void> _revokeGrant(StandingGrant g) async {
@@ -274,16 +344,27 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
             ),
             const SizedBox(height: 8),
             Wrap(spacing: 8, children: [
-              FilledButton(
-                onPressed: busy ? null : () => _decide(a, ApprovalDecision.once),
-                child: const Text('Approve once'),
-              ),
-              if (offersAlwaysAllow(a))
-                OutlinedButton(
+              if (a.webauthnRequired)
+                FilledButton.icon(
+                  key: Key('confirm-passkey-${a.id}'),
+                  onPressed: busy ? null : () => _confirmWithPasskey(a),
+                  icon: const Icon(Icons.fingerprint, size: 18),
+                  label: const Text('Confirm with passkey'),
+                )
+              else ...[
+                FilledButton(
                   onPressed:
-                      busy ? null : () => _decide(a, ApprovalDecision.always),
-                  child: const Text('Always allow'),
+                      busy ? null : () => _decide(a, ApprovalDecision.once),
+                  child: const Text('Approve once'),
                 ),
+                if (offersAlwaysAllow(a))
+                  OutlinedButton(
+                    onPressed: busy
+                        ? null
+                        : () => _decide(a, ApprovalDecision.always),
+                    child: const Text('Always allow'),
+                  ),
+              ],
               TextButton(
                 onPressed: busy ? null : () => _decide(a, ApprovalDecision.deny),
                 child: const Text('Deny'),

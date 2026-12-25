@@ -60,10 +60,19 @@ lopdf = "0.34"
 # fetches go through this crate's own reqwest client via the pluggable
 # oauth2 HTTP adapter, so no second reqwest/hyper stack enters the tree.
 openidconnect = { version = "3", default-features = false }
+# WebAuthn passkey step-up (0.75.6): P-256 ECDSA (ES256) and RSA (RS256)
+# signature verification for assertion ceremonies, plus COSE key handling.
+# Both crates already resolve in the workspace lock file, so this adds no new
+# package to the tree.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 printpdf = "0.7"
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "stream"] }
+# RS256 (RSASSA-PKCS1-v1_5 + SHA-256) verification for WebAuthn assertions.
+# Default features are off so the `pem`/`u64_digit` extras stay out of the
+# library build; only `std` is needed for `RsaPublicKey::verify`.
+rsa = { version = "0.9", default-features = false, features = ["std"] }
 rss = "2"
 rusqlite = { version = "0.39", features = ["bundled", "chrono", "serde_json"] }
 r2d2 = "0.8"

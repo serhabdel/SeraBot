@@ -37,11 +37,146 @@ fn pulse_busy(mut busy: Signal<Option<String>>, id: String) {
     });
 }
 
+/// WebAuthn `navigator.credentials.get` ceremony (0.75.6). `__OPTIONS__` is
+/// replaced with the server's request-options JSON. Returns
+/// `{ ok, credential | error }` with every ArrayBuffer base64url-encoded.
+const WEBAUTHN_GET_JS: &str = r#"
+(async () => {
+  const opts = __OPTIONS__;
+  const b64urlToBuf = (b64) => {
+    b64 = String(b64).replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  };
+  const bufToB64url = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  try {
+    const publicKey = {
+      challenge: b64urlToBuf(opts.challenge),
+      rpId: opts.rpId,
+      allowCredentials: (opts.allowCredentials || []).map((c) => ({ type: 'public-key', id: b64urlToBuf(c.id) })),
+      userVerification: opts.userVerification || 'required',
+      timeout: opts.timeout || 60000,
+    };
+    const cred = await navigator.credentials.get({ publicKey });
+    if (!cred) return { ok: false, error: 'No passkey was selected.' };
+    const r = cred.response;
+    return {
+      ok: true,
+      credential: {
+        id: cred.id,
+        rawId: bufToB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          authenticatorData: bufToB64url(r.authenticatorData),
+          clientDataJSON: bufToB64url(r.clientDataJSON),
+          signature: bufToB64url(r.signature),
+          userHandle: r.userHandle ? bufToB64url(r.userHandle) : null,
+        },
+      },
+    };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+})()
+"#;
+
+/// Run a blocking API call on a dedicated thread so the UI never blocks
+/// (the desktop `ApiClient` is synchronous), mirroring the citation fetch.
+async fn run_api<T: Send + 'static>(
+    session: Signal<Session>,
+    call: impl FnOnce(&serabot_desktop::ApiClient) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let Some(creds) = session.read().credentials.clone() else {
+        return Err("Not signed in.".to_owned());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("serabot-webauthn".into())
+        .spawn(move || {
+            let result = serabot_desktop::ApiClient::new(creds.endpoint.clone(), creds.token.clone())
+                .map_err(|e| e.to_string())
+                .and_then(|client| call(&client));
+            let _ = tx.send(result);
+        })
+        .map_err(|e| format!("Could not start request thread: {e}"))?;
+    rx.await
+        .map_err(|_| "Request thread exited unexpectedly.".to_owned())?
+}
+
+/// The full step-up ceremony: fresh challenge, webview passkey prompt, then
+/// confirm the approval with the signed assertion.
+async fn run_ceremony(session: Signal<Session>, approval_id: &str) -> Result<(), String> {
+    let approval = approval_id.to_owned();
+    let options = run_api(session, move |client| {
+        client
+            .webauthn_assert_options(Some(&approval))
+            .map_err(|e| e.to_string())
+    })
+    .await?;
+    let options = options
+        .get("options")
+        .cloned()
+        .ok_or_else(|| "The server returned no assertion options.".to_owned())?;
+
+    let script = WEBAUTHN_GET_JS.replace("__OPTIONS__", &options.to_string());
+    let outcome = dioxus::document::eval(&script)
+        .await
+        .map_err(|e| format!("Passkey prompt failed: {e}"))?;
+    if outcome.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(outcome
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Passkey confirmation was cancelled.")
+            .to_owned());
+    }
+    let credential = outcome
+        .get("credential")
+        .cloned()
+        .ok_or_else(|| "The passkey returned no credential.".to_owned())?;
+
+    let id = approval_id.to_owned();
+    run_api(session, move |client| {
+        client
+            .webauthn_confirm_approval(&id, &credential)
+            .map_err(|e| e.to_string())
+    })
+    .await?;
+    Ok(())
+}
+
+/// Entry point for the card's "Confirm with passkey" button.
+fn confirm_with_passkey(
+    mut session: Signal<Session>,
+    approval_id: String,
+    mut busy_id: Signal<Option<String>>,
+    mut error: Signal<Option<String>>,
+) {
+    busy_id.set(Some(approval_id.clone()));
+    error.set(None);
+    spawn(async move {
+        let result = run_ceremony(session, &approval_id).await;
+        busy_id.set(None);
+        match result {
+            Ok(()) => session.write().refresh_approvals(),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+}
+
 #[component]
 pub(super) fn ApprovalsView(session: Signal<Session>) -> Element {
     let mut filter = use_signal(String::new);
     let mut confirm_revoke = use_signal(|| None::<String>);
     let busy_id = use_signal(|| None::<String>);
+    let mut webauthn_error = use_signal(|| None::<String>);
 
     let approvals_loaded = session.read().state.approvals_loaded;
     let approvals = session.read().state.approvals.clone();
@@ -110,6 +245,18 @@ pub(super) fn ApprovalsView(session: Signal<Session>) -> Element {
                     }
                 }
 
+                if let Some(message) = webauthn_error() {
+                    div { class: "conv-confirm", role: "alert",
+                        span { class: "tiny", "{message}" }
+                        button {
+                            class: "btn ghost sm",
+                            r#type: "button",
+                            onclick: move |_| webauthn_error.set(None),
+                            "Dismiss"
+                        }
+                    }
+                }
+
                 section { class: "ap-section", "aria-label": "Pending approvals",
                     div { class: "row",
                         h2 { class: "section-title", "Waiting for you" }
@@ -140,6 +287,7 @@ pub(super) fn ApprovalsView(session: Signal<Session>) -> Element {
                             for approval in filtered_approvals {
                                 {
                                     let id = approval.id.clone();
+                                    let webauthn_required = approval.webauthn_required;
                                     let row_busy = active_busy.as_deref() == Some(id.as_str());
                                     rsx! {
                                         div { key: "{id}", role: "listitem",
@@ -153,12 +301,24 @@ pub(super) fn ApprovalsView(session: Signal<Session>) -> Element {
                                                 compact: false,
                                                 allow_standing_grant: true,
                                                 busy: row_busy,
+                                                webauthn_required: webauthn_required,
                                                 on_decide: {
                                                     let id = id.clone();
                                                     move |decision| {
                                                         confirm_revoke.set(None);
                                                         pulse_busy(busy_id, id.clone());
                                                         session.write().decide(id.clone(), decision);
+                                                    }
+                                                },
+                                                on_webauthn: {
+                                                    move |approval_id| {
+                                                        confirm_revoke.set(None);
+                                                        confirm_with_passkey(
+                                                            session,
+                                                            approval_id,
+                                                            busy_id,
+                                                            webauthn_error,
+                                                        );
                                                     }
                                                 },
                                             }
