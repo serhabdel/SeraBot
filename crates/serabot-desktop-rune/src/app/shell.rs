@@ -71,7 +71,10 @@ fn rail_item(app: &App, k: &Kit, section: Section) -> El {
             rune::Color::TRANSPARENT
         })
         .hover_fill(k.c.hover)
-        .on_press(move |s: &mut App| s.session.open_page(section))
+        .on_press(move |s: &mut App| {
+            s.ui.bots.manage = false;
+            s.session.open_page(section);
+        })
         .child(rune::icon(section_icon(section), 20.0).color(ink))
         .child(text(section.label()).font(k.ty.small).color(ink))
 }
@@ -137,6 +140,9 @@ pub fn view(app: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     let section = app.session.section;
     let page = match section {
         Section::Home => pages::home::view(app, k, cx, layer),
+        // The bot management page lives in the chat pane: there is no
+        // Section::Bots, so the sidebar's robot button opens it here.
+        Section::Chat if app.ui.bots.manage => pages::bots::view(app, k, cx, layer),
         Section::Chat => pages::chat::view(app, k, cx, layer),
         Section::Mail => pages::mail::view(app, k, cx, layer),
         Section::Conversations => pages::conversations::view(app, k, cx, layer),
@@ -335,6 +341,16 @@ pub mod test_support {
         app.session.worker =
             Some(serabot_desktop::worker::Worker::start().expect("a parked worker thread"));
         let mut rt = Runtime::new(app, view, size, Env::new(true, 1.0));
+        // Mirror the composer-relevant part of the real app's frame poll
+        // (main.rs wires app::poll, whose first step is this sync): it runs
+        // before every view build and carries the session text into the
+        // room's editors, so typing tests exercise the real wiring. The rest
+        // of app::poll ticks the session, which tests deliberately never did.
+        rt.poll = Some(|app: &mut App, _now: f64, _tx: &mut rune::Tx| {
+            super::super::pages::chat::sync_composer_draft(app);
+            super::super::pages::chat::sync_rules_draft(app);
+            false
+        });
         rt.frame(0.0);
         rt.frame(1.0);
         rt

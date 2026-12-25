@@ -213,6 +213,10 @@ pub const SCENES: &[Scene] = &[
         app.session.state.turn_limits_error = Some("The server did not answer.".into());
     }),
     ("settings-voice", voice),
+    ("settings-computer", |app| {
+        base(app, SettingsSection::ComputerControl, false);
+        bots(app);
+    }),
     ("settings-folders", folders),
     ("settings-telegram", |app| {
         base(app, SettingsSection::Telegram, false);

@@ -76,6 +76,40 @@ fn typing_reaches_the_session_and_suggestions_complete_it() {
     assert!(!has(&rt, "suggestion-1"));
 }
 
+/// Types into the focused composer the way a keyboard would.
+fn type_text(rt: &mut Runtime<App>, text: &str) {
+    for ch in text.chars() {
+        rt.key(KeyEvent::from(Key::Text(ch.to_string())));
+        rt.frame(0.0);
+    }
+}
+
+#[test]
+fn typing_in_the_box_reaches_the_session() {
+    let mut rt = open("chat-empty");
+    press(&mut rt, "composer-text");
+    type_text(&mut rt, "hi");
+    assert_eq!(rt.state.session.composer, "hi");
+    assert_eq!(room(&rt.state).draft.text, "hi");
+    // The view shows what was typed.
+    assert!(shows(&rt, "hi"));
+}
+
+#[test]
+fn typing_after_an_external_replace_reaches_the_session() {
+    // A restored draft or a picked suggestion replaces the session text; the
+    // frame poll carries it into the room's editor before the next keystroke.
+    let mut rt = open("chat-empty");
+    rt.state.session.replace_composer("Ask @".into());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(room(&rt.state).draft.text, "Ask @");
+    press(&mut rt, "composer-text");
+    type_text(&mut rt, "x");
+    assert_eq!(rt.state.session.composer.len(), "Ask @".len() + 1);
+    assert!(rt.state.session.composer.contains('x'), "typed text was lost");
+}
+
 #[test]
 fn regenerating_over_a_draft_asks_first() {
     let mut rt = open("chat");

@@ -135,3 +135,24 @@ fn a_folder_can_be_limited_to_chosen_bots() {
     press(&mut rt, "confirm-yes");
     assert!(rt.state.session.local_folders.is_empty());
 }
+
+#[test]
+fn the_computer_card_opens_from_its_section() {
+    let rt = scene("settings-computer");
+    assert!(shows(&rt, "Computer control"));
+    assert!(shows(&rt, "Let one bot see this PC"));
+}
+
+#[test]
+fn the_start_dialog_shows_the_choice_without_starting_anything() {
+    let mut rt = scene("settings-computer");
+    // Open the dialog straight from state: no test presses Start, Stop or
+    // Install, which would touch the real DeskDive on this PC.
+    rt.state.ui.settings.computer.start_open = true;
+    rt.invalidate();
+    rt.frame(0.0);
+    rt.frame(1.0);
+    assert!(shows(&rt, "Start computer control"));
+    assert!(shows(&rt, "View only"));
+    assert!(shows(&rt, "5 minutes"));
+}
