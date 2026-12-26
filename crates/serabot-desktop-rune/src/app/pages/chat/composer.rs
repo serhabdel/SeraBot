@@ -5,19 +5,20 @@
 //! its own editor for the caret and undo; when the session's text changed elsewhere (a
 //! suggestion, a sent message) the editor takes it over.
 //!
-//! Known limitation (0.75.6, plan pillar 2.4): no voice recording here. The Dioxus
-//! desktop records through the WebView2 `MediaRecorder` API (`audio_capture.rs`), which
-//! this crate does not have. The pinned Rune rev offers no microphone capture either:
-//! `rune-audio` only decodes containers and `rune-speech` only synthesizes speech. Adding
-//! capture would mean a new native dependency (WASAPI) and a new design, so the mic
-//! button stays out of this composer until then.
+//! Voice dictation records through the pinned Rune rev's `Recorder` (WASAPI on
+//! Windows, no new dependency): the note is transcribed into `Session::composer`
+//! as a draft and is never sent on its own. The Dioxus desktop records through
+//! the WebView2 `MediaRecorder` API (`audio_capture.rs`) instead.
 
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rune::{Align, El, Key, KeyEvent, LiveRegion, Side, TextEdit, Tx, col, row};
+use rune::{
+    Align, El, Key, KeyEvent, LiveRegion, RecordFormat, Recorder, RecorderState, Side, TextEdit,
+    Tx, col, row,
+};
 use rune_kit::{
     Button, ButtonVariant, Callout, IconButton, IconButtonVariant, Kit, ScrollBar as _, TextArea,
 };
@@ -415,6 +416,134 @@ fn collect(tx: &mut Tx, conversation: String, answer: Arc<Mutex<Option<Read>>>) 
     });
 }
 
+// Voice dictation
+
+/// True while a voice note is being captured: the mic button stops it and the
+/// elapsed timer runs.
+pub fn recording(s: &App) -> bool {
+    room(s).recorder.as_ref().is_some_and(|rec| {
+        matches!(
+            rec.state(),
+            RecorderState::Starting | RecorderState::Recording | RecorderState::Paused
+        )
+    })
+}
+
+/// The microphone button: start a recording, or stop the live one and send it
+/// for transcription.
+fn mic_press(s: &mut App) {
+    let Some(rec) = room_mut(s).recorder.take() else {
+        // Starting needs a conversation that accepts turns.
+        if s.session.conversation_accepts_turns() {
+            start_recording(s);
+        }
+        return;
+    };
+    match rec.state() {
+        // Stop the live capture and transcribe what was said.
+        RecorderState::Recording | RecorderState::Paused => stop_and_transcribe(s, &rec),
+        // The permission question is still open: abandon the start.
+        RecorderState::Starting => rec.cancel(),
+        // A failure or an unplugged input: say why; the next press tries again.
+        RecorderState::Failed(message) | RecorderState::Interrupted(message) => {
+            s.session.state.transcript_error = Some(recorder_error_message(&message));
+        }
+        _ => start_recording(s),
+    }
+}
+
+/// Start capturing a voice note in memory.
+fn start_recording(s: &mut App) {
+    // `to_memory` captures 16-bit WAV on every desktop platform (AAC is
+    // file-only and cannot be held in memory), and the server accepts .wav.
+    let rec = Recorder::to_memory();
+    rec.start();
+    match rec.state() {
+        RecorderState::Failed(message) | RecorderState::Interrupted(message) => {
+            s.session.state.transcript_error = Some(recorder_error_message(&message));
+        }
+        _ => {
+            s.session.state.transcript_error = None;
+            room_mut(s).recorder = Some(rec);
+        }
+    }
+}
+
+/// Stop the capture and send the note for transcription. The transcript lands
+/// in the composer as a draft; it is never sent on its own.
+fn stop_and_transcribe(s: &mut App, rec: &Recorder) {
+    match rec.stop() {
+        Ok(recording) => {
+            // `to_memory` fills `bytes`; the path is the fallback.
+            let bytes = recording
+                .bytes
+                .or_else(|| std::fs::read(&recording.path).ok())
+                .unwrap_or_default();
+            if bytes.is_empty() {
+                s.session.state.transcript_error =
+                    Some("The recording came back empty. Try again.".into());
+                return;
+            }
+            // The extension matches the WAV format `to_memory` captures.
+            let filename = format!("note.{}", RecordFormat::Wav.extension());
+            s.session.transcribe_audio(filename, bytes);
+        }
+        Err(message) => s.session.state.transcript_error = Some(message),
+    }
+}
+
+/// Discard the recording in progress without transcribing it.
+fn cancel_recording(s: &mut App) {
+    if let Some(rec) = room_mut(s).recorder.take() {
+        rec.cancel();
+    }
+}
+
+/// Recorder failures start lower case and have no final period, so they read
+/// after a colon; shown on their own they start as a sentence.
+fn recorder_error_message(message: &str) -> String {
+    let mut chars = message.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "The microphone could not be used.".to_owned(),
+    }
+}
+
+/// Before the view builds: the microphone must not keep capturing while the
+/// chat page is off screen, a recorder that failed or lost its input surfaces
+/// as a transcription error, and a dismissed transcript error may show again
+/// once the error has cleared. Returns true when something visible changed.
+pub(crate) fn sync_recording(s: &mut App) -> bool {
+    let mut changed = false;
+    let chat_shown =
+        s.session.section == Section::Chat && (s.session.state.connected || s.session.restarting);
+    if !chat_shown && let Some(rec) = room_mut(s).recorder.take() {
+        rec.cancel();
+        changed = true;
+    }
+    let failure = room_mut(s)
+        .recorder
+        .as_ref()
+        .and_then(|rec| match rec.state() {
+            RecorderState::Failed(message) | RecorderState::Interrupted(message) => {
+                Some(message.clone())
+            }
+            _ => None,
+        });
+    if let Some(message) = failure {
+        room_mut(s).recorder = None;
+        s.session.state.transcript_error = Some(recorder_error_message(&message));
+        changed = true;
+    }
+    // Once the error has cleared, dismissing it is no longer in force.
+    if s.session.state.transcript_error.is_none()
+        && room_mut(s).dismissed_transcript_err.take().is_some()
+    {
+        changed = true;
+    }
+    changed
+}
+
 // The view
 
 pub fn dock(s: &App, k: &Kit, window_height: f32) -> El {
@@ -453,6 +582,8 @@ fn notices(s: &App, k: &Kit) -> Vec<El> {
     out.extend(stale_cards(s, k));
     out.extend(live::failed(s, k));
     out.extend(send_failure(s, k));
+    out.extend(transcript_error(s, k));
+    out.extend(transcribing(s, k));
     out.extend(held_draft(s, k));
     out.extend(secret_guard(s, k));
     out.extend(queue::panel(s, k));
@@ -511,6 +642,40 @@ fn send_failure(s: &App, k: &Kit) -> Option<El> {
         callout = callout.action(action);
     }
     Some(callout.build(k).key("send-failure").role("alert"))
+}
+
+/// A transcription that could not finish: the note is kept for one retry.
+fn transcript_error(s: &App, k: &Kit) -> Option<El> {
+    let state = &s.session.state;
+    let message = state.transcript_error.as_ref()?;
+    if room(s).dismissed_transcript_err.as_deref() == Some(message.as_str()) {
+        return None;
+    }
+    let mark = message.clone();
+    let mut callout = Callout::danger()
+        .title(helpers::plain(message))
+        .on_close(move |s: &mut App| room_mut(s).dismissed_transcript_err = Some(mark.clone()));
+    // A failed transcription can be sent again without recording the note twice.
+    if s.session.last_audio.is_some() {
+        callout = callout.action(button(
+            k,
+            "Retry transcription",
+            ButtonVariant::Neutral,
+            |s| {
+                s.session.retry_transcribe();
+            },
+        ));
+    }
+    Some(callout.build(k).key("transcript-error").role("alert"))
+}
+
+/// "Transcribing voice note…" while the server works on the last recording.
+fn transcribing(s: &App, k: &Kit) -> Option<El> {
+    s.session.state.transcript_loading.then(|| {
+        para("Transcribing voice note…", k.ty.small, k.c.text_muted)
+            .role("status")
+            .live_region(LiveRegion::Polite)
+    })
 }
 
 fn held_draft(s: &App, k: &Kit) -> Option<El> {
@@ -665,10 +830,58 @@ fn tools(s: &App, k: &Kit, accepts: bool, expanded: bool) -> El {
             .variant(IconButtonVariant::Ghost)
             .side(32.0)
     };
+    let recording = recording(s);
     let mut bar = row()
         .w_full()
         .items_center()
         .gap(4.0)
+        // Voice dictation: one button records, then stops and transcribes.
+        .child(
+            icon(
+                &icons::MIC,
+                if recording {
+                    "Stop recording"
+                } else {
+                    "Record a voice note"
+                },
+            )
+            .help(if recording {
+                "Stop recording and transcribe the note into the box"
+            } else {
+                "Record a voice note: it is transcribed into the box as a draft"
+            })
+            // A live recording must stay stoppable even if the chat turns
+            // read-only underneath it.
+            .disabled(!accepts && !recording)
+            .expanded(recording)
+            .on_press(mic_press)
+            .build(k)
+            .key("mic"),
+        );
+    if recording {
+        let secs = room(s)
+            .recorder
+            .as_ref()
+            .map_or(0.0, |rec| rec.elapsed().max(0.0)) as u64;
+        bar = bar
+            .child(
+                para(
+                    format!("Recording {}:{:02}", secs / 60, secs % 60),
+                    k.ty.small,
+                    k.c.text_muted,
+                )
+                .role("timer")
+                .live_region(LiveRegion::Polite),
+            )
+            .child(
+                icon(&icons::X, "Cancel recording")
+                    .help("Discard the recording without transcribing")
+                    .on_press(cancel_recording)
+                    .build(k)
+                    .key("mic-cancel"),
+            );
+    }
+    bar = bar
         .child(
             icon(&icons::PAPERCLIP, "Attach files")
                 .help("Attach files: images, PDF, Office or text, up to 25 MB")

@@ -24,11 +24,12 @@ mod scenes;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use composer::sync_recording;
 pub(crate) use group::sync_rules_draft;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col};
+use rune::{Cx, El, Key, KeyEvent, Recorder, TextEdit, Tx, col};
 use rune_kit::Kit;
 
 use crate::app::App;
@@ -97,6 +98,11 @@ pub(super) struct Room {
     /// `None` follows the work: open while something runs.
     jobs_open: Option<bool>,
     members_open: bool,
+    /// The microphone recorder while a voice note is being captured in this
+    /// conversation's composer.
+    recorder: Option<Recorder>,
+    /// The transcription error banner dismissed for this message.
+    dismissed_transcript_err: Option<String>,
 }
 
 #[derive(Default)]
@@ -193,6 +199,10 @@ pub fn view(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
     // Elapsed times and countdowns move once a second while a turn is alive.
     if live::ticking(s) {
         cx.wake_at_unix(helpers::now_ms() + 1_000);
+    }
+    // A recording's elapsed timer moves while the microphone is live.
+    if composer::recording(s) {
+        cx.wake_at_unix(helpers::now_ms() + 250);
     }
     let soonest = room(s)
         .copied

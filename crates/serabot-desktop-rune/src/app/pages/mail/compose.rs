@@ -632,6 +632,7 @@ fn recipient_row(k: &Kit, c: &Compose, field: Field, trailing: Option<El>) -> El
             chips = chips.child(
                 chip.child(
                     IconButton::new(&icons::X)
+                        .label(format!("Remove {recipient}"))
                         .help(format!("Remove {recipient}"))
                         .side(24.0)
                         .on_press(move |s: &mut App| {
@@ -946,6 +947,7 @@ fn attachments(k: &Kit, c: &Compose) -> El {
                     )
                     .child(
                         IconButton::new(&icons::X)
+                            .label(format!("Remove {}", att.name))
                             .help(format!("Remove {}", att.name))
                             .side(24.0)
                             .on_press(move |s: &mut App| {

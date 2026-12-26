@@ -349,6 +349,7 @@ pub mod test_support {
         rt.poll = Some(|app: &mut App, _now: f64, _tx: &mut rune::Tx| {
             super::super::pages::chat::sync_composer_draft(app);
             super::super::pages::chat::sync_rules_draft(app);
+            super::super::pages::chat::sync_recording(app);
             false
         });
         rt.frame(0.0);

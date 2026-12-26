@@ -165,6 +165,7 @@ pub fn sidebar(k: &Kit, m: &State) -> El {
                     )
                     .child(
                         IconButton::new(&icons::X)
+                            .label(format!("Remove saved search {}", saved.name))
                             .help(format!("Remove saved search {}", saved.name))
                             .on_press(move |s: &mut App| {
                                 actions::delete_saved_search(s, id.clone())
@@ -287,6 +288,7 @@ pub fn pane(s: &App, k: &Kit, narrow: bool) -> El {
 /// The folder button of a narrow window, for any list header.
 fn folders_button(k: &Kit) -> El {
     IconButton::new(&icons::FOLDER)
+        .label("Open folders")
         .help("Folders, saved searches and settings")
         .on_press(|s: &mut App| s.ui.mail.show_folders = true)
         .build(k)
@@ -315,6 +317,7 @@ fn toolbar(k: &Kit, m: &State, narrow: bool) -> El {
     if !m.search.text.is_empty() || !m.active_search.is_empty() {
         top = top.child(
             IconButton::new(&icons::X)
+                .label("Clear search")
                 .help("Clear search")
                 .on_press(|s: &mut App| actions::submit_search(s, String::new()))
                 .build(k),
@@ -325,6 +328,7 @@ fn toolbar(k: &Kit, m: &State, narrow: bool) -> El {
     if can_save {
         top = top.child(
             IconButton::new(&icons::PLUS)
+                .label("Save this search")
                 .help("Save this search")
                 .on_press(actions::save_search)
                 .build(k),
@@ -356,6 +360,7 @@ fn toolbar(k: &Kit, m: &State, narrow: bool) -> El {
         )
         .child(
             IconButton::new(&icons::ALERT_CIRCLE)
+                .label("Toggle search tips")
                 .help("Search tips")
                 .pressed(m.search_help)
                 .on_press(|s: &mut App| s.ui.mail.search_help = !s.ui.mail.search_help)
@@ -363,6 +368,7 @@ fn toolbar(k: &Kit, m: &State, narrow: bool) -> El {
         )
         .child(
             IconButton::new(&icons::THREADS)
+                .label("Toggle conversation grouping")
                 .help("Group messages into conversations")
                 .pressed(m.conversations)
                 .on_press(|s: &mut App| s.ui.mail.conversations = !s.ui.mail.conversations)
@@ -370,6 +376,7 @@ fn toolbar(k: &Kit, m: &State, narrow: bool) -> El {
         )
         .child(
             IconButton::new(&icons::REFRESH)
+                .label("Refresh messages")
                 .help("Refresh")
                 .on_press(actions::reload)
                 .build(k),
@@ -417,7 +424,11 @@ fn search_help(k: &Kit) -> El {
 fn bulk_bar(k: &Kit, m: &State) -> El {
     let n = m.selection.len();
     let button = |glyph: &'static Icon, help: &str, f: fn(&mut App)| {
-        IconButton::new(glyph).help(help).on_press(f).build(k)
+        IconButton::new(glyph)
+            .label(help)
+            .help(help)
+            .on_press(f)
+            .build(k)
     };
     col()
         .w_full()
@@ -689,6 +700,7 @@ fn virtual_header(k: &Kit, title: &str, narrow: bool) -> El {
     )
     .child(
         IconButton::new(&icons::REFRESH)
+            .label("Refresh messages")
             .help("Refresh")
             .on_press(actions::reload)
             .build(k),
