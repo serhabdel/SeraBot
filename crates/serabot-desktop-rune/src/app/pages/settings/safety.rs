@@ -8,7 +8,7 @@ use rune_kit::{ButtonVariant, Kit};
 use serabot_desktop::usage_insights::{
     BudgetMode, BudgetPolicyInput, BudgetStatus, FallbackRouteBody, format_cents,
 };
-use serabot_desktop::{Approval, ApprovalDecision};
+use serabot_desktop::{Approval, ApprovalDecision, GovernanceExportCurrent};
 
 use super::ui::{self, Tone};
 use super::{Confirm, rules, watch};
@@ -25,6 +25,10 @@ pub struct Forms {
     budget_mode: Option<usize>,
     fallback_provider: TextEdit,
     fallback_model: TextEdit,
+    gov_name: TextEdit,
+    gov_description: TextEdit,
+    gov_import_toml: TextEdit,
+    gov_import_name: TextEdit,
 }
 
 pub fn load(app: &mut App) {
@@ -32,6 +36,7 @@ pub fn load(app: &mut App) {
     app.session.load_turn_limits();
     load_triage(app);
     load_budget(app);
+    load_governance_profiles(app);
     rules::load(app);
 }
 
@@ -791,6 +796,370 @@ fn budget_card(app: &App, k: &Kit) -> El {
     )
 }
 
+// Governance profiles.
+
+fn load_governance_profiles(app: &mut App) {
+    let creds = app.session.credentials.clone();
+    app.ui.settings.remote.run(
+        creds,
+        "governance",
+        "Could not load governance profiles.",
+        |api, _| api.list_governance_profiles().map_err(|e| e.to_string()),
+        |data, profiles| data.governance_profiles = Some(profiles),
+    );
+}
+
+fn gov_create(app: &mut App) {
+    let forms = &app.ui.settings.safety;
+    let name = forms.gov_name.text.trim().to_owned();
+    let description = forms.gov_description.text.trim().to_owned();
+    if name.is_empty() {
+        app.ui
+            .settings
+            .remote
+            .lock()
+            .fail("governance", "Give the profile a name.");
+        return;
+    }
+    let creds = app.session.credentials.clone();
+    app.ui.settings.remote.run(
+        creds,
+        "governance",
+        "Could not create the profile.",
+        move |api, _| {
+            api.create_governance_profile_from_current(&name, &description)
+                .map_err(|e| e.to_string())?;
+            api.list_governance_profiles().map_err(|e| e.to_string())
+        },
+        |data, profiles| {
+            data.governance_profiles = Some(profiles);
+            data.wrote("governance", "Profile created from current settings.");
+        },
+    );
+}
+
+fn gov_import(app: &mut App) {
+    let forms = &app.ui.settings.safety;
+    let name = forms.gov_import_name.text.trim().to_owned();
+    let toml = forms.gov_import_toml.text.trim().to_owned();
+    if name.is_empty() || toml.is_empty() {
+        app.ui
+            .settings
+            .remote
+            .lock()
+            .fail("governance", "A name and TOML are required to import.");
+        return;
+    }
+    let creds = app.session.credentials.clone();
+    app.ui.settings.remote.run(
+        creds,
+        "governance",
+        "Could not import the profile.",
+        move |api, _| {
+            api.import_governance_profile(&name, "", &toml)
+                .map_err(|e| e.to_string())?;
+            api.list_governance_profiles().map_err(|e| e.to_string())
+        },
+        |data, profiles| {
+            data.governance_profiles = Some(profiles);
+            data.wrote("governance", "Profile imported.");
+        },
+    );
+}
+
+fn gov_export(app: &mut App, id: String) {
+    let creds = app.session.credentials.clone();
+    app.ui.settings.remote.run(
+        creds,
+        "governance",
+        "Could not export the profile.",
+        move |api, _| {
+            api.export_governance_profile(&id)
+                .map_err(|e| e.to_string())
+        },
+        |data, toml| {
+            data.governance_exported_toml = Some(GovernanceExportCurrent {
+                toml,
+                summary: Default::default(),
+            });
+            data.ok("governance", "Profile exported as TOML.");
+        },
+    );
+}
+
+fn gov_export_current(app: &mut App) {
+    let creds = app.session.credentials.clone();
+    app.ui.settings.remote.run(
+        creds,
+        "governance",
+        "Could not export current settings.",
+        |api, _| api.export_current_governance().map_err(|e| e.to_string()),
+        |data, exported| {
+            data.governance_exported_toml = Some(exported);
+            data.ok("governance", "Current settings exported as TOML.");
+        },
+    );
+}
+
+fn gov_preview(app: &mut App, id: String) {
+    let creds = app.session.credentials.clone();
+    app.ui.settings.remote.run(
+        creds,
+        "governance",
+        "Could not preview the profile.",
+        move |api, _| {
+            api.apply_governance_profile(&id, true)
+                .map_err(|e| e.to_string())
+        },
+        |data, report| data.governance_preview = Some(report),
+    );
+}
+
+fn gov_apply(app: &mut App, id: String) {
+    let creds = app.session.credentials.clone();
+    app.ui.settings.remote.run(
+        creds,
+        "governance",
+        "Could not apply the profile.",
+        move |api, _| {
+            api.apply_governance_profile(&id, false)
+                .map_err(|e| e.to_string())
+        },
+        |data, report| {
+            data.governance_preview = Some(report);
+            data.ok("governance", "Profile applied.");
+        },
+    );
+}
+
+pub fn delete_governance_profile(app: &mut App, id: &str) {
+    let id = id.to_owned();
+    let creds = app.session.credentials.clone();
+    app.ui.settings.remote.run(
+        creds,
+        "governance",
+        "Could not delete the profile.",
+        move |api, _| {
+            api.delete_governance_profile(&id)
+                .map_err(|e| e.to_string())?;
+            api.list_governance_profiles().map_err(|e| e.to_string())
+        },
+        |data, profiles| {
+            data.governance_profiles = Some(profiles);
+            data.wrote("governance", "Profile deleted.");
+        },
+    );
+}
+
+fn gov_summary_line(summary: &serabot_desktop::GovernanceProfileSummary) -> String {
+    let mut parts = Vec::new();
+    if summary.boundary_rules > 0 {
+        parts.push(format!("{} boundary rule(s)", summary.boundary_rules));
+    }
+    if summary.safety_eval_cases > 0 {
+        parts.push(format!("{} eval case(s)", summary.safety_eval_cases));
+    }
+    if summary.bot_configs > 0 {
+        parts.push(format!("{} bot config(s)", summary.bot_configs));
+    }
+    if summary.turn_limits {
+        parts.push("turn limits".to_owned());
+    }
+    if parts.is_empty() {
+        "No governed settings".to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn governance_profiles_card(app: &App, k: &Kit) -> El {
+    let data = app.ui.settings.remote.lock();
+    let forms = &app.ui.settings.safety;
+    let refresh = ui::ghost(k, "Refresh", load_governance_profiles).key("governance-refresh");
+    let mut body = Vec::new();
+    match data.notes.get("governance") {
+        Some(Ok(done)) => body.push(ui::notice(k, done)),
+        Some(Err(error)) => body.push(ui::error(k, error)),
+        None => {}
+    }
+    match &data.governance_profiles {
+        None if data.is_busy("governance") => body.push(ui::skeleton(k)),
+        None => body.push(ui::small(k, "Nothing loaded yet. Press Refresh.")),
+        Some(profiles) => {
+            if profiles.is_empty() {
+                body.push(ui::small(
+                    k,
+                    "No saved profiles yet. Create one from your current settings or import TOML.",
+                ));
+            }
+            for profile in profiles {
+                let id = profile.id.clone();
+                let name = profile.name.clone();
+                let summary = gov_summary_line(&profile.summary);
+                let updated = profile
+                    .updated_at
+                    .get(..10)
+                    .unwrap_or(&profile.updated_at)
+                    .to_owned();
+                let buttons = vec![
+                    ui::row_button(
+                        k,
+                        format!("gov-export-{id}"),
+                        "Export",
+                        ButtonVariant::Ghost,
+                        true,
+                        {
+                            let id = id.clone();
+                            move |s| gov_export(s, id.clone())
+                        },
+                    ),
+                    ui::row_button(
+                        k,
+                        format!("gov-preview-{id}"),
+                        "Preview",
+                        ButtonVariant::Neutral,
+                        true,
+                        {
+                            let id = id.clone();
+                            move |s| gov_preview(s, id.clone())
+                        },
+                    ),
+                    ui::row_button(
+                        k,
+                        format!("gov-apply-{id}"),
+                        "Apply",
+                        ButtonVariant::Submit,
+                        true,
+                        {
+                            let id = id.clone();
+                            move |s| gov_apply(s, id.clone())
+                        },
+                    ),
+                    ui::row_button(
+                        k,
+                        format!("gov-delete-{id}"),
+                        "Delete",
+                        ButtonVariant::Danger,
+                        true,
+                        move |s| {
+                            s.ui.settings.confirm =
+                                Some(Confirm::DeleteGovernanceProfile(name.clone()))
+                        },
+                    ),
+                ];
+                body.push(
+                    col()
+                        .w_full()
+                        .gap(6.0)
+                        .child(ui::divider(k))
+                        .child(
+                            row()
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .child(ui::strong(k, profile.name.clone()))
+                                .child(ui::small(k, updated)),
+                        )
+                        .child(ui::small(k, summary))
+                        .child(ui::actions(buttons)),
+                );
+            }
+        }
+    }
+    // Dry-run preview report.
+    if let Some(report) = &data.governance_preview {
+        body.push(ui::divider(k));
+        body.push(ui::strong(
+            k,
+            if report.dry_run {
+                "Dry-run preview"
+            } else {
+                "Apply report"
+            },
+        ));
+        body.push(ui::small(
+            k,
+            format!(
+                "{} applied · {} skipped · {} error(s)",
+                report.applied,
+                report.skipped,
+                report.errors.len()
+            ),
+        ));
+        for change in &report.changes {
+            body.push(ui::small(
+                k,
+                format!("{}: {} — {}", change.section, change.key, change.change),
+            ));
+        }
+        for error in &report.errors {
+            body.push(ui::error(k, error));
+        }
+    }
+    // Exported TOML.
+    if let Some(exported) = &data.governance_exported_toml {
+        body.push(ui::divider(k));
+        body.push(ui::strong(k, "Exported TOML"));
+        body.push(
+            text(exported.toml.clone())
+                .font(k.ty.small.mono())
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    }
+    // Create from current.
+    body.push(ui::divider(k));
+    body.push(ui::strong(k, "Save current settings as a profile"));
+    body.push(ui::field(
+        k,
+        "Profile name",
+        &forms.gov_name,
+        "My governance profile",
+        |s| &mut s.ui.settings.safety.gov_name,
+    ));
+    body.push(ui::field(
+        k,
+        "Description",
+        &forms.gov_description,
+        "Optional",
+        |s| &mut s.ui.settings.safety.gov_description,
+    ));
+    body.push(ui::actions(vec![ui::neutral(
+        k,
+        "Create from current",
+        gov_create,
+    )]));
+    // Import TOML.
+    body.push(ui::divider(k));
+    body.push(ui::strong(k, "Import a profile from TOML"));
+    body.push(ui::field(
+        k,
+        "Import name",
+        &forms.gov_import_name,
+        "Imported profile",
+        |s| &mut s.ui.settings.safety.gov_import_name,
+    ));
+    body.push(ui::area(
+        k,
+        "Profile TOML",
+        &forms.gov_import_toml,
+        6,
+        |s| &mut s.ui.settings.safety.gov_import_toml,
+    ));
+    body.push(ui::actions(vec![
+        ui::neutral(k, "Export current as TOML", gov_export_current),
+        ui::neutral(k, "Import TOML", gov_import),
+    ]));
+    ui::card(
+        k,
+        "Governance profiles",
+        "Saved sets of boundary rules, eval cases, bot configs and work limits. Apply one to restore a known-good configuration.",
+        vec![refresh],
+        body,
+    )
+}
+
 pub fn view(app: &App, k: &Kit) -> Vec<El> {
     vec![
         approvals_card(app, k),
@@ -800,5 +1169,6 @@ pub fn view(app: &App, k: &Kit) -> Vec<El> {
         limits_card(app, k),
         triage_card(app, k),
         budget_card(app, k),
+        governance_profiles_card(app, k),
     ]
 }
