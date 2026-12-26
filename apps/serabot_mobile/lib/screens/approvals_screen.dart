@@ -149,17 +149,18 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
     }
   }
 
-  /// Produce a WebAuthn assertion through the platform passkey provider.
-  /// The native Android Credential Manager / iOS ASAuthorization
-  /// implementation on the `serabot/webauthn` channel is a follow-up; until
-  /// it lands this throws [MissingPluginException].
+  /// Produce a WebAuthn assertion through the platform passkey provider
+  /// (Android Credential Manager / iOS ASAuthorization) over the
+  /// `serabot/webauthn` channel.
   Future<Map<String, dynamic>> _platformAssertion(
     Map<String, dynamic> options,
   ) async {
     const channel = MethodChannel('serabot/webauthn');
+    // The server wraps the ceremony options as {"options": ...}; the native
+    // channel expects the inner object directly.
     final result = await channel.invokeMethod<Map<dynamic, dynamic>>(
       'getAssertion',
-      {'options': options},
+      {'options': options['options']},
     );
     if (result == null) {
       throw StateError('no assertion returned from the platform passkey provider');

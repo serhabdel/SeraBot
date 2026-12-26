@@ -76,3 +76,9 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Native passkey provider for the serabot/webauthn channel (0.75.7).
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+}
