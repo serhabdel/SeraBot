@@ -7,6 +7,15 @@ never merge without the owner's OK.
 
 ---
 
+## Release 0.75.7 — Rune parity & mobile security completion
+
+- [x] **P1 — Rune governance/integrity UI** (PR #197, merged to `main` just before the batch): Governance Profiles card in Settings → Safety, MCP Integrity section in Marketplace.
+- [x] **P2 — Rune voice dictation**: `rune::Recorder` at the pinned rev (the 0.75.6 "no audio capture" note was wrong), mic button + timer + cancel + transcribing indicator + retry banner; the transcript lands as a composer draft, never auto-sent. fmt/check/clippy clean; 1156 tests.
+- [x] **P3 — Native mobile WebAuthn**: Android `WebAuthnChannel.kt` (Credential Manager) + iOS `AppDelegate.swift` (ASAuthorization, iOS 16+ guards) + `NSFaceIDUsageDescription`; Dart now unwraps the server `{"options": ...}` envelope. Android compiles; iOS cannot be compiled on Windows.
+- [x] **P4 — Rune accessibility pass**: accessible labels on icon-only buttons across `crates/serabot-desktop-rune/src`.
+- [x] **Docs**: `docs/roadmap-0.75.x.md` reconciled to shipped reality; versions `0.75.7` / `0.75.7+129`; `docs/release-0.75.7.md`, README, AGENTS.md.
+- [ ] **Owner checks**: real-device passkey registration + Critical-approval confirm on Android; iOS build on macOS plus the owner's `webcredentials` associated-domain entitlement + AASA file (iOS ignores `excludeCredentials`; re-registering the same passkey is rejected by the server's uniqueness constraint); `[webauthn] rp_id`/`origin` alignment for mobile origins; Rune dictation with a real microphone and server transcription.
+
 ## Release 0.75.6 — Completion & Hardening
 
 - [x] **P1 — Close 0.75.4 gaps**: send-path idempotency for WhatsApp/Telegram, PipelineCard wired into WorkflowsView, Workspace export/import in Desktop Settings, collections bots endpoint fix (`GET /v1/bots/{bot_name}/collections`).
