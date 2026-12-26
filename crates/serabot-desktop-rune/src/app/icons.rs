@@ -42,7 +42,6 @@ pub static STOP: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M7 7h10v10H7z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
-#[allow(dead_code)] // catalog entry for a page not written yet
 pub static MIC: Icon = Icon {
     name: "sb-mic",
     view: 24.0,

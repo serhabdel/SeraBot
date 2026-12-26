@@ -323,6 +323,7 @@ fn header(s: &App, k: &Kit) -> El {
         head = head
             .child(
                 IconButton::new(&icons::KEY)
+                    .label("Show keyboard shortcuts")
                     .help("Keyboard shortcuts")
                     .on_press(|s: &mut App| s.ui.mail.sheet = Some(Sheet::Shortcuts))
                     .build(k),
@@ -429,6 +430,7 @@ fn undo_bar(k: &Kit, m: &State) -> Option<El> {
         )
         .child(
             IconButton::new(&icons::X)
+                .label("Dismiss")
                 .help("Dismiss")
                 .on_press(actions::settle)
                 .build(k),

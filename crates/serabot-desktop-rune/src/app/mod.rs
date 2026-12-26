@@ -65,7 +65,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     pages::chat::sync_rules_draft(app);
     let woken = app.session.ui_wake.swap(false, Ordering::AcqRel);
     let due = now - app.last_tick >= IDLE_TICK_SECS;
-    let mut changed = false;
+    let mut changed = pages::chat::sync_recording(app);
     if (woken || due) && app.session.has_tick_work() {
         app.session.tick();
         if app.session.toast.is_some() {

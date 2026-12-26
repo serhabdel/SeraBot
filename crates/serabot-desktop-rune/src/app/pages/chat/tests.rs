@@ -68,6 +68,89 @@ fn an_idea_fills_the_box_and_sends_nothing() {
 }
 
 #[test]
+fn the_composer_offers_a_voice_note_button() {
+    let rt = open("chat-empty");
+    assert!(has(&rt, "mic"));
+    assert!(has(&rt, "Record a voice note"));
+    assert!(!has(&rt, "mic-cancel"));
+}
+
+#[test]
+fn a_voice_note_records_then_transcribes() {
+    let mut rt = open("chat-empty");
+    press(&mut rt, "mic");
+    // The headless runtime records from a fake microphone: the elapsed timer
+    // and the cancel button appear, and the mic becomes a stop button.
+    assert!(has(&rt, "Stop recording"));
+    assert!(has(&rt, "mic-cancel"));
+    assert!(shows(&rt, "Recording 0:"));
+    press(&mut rt, "mic");
+    // Stopping keeps the note for one retry, named for the WAV format the
+    // recorder captured. With no credentials the request rolls back: nothing
+    // is sent and no transcript lands.
+    let (filename, bytes) = rt
+        .state
+        .session
+        .last_audio
+        .as_ref()
+        .expect("the recorded note is kept for one retry");
+    assert_eq!(filename.as_str(), "note.wav");
+    assert!(!bytes.is_empty());
+    assert!(!rt.state.session.state.transcript_loading);
+    assert!(rt.state.session.state.messages.is_empty());
+    assert!(has(&rt, "Record a voice note"));
+}
+
+#[test]
+fn cancelling_a_voice_note_transcribes_nothing() {
+    let mut rt = open("chat-empty");
+    press(&mut rt, "mic");
+    press(&mut rt, "mic-cancel");
+    assert!(rt.state.session.last_audio.is_none());
+    assert!(!rt.state.session.state.transcript_loading);
+    assert!(rt.state.session.state.transcript_error.is_none());
+    assert!(has(&rt, "Record a voice note"));
+}
+
+#[test]
+fn the_transcribing_indicator_shows_while_loading() {
+    let mut rt = open("chat-empty");
+    rt.state.session.state.transcript_loading = true;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(shows(&rt, "Transcribing voice note"));
+}
+
+#[test]
+fn a_failed_transcription_offers_a_retry_while_the_note_is_kept() {
+    let mut rt = open("chat-empty");
+    rt.state.session.last_audio = Some(("note.wav".into(), vec![1, 2, 3]));
+    rt.state.session.state.transcript_error =
+        Some("The server could not transcribe the note.".into());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(shows(&rt, "The server could not transcribe the note."));
+    assert!(has(&rt, "Retry transcription"));
+    // The retry clears the error; with no credentials it rolls back.
+    rt.state.session.retry_transcribe();
+    assert!(rt.state.session.state.transcript_error.is_none());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(!shows(&rt, "The server could not transcribe the note."));
+}
+
+#[test]
+fn a_dismissed_transcription_error_stays_hidden() {
+    let mut rt = open("chat-empty");
+    let message = "The server could not transcribe the note.";
+    rt.state.session.state.transcript_error = Some(message.into());
+    room_mut(&mut rt.state).dismissed_transcript_err = Some(message.into());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(!shows(&rt, message));
+}
+
+#[test]
 fn typing_reaches_the_session_and_suggestions_complete_it() {
     let mut rt = open("chat-suggestions");
     assert!(shows(&rt, "Ledger"));

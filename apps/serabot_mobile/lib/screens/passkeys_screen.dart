@@ -58,11 +58,13 @@ class _PasskeysScreenState extends State<PasskeysScreen> {
     setState(() => _busyId = 'register');
     try {
       final options = await widget.app.client.webauthnRegisterOptions();
-      // The platform passkey provider creates the credential (native
-      // follow-up); local_auth cannot sign a WebAuthn challenge.
+      // The platform passkey provider (Android Credential Manager / iOS
+      // ASAuthorization) creates the credential; local_auth cannot sign a
+      // WebAuthn challenge. The server wraps the ceremony options as
+      // {"options": ...}; the native channel expects the inner object.
       final created = await _channel.invokeMethod<Map<dynamic, dynamic>>(
         'createCredential',
-        {'options': options},
+        {'options': options['options']},
       );
       if (created == null) {
         throw StateError('no credential returned from the platform provider');
