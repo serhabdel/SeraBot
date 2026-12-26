@@ -4,7 +4,8 @@ use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Checkbox, Kit, SegmentedControl};
 use serabot_desktop::integrations::{plugin_entry, plugin_tone};
 use serabot_desktop::marketplace::{
-    self, COMING_SOON, PluginAction, PluginDetail, RUNTIME_CALLS_PLUGINS, StatusFilter,
+    self, COMING_SOON, IntegrityPin, PluginAction, PluginDetail, RUNTIME_CALLS_PLUGINS,
+    StatusFilter,
 };
 use serabot_desktop::{CustomMcpServerRecord, CustomMcpServerSaveBody};
 
@@ -52,6 +53,7 @@ pub fn tab(s: &App, k: &Kit) -> Vec<El> {
     if !state.marketplace_loaded {
         out.push(note(k, "Loading plugins…"));
         out.extend(custom(s, k));
+        out.extend(integrity_section(s, k));
         return out;
     }
     if !RUNTIME_CALLS_PLUGINS {
@@ -73,6 +75,7 @@ pub fn tab(s: &App, k: &Kit) -> Vec<El> {
             None,
         ));
         out.extend(custom(s, k));
+        out.extend(integrity_section(s, k));
         return out;
     }
     let counts = marketplace::category_counts(&state.marketplace);
@@ -139,6 +142,7 @@ pub fn tab(s: &App, k: &Kit) -> Vec<El> {
         out.push(list);
     }
     out.extend(custom(s, k));
+    out.extend(integrity_section(s, k));
     out
 }
 
@@ -828,4 +832,260 @@ fn server_form(s: &App, k: &Kit, form: &McpForm) -> Vec<El> {
         }),
     ]));
     out
+}
+
+// ---- MCP tool-schema integrity ---------------------------------------------
+
+pub fn load_integrity(app: &mut App, tx: &mut Tx) {
+    app.ui.integrations.integrity_busy = true;
+    remote::run(
+        app,
+        tx,
+        inbox,
+        |c| {
+            remote::client(&c)?
+                .list_integrity()
+                .map_err(|e| e.to_string())
+        },
+        |a, _, result| {
+            let st = &mut a.ui.integrations;
+            st.integrity_busy = false;
+            st.integrity_loaded = true;
+            match result {
+                Ok(pins) => st.integrity_pins = Some(pins),
+                Err(_) => st.integrity_pins = Some(Vec::new()),
+            }
+        },
+    );
+}
+
+fn integrity_action(app: &mut App, tx: &mut Tx, id: String, action: &str) {
+    app.ui.integrations.integrity_busy = true;
+    let action = action.to_owned();
+    remote::run(
+        app,
+        tx,
+        inbox,
+        move |c| {
+            let client = remote::client(&c)?;
+            match action.as_str() {
+                "accept" => client
+                    .accept_integrity_change(&id)
+                    .map_err(|e| e.to_string())?,
+                "block" => client.block_integrity_pin(&id).map_err(|e| e.to_string())?,
+                "unblock" => client
+                    .unblock_integrity_pin(&id)
+                    .map_err(|e| e.to_string())?,
+                _ => return Err("Unknown integrity action.".to_owned()),
+            };
+            client.list_integrity().map_err(|e| e.to_string())
+        },
+        |a, _, result| {
+            let st = &mut a.ui.integrations;
+            st.integrity_busy = false;
+            if let Ok(pins) = result {
+                st.integrity_pins = Some(pins);
+            }
+        },
+    );
+}
+
+fn pin_tone(pin: &IntegrityPin) -> serabot_desktop::theme::Tone {
+    use serabot_desktop::theme::Tone;
+    if pin.is_blocked() {
+        Tone::Danger
+    } else if pin.is_changed() {
+        Tone::Warn
+    } else if pin.is_removed() {
+        Tone::Muted
+    } else {
+        Tone::Ok
+    }
+}
+
+fn pin_status_label(pin: &IntegrityPin) -> &str {
+    if pin.is_blocked() {
+        "Blocked"
+    } else if pin.is_changed() {
+        "Changed"
+    } else if pin.is_removed() {
+        "Removed"
+    } else {
+        "Pinned"
+    }
+}
+
+fn short_hash(hash: &str) -> String {
+    let end = hash.len().min(12);
+    hash.get(..end).unwrap_or(hash).to_owned()
+}
+
+fn integrity_row(k: &Kit, pin: &IntegrityPin, busy: bool) -> El {
+    let id = pin.id.clone();
+    let tool = if pin.tool_name.is_empty() {
+        "(unnamed tool)".to_owned()
+    } else {
+        pin.tool_name.clone()
+    };
+    let server = if pin.server_url.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", pin.server_url)
+    };
+    let changed = pin.schemas_differ();
+    let mut buttons = vec![parts::styled(
+        k,
+        &format!("integrity-diff-{id}"),
+        "Diff",
+        ButtonVariant::Ghost,
+        busy,
+        {
+            let pin = pin.clone();
+            move |a, _| a.ui.integrations.integrity_diff = Some(pin.clone())
+        },
+    )];
+    if changed && !pin.is_blocked() {
+        buttons.push(parts::styled(
+            k,
+            &format!("integrity-accept-{id}"),
+            "Accept",
+            ButtonVariant::Neutral,
+            busy,
+            {
+                let id = id.clone();
+                move |a, tx| integrity_action(a, tx, id.clone(), "accept")
+            },
+        ));
+    }
+    if pin.is_blocked() {
+        buttons.push(parts::styled(
+            k,
+            &format!("integrity-unblock-{id}"),
+            "Unblock",
+            ButtonVariant::Neutral,
+            busy,
+            {
+                let id = id.clone();
+                move |a, tx| integrity_action(a, tx, id.clone(), "unblock")
+            },
+        ));
+    } else {
+        buttons.push(parts::styled(
+            k,
+            &format!("integrity-block-{id}"),
+            "Block",
+            ButtonVariant::Ghost,
+            busy,
+            {
+                let id = id.clone();
+                move |a, tx| integrity_action(a, tx, id.clone(), "block")
+            },
+        ));
+    }
+    col()
+        .key(format!("integrity-{id}"))
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    text(tool)
+                        .font(k.ty.body_medium)
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(chip(k, pin_tone(pin), pin_status_label(pin))),
+        )
+        .child(note(
+            k,
+            &format!("Schema hash: {}{server}", short_hash(&pin.schema_sha256)),
+        ))
+        .child(parts::actions(buttons))
+}
+
+fn integrity_section(s: &App, k: &Kit) -> Vec<El> {
+    let st = &s.ui.integrations;
+    let mut head = col()
+        .w_full()
+        .gap(4.0)
+        .child(widgets::section_title(k, "MCP tool-schema integrity"))
+        .child(note(
+            k,
+            "Every tool schema the server sees is hashed and pinned. When a schema drifts, review the diff and accept or block it.",
+        ));
+    if !st.integrity_loaded && s.session.credentials.is_some() {
+        head = head.on_mount(load_integrity);
+    }
+    let mut out = vec![head];
+    if st.integrity_busy {
+        out.push(note(k, "Working…"));
+    }
+    match &st.integrity_pins {
+        None => out.push(note(k, "Loading integrity pins…")),
+        Some(pins) if pins.is_empty() => {
+            out.push(note(k, "No tool schemas pinned yet."));
+        }
+        Some(pins) => {
+            let changed = pins.iter().filter(|p| p.is_changed()).count();
+            if changed > 0 {
+                out.push(note(
+                    k,
+                    &format!("{changed} schema(s) changed since pinning."),
+                ));
+            }
+            for pin in pins {
+                out.push(integrity_row(k, pin, st.integrity_busy));
+            }
+        }
+    }
+    out
+}
+
+/// The schema diff dialog for the pin in `integrity_diff`.
+pub fn integrity_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    let Some(pin) = s.ui.integrations.integrity_diff.clone() else {
+        return;
+    };
+    let close: fn(&mut App) = |a| a.ui.integrations.integrity_diff = None;
+    let pinned = if pin.schema_json.is_empty() {
+        "(no pinned schema)".to_owned()
+    } else {
+        pin.schema_json.clone()
+    };
+    let last_seen = if pin.last_schema_json.is_empty() {
+        "(no last-seen schema)".to_owned()
+    } else {
+        pin.last_schema_json.clone()
+    };
+    let content = vec![
+        note(k, &format!("Tool: {}", pin.tool_name)),
+        note(k, &format!("Server: {}", pin.server_url)),
+        note(k, &format!("Status: {}", pin_status_label(&pin))),
+        widgets::section_title(k, "Pinned schema"),
+        text(pinned)
+            .font(k.ty.small.mono())
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full(),
+        widgets::section_title(k, "Last-seen schema"),
+        text(last_seen)
+            .font(k.ty.small.mono())
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full(),
+    ];
+    parts::dialog(
+        k,
+        layer,
+        "integrity-diff",
+        "Schema diff",
+        content,
+        None,
+        close,
+    );
 }

@@ -61,6 +61,7 @@ enum Confirm {
     DisableMember(String, String),
     RevokeProviderGrant(String, String),
     ResetLimits,
+    DeleteGovernanceProfile(String),
 }
 
 impl Confirm {
@@ -137,6 +138,11 @@ impl Confirm {
                 "Your own limits are replaced by the server defaults.".into(),
                 "Reset to default",
             ),
+            Self::DeleteGovernanceProfile(name) => (
+                "Delete governance profile?",
+                format!("The profile '{name}' is removed. Bots keep their current settings."),
+                "Delete profile",
+            ),
         }
     }
 }
@@ -168,6 +174,7 @@ fn confirm_run(app: &mut App, tx: &mut rune::Tx) {
             members::revoke_grant(app, grantee, provider)
         }
         Confirm::ResetLimits => safety::reset_limits(app),
+        Confirm::DeleteGovernanceProfile(id) => safety::delete_governance_profile(app, &id),
     }
 }
 

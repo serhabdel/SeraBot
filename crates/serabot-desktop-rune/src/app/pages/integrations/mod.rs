@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rune::{Cx, El, TextEdit, Tx, col, row};
 use rune_kit::{Kit, SegmentedControl, TextInput};
 use serabot_desktop::integrations::{self, COMPOSIO_ID, Entry, Source, Tab};
-use serabot_desktop::marketplace::StatusFilter;
+use serabot_desktop::marketplace::{IntegrityPin, StatusFilter};
 use serabot_desktop::theme::Tone;
 
 use self::parts::note;
@@ -57,6 +57,12 @@ pub struct State {
     whatsapp: phone::WhatsApp,
     social: phone::Social,
     pub inbox: remote::Inbox,
+    /// MCP tool-schema integrity pins from the marketplace.
+    pub integrity_pins: Option<Vec<IntegrityPin>>,
+    /// The pin whose schema diff dialog is open.
+    pub integrity_diff: Option<IntegrityPin>,
+    pub integrity_loaded: bool,
+    pub integrity_busy: bool,
 }
 
 impl State {
@@ -186,6 +192,7 @@ fn refresh(app: &mut App, tx: &mut Tx) {
         Tab::Marketplace => {
             app.session.refresh_marketplace();
             market::load_custom(app, tx);
+            market::load_integrity(app, tx);
         }
         Tab::Bots => app.session.open_meet_team(),
         Tab::Composio => {
@@ -393,6 +400,7 @@ fn overlays(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else if let Some(slug) = &s.session.marketplace_open {
         market::plugin(s, k, slug, layer);
     }
+    market::integrity_dialog(s, k, layer);
     accounts::session_confirms(s, k, layer);
     let Some(confirm) = &s.ui.integrations.confirm else {
         return;

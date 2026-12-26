@@ -9,9 +9,9 @@ use serabot_desktop::usage_insights::BudgetEnvelope;
 use serabot_desktop::worker::Credentials;
 use serabot_desktop::{
     AdminGrant, ApiClient, AuditEntry, BoundaryDryRunReport, BoundaryRuleRecord, CircleUser,
-    CustomToolRecord, InvitesDirectory, PromptTemplate, PythonWorkspaceStatus,
-    SafetyEvalCaseRecord, SafetyEvalSuiteReportRecord, SkillProposalRecord, TriageFeedRecord,
-    WaitReplyTrackerRecord,
+    CustomToolRecord, GovernanceApplyReport, GovernanceExportCurrent, GovernanceProfileRecord,
+    InvitesDirectory, PromptTemplate, PythonWorkspaceStatus, SafetyEvalCaseRecord,
+    SafetyEvalSuiteReportRecord, SkillProposalRecord, TriageFeedRecord, WaitReplyTrackerRecord,
 };
 
 pub const NOT_SIGNED_IN: &str = "You are not signed in. Sign in and try again.";
@@ -46,6 +46,9 @@ pub struct Data {
     pub trackers: Vec<WaitReplyTrackerRecord>,
     pub budget: Option<BudgetEnvelope>,
     pub relay: Option<serde_json::Value>,
+    pub governance_profiles: Option<Vec<GovernanceProfileRecord>>,
+    pub governance_preview: Option<GovernanceApplyReport>,
+    pub governance_exported_toml: Option<GovernanceExportCurrent>,
 }
 
 impl Data {
