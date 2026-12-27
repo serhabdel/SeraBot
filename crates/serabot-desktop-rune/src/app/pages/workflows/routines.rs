@@ -229,7 +229,7 @@ fn routine_row(
                 .w_full()
                 .items_center()
                 .gap(12.0)
-                .child(avatar(k, s.session.bot_avatar(bot), &bot_name))
+                .child(avatar(s, k, bot, &bot_name))
                 .child(
                     col()
                         .grow(1.0)

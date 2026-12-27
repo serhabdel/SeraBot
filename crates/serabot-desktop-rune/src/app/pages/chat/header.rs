@@ -15,7 +15,7 @@ use serabot_desktop::{ConversationSummary, can_remove_bot, teams, workflows};
 use super::helpers::{self, badge, button, ghost_icon, line, para};
 use super::rows::{self, Row};
 use super::{Find, Popup, close_popup, feed, group, live, picker, room, room_mut, toggle_popup};
-use crate::app::{App, icons};
+use crate::app::{App, avatars, icons};
 
 /// Below this the model chip shows its name only and secondary facts move to the menu.
 const NARROW: f32 = 1_100.0;
@@ -85,7 +85,13 @@ pub fn view(s: &App, k: &Kit, window: f32, layer: &mut Vec<El>) -> El {
         .pl(16.0)
         .pr(10.0)
         .py(6.0)
-        .child(helpers::avatar(k, &glyph, 28.0))
+        .child(avatars::conversation(
+            s,
+            k,
+            &session.conversation,
+            &glyph,
+            28.0,
+        ))
         .child(copy);
     if let Some(parent) = conversation(s).and_then(|chat| chat.branched_from.clone())
         && !narrow

@@ -1,6 +1,6 @@
 # SeraBot `0.75.x` → `0.76.0` Strategic Roadmap
 
-> **Status:** Reconciled during 0.75.7. The milestone plan below now reflects
+> **Status:** Reconciled during 0.75.8. The milestone plan below now reflects
 > what actually shipped; earlier drafts planned 0.75.7/0.75.8 content that had
 > already landed in 0.75.4. Per the release rules in [`AGENTS.md`](../AGENTS.md),
 > SeraBot advances in **patch batches** on top of `0.75` (`0.75.4`, `0.75.5`, …)
@@ -68,7 +68,7 @@ Five migrations (0061–0065), five pillars, Desktop ↔ Mobile lockstep parity:
   with a hand-rolled CBOR decoder; Desktop confirm via WebView2. The native
   mobile provider was a follow-up — it lands in 0.75.7.
 
-### `v0.75.7` — Rune parity & mobile security completion (this batch)
+### `v0.75.7` — Rune parity & mobile security completion (shipped)
 
 - Rune governance profiles card (Settings → Safety) and MCP integrity section
   (Marketplace), completing PR #197.
@@ -83,7 +83,19 @@ Five migrations (0061–0065), five pillars, Desktop ↔ Mobile lockstep parity:
   `MissingPluginException` stub; the Dart side now unwraps the server's
   `{"options": ...}` envelope before invoking the channel.
 
-### `v0.75.8` — Remaining candidates (not committed)
+### `v0.75.8` — Rune media & connection parity (shipped)
+
+- **Native Rune avatars and pictures**: fetched bot/group PNGs render through
+  Rune's native image cache in the sidebar, chat header/messages/cards, group
+  members, workflows, and picture dialogs. Bundled defaults and letter
+  fallbacks remain supported; cache keys are scoped by server and signed-in user.
+- **Opt-in connection import**: the Windows sign-in screen can import the
+  original desktop's validated server origin and existing Credential Manager
+  login into Rune's separate `SeraBotRune` identity. Tokens never enter
+  settings files or logs; expired, unsafe, and invalid saved connections are
+  refused.
+
+### `v0.75.9` — Remaining candidates (not committed)
 
 - **Tool-pack footprint advisor** (`GET /v1/analytics/tool-footprint`):
   token overhead of preloaded packs per bot; flag unused tools eligible for

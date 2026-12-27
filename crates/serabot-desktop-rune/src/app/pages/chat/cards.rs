@@ -10,9 +10,9 @@ use serabot_desktop::session::Section;
 use zeroize::Zeroizing;
 
 use super::approvals::is_busy;
-use super::helpers::{self, avatar, line, para};
+use super::helpers::{self, line, para};
 use super::{room, room_mut};
-use crate::app::{App, icons, widgets};
+use crate::app::{App, avatars, icons, widgets};
 
 pub fn pending(s: &App, k: &Kit, card: &CardView) -> El {
     match &card.body {
@@ -31,7 +31,13 @@ pub fn resolved(s: &App, k: &Kit, card: &CardView) -> El {
         .gap(10.0)
         .items_center()
         .py(6.0)
-        .child(avatar(k, &s.session.bot_avatar(&card.bot), 24.0))
+        .child(avatars::bot(
+            s,
+            k,
+            &card.bot,
+            &s.session.bot_avatar(&card.bot),
+            24.0,
+        ))
         .child(copy.child(para(
             helpers::plain(&chat_cards::resolved_line(card)),
             k.ty.ui,
@@ -83,7 +89,13 @@ fn question_card(s: &App, k: &Kit, card: &CardView, question: &QuestionCard) -> 
             row()
                 .gap(8.0)
                 .items_center()
-                .child(avatar(k, &s.session.bot_avatar(&card.bot), 24.0))
+                .child(avatars::bot(
+                    s,
+                    k,
+                    &card.bot,
+                    &s.session.bot_avatar(&card.bot),
+                    24.0,
+                ))
                 .child(line(
                     format!("{name} asks"),
                     k.ty.small_medium,

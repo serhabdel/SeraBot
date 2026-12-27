@@ -7,6 +7,14 @@ never merge without the owner's OK.
 
 ---
 
+## Release 0.75.8 — Rune media & connection parity
+
+- [x] **P1 — Native Rune avatars and pictures**: fetched bot/group PNGs render through Rune's native image cache in the sidebar, chat header/messages/cards, group members, workflows, and picture dialogs. Bundled defaults and the letter fallback remain supported; cache keys are scoped by server and signed-in user.
+- [x] **P2 — Opt-in connection import**: the Windows sign-in screen can import the original desktop's validated server origin and existing Credential Manager login into Rune's separate identity. Tokens stay out of settings files and logs; expired, unsafe, and invalid saved connections are refused.
+- [x] **Docs and versions**: `0.75.8` / `0.75.8+130`, `docs/release-0.75.8.md`, roadmap, README, AGENTS.md, and `docs/specs/desktop-rune.md`.
+- [x] **Verification**: Rune fmt/clippy (`-D warnings`)/test clean (934 lib + 56 integration); workspace `check --workspace --all-targets` and `test --workspace --locked` exit 0 (2530 + 950 + 5 + 56 tests, zero failures); `check-desktop-sync.py` 89 shared files match; `git diff --check` clean. Import reads run off the UI thread (`serabot-import` worker) and saved origin/expiry are validated before the Credential Manager is touched.
+- [ ] **Owner checks**: visual pass on Windows with real bot/group images; press **Import from SeraBot Desktop** with a saved original connection and confirm reconnect plus independent Rune sign-in.
+
 ## Release 0.75.7 — Rune parity & mobile security completion
 
 - [x] **P1 — Rune governance/integrity UI** (PR #197, merged to `main` just before the batch): Governance Profiles card in Settings → Safety, MCP Integrity section in Marketplace.

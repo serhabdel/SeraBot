@@ -220,7 +220,7 @@ fn plan_row(
                 .w_full()
                 .items_center()
                 .gap(12.0)
-                .child(avatar(k, s.session.bot_avatar(&bot), &bot_name))
+                .child(avatar(s, k, &bot, &bot_name))
                 .child(heading)
                 .child(shared::faint(k, workflows::plan_progress(done, total)))
                 .child(status_pill(k, workflows::plan_status(plan))),

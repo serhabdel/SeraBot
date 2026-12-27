@@ -11,14 +11,14 @@ mod sources;
 
 use std::collections::{HashMap, HashSet};
 
-use rune::{Cx, El, TextEdit, col, el, row, text};
+use rune::{Cx, El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, SegmentedControl, Skeleton, TextInput};
 use serabot_desktop::session::Section;
 use serabot_desktop::workflows::{
     self, WorkflowGraph, WorkflowNodeKind, WorkflowStatus, WorkflowsSnapshot,
 };
 
-use crate::app::{App, Scene, icons, widgets};
+use crate::app::{App, Scene, avatars, icons, widgets};
 use remote::Remote;
 
 const TIMEZONE_PRESETS: [&str; 6] = [
@@ -572,15 +572,10 @@ pub(super) fn status_pill(k: &Kit, status: WorkflowStatus) -> El {
     shared::status(k, glyph, status.label(), color)
 }
 
-/// The letter tile of the bot that does the work.
-pub(super) fn avatar(k: &Kit, letter: String, name: &str) -> El {
-    el().w(32.0)
-        .h(32.0)
-        .radius(9.0)
-        .fill(k.c.layer_02)
-        .center()
-        .label(name.to_owned())
-        .child(text(letter).font(k.ty.ui_medium).color(k.c.text_base))
+/// The picture tile of the bot that does the work.
+pub(super) fn avatar(app: &App, k: &Kit, bot: &str, name: &str) -> El {
+    let glyph = app.session.bot_avatar(bot);
+    avatars::bot(app, k, bot, &glyph, 32.0).label(name.to_owned())
 }
 
 fn history_block(k: &Kit, state: &State, history: &[workflows::WorkflowHistoryEntry]) -> El {

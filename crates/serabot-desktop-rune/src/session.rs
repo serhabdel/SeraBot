@@ -2826,6 +2826,39 @@ impl Session {
         self.connect_now();
     }
 
+    /// Import a connection saved by the other desktop app. The token stays in
+    /// `SecretString` until it is copied into the session and OS credential store.
+    pub fn import_connection(
+        &mut self,
+        server: String,
+        token: secrecy::SecretString,
+        expires: Option<u64>,
+    ) -> Result<(), String> {
+        let endpoint =
+            crate::validate_endpoint(server.trim()).map_err(|error| error.to_string())?;
+        let raw = token.expose_secret();
+        if !valid_token(raw) {
+            return Err("The saved session token is not valid.".into());
+        }
+        let origin = endpoint.origin().ascii_serialization();
+        self.enqueue_persist(PersistTask::Credentials {
+            origin: origin.clone(),
+            theme: self.theme.as_str().into(),
+            pins: self.pins.clone(),
+            prefs: self.prefs.clone(),
+            token: secrecy::SecretString::new(raw.to_owned()),
+            expires,
+        });
+        self.token.zeroize();
+        self.token = raw.to_owned();
+        self.server = origin;
+        self.session_expires = expires;
+        self.sign_in.clear_secrets();
+        self.sign_in.show_invite = false;
+        self.connect_now();
+        Ok(())
+    }
+
     /// Sign out: end the session on the server, then delete the stored token.
     /// The server call runs off the UI thread. A server that cannot be
     /// reached still signs this device out.
@@ -9491,6 +9524,54 @@ mod backlog_tests {
             }
         }
         assert_eq!(saved_count, 2);
+    }
+
+    #[test]
+    fn imported_connection_uses_the_normal_credential_persistence_path() {
+        use secrecy::ExposeSecret;
+
+        let mut session =
+            Session::assemble(String::new(), Theme::Dark, Vec::new(), String::new(), None);
+        let (task_tx, task_rx) = std::sync::mpsc::channel();
+        let (_outcome_tx, outcome_rx) = std::sync::mpsc::channel();
+        session.persist_worker = Some(super::PersistWorker {
+            sender: task_tx,
+            receiver: outcome_rx,
+        });
+        let token = "a".repeat(32);
+        session
+            .import_connection(
+                "https://owner.example".into(),
+                secrecy::SecretString::new(token.clone()),
+                Some(123),
+            )
+            .expect("a valid imported connection");
+        assert_eq!(session.server, "https://owner.example");
+        assert_eq!(session.token.as_str(), token.as_str());
+        let task = task_rx.try_recv().expect("the credentials task");
+        match task {
+            super::PersistTask::Credentials {
+                origin,
+                token: saved,
+                expires,
+                ..
+            } => {
+                assert_eq!(origin, "https://owner.example");
+                assert_eq!(expires, Some(123));
+                assert_eq!(saved.expose_secret(), &token);
+            }
+            _ => panic!("expected the credentials persistence task"),
+        }
+        assert!(
+            session
+                .import_connection(
+                    "https://user:secret@owner.example".into(),
+                    secrecy::SecretString::new(token),
+                    None,
+                )
+                .is_err()
+        );
+        assert!(task_rx.try_recv().is_err());
     }
 
     #[test]

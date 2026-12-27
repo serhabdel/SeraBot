@@ -4,12 +4,11 @@ use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{
     BadgeVariant, Button, ButtonVariant, Callout, Dialog, Kit, SegmentedControl, Skeleton, TextArea,
 };
-use serabot_desktop::session::Session;
 use serabot_desktop::{TeamMode, teams};
 
 use super::helpers::{self, badge, button, line, para};
 use super::{room, room_mut};
-use crate::app::{App, widgets};
+use crate::app::{App, avatars, widgets};
 
 const MAX_RULES: usize = 4_000;
 
@@ -44,7 +43,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .role("alert"),
         );
     }
-    body = body.child(members(session, k)).child(rules(s, k));
+    body = body.child(members(s, k)).child(rules(s, k));
     Dialog::new("group-settings", session.conversation_title())
         .open(true)
         .width(520.0)
@@ -53,7 +52,8 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn members(session: &Session, k: &Kit) -> El {
+fn members(s: &App, k: &Kit) -> El {
+    let session = &s.session;
     let state = &session.state;
     let body = col()
         .w_full()
@@ -98,7 +98,7 @@ fn members(session: &Session, k: &Kit) -> El {
         let name = session.bot_display_name(&id);
         let remove = id.clone();
         body = body.child(
-            member_row(session, k, &id)
+            member_row(s, k, &id)
                 .child(badge(
                     k,
                     if ready { "Ready" } else { "Off" },
@@ -123,7 +123,7 @@ fn members(session: &Session, k: &Kit) -> El {
         let name = session.bot_display_name(&id);
         let add = id.clone();
         body = body.child(
-            member_row(session, k, &id).child(
+            member_row(s, k, &id).child(
                 Button::new("Add")
                     .help(format!("Add {name}"))
                     .variant(ButtonVariant::Neutral)
@@ -137,13 +137,14 @@ fn members(session: &Session, k: &Kit) -> El {
     body
 }
 
-fn member_row(session: &Session, k: &Kit, id: &str) -> El {
+fn member_row(s: &App, k: &Kit, id: &str) -> El {
+    let session = &s.session;
     row()
         .w_full()
         .min_h(36.0)
         .items_center()
         .gap(8.0)
-        .child(helpers::avatar(k, &session.bot_avatar(id), 24.0))
+        .child(avatars::bot(s, k, id, &session.bot_avatar(id), 24.0))
         .child(line(session.bot_display_name(id), k.ty.ui, k.c.text_base).grow(1.0))
 }
 
