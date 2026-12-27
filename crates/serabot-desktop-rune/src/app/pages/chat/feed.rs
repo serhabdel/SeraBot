@@ -11,7 +11,7 @@ use serabot_desktop::session::Section;
 use super::helpers::{self, COLUMN, button, line, para};
 use super::rows::{self, Row};
 use super::{Popup, cards, composer, files, live, message, room, room_mut};
-use crate::app::{App, icons, widgets};
+use crate::app::{App, avatars, icons, widgets};
 
 pub fn jump_to_latest(s: &mut App, tx: &mut Tx) {
     room_mut(s).away_from = None;
@@ -238,8 +238,10 @@ fn empty(s: &App, k: &Kit) -> El {
         .w_full()
         .items_center()
         .gap(8.0)
-        .child(helpers::avatar(
+        .child(avatars::conversation(
+            s,
             k,
+            &session.conversation,
             &bot.as_deref()
                 .map_or_else(|| "S".to_owned(), |id| session.bot_avatar(id)),
             44.0,

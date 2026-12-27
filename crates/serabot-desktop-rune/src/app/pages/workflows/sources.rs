@@ -136,7 +136,7 @@ fn source_row(s: &App, k: &Kit, source: &MonitoringSource, selected: Option<&Sel
         .w_full()
         .items_center()
         .gap(12.0)
-        .child(avatar(k, s.session.bot_avatar("watcher"), &watcher))
+        .child(avatar(s, k, "watcher", &watcher))
         .child(
             col()
                 .grow(1.0)

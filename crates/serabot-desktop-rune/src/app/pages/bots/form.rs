@@ -11,7 +11,7 @@ use serabot_desktop::{ApiClient, BotConfigUpdate, DEFAULT_PROFILE, bot_chats, bo
 
 use super::dialogs::{choose_picture, error_line, field};
 use super::{CollectionRow, load_health, picker};
-use crate::app::{App, widgets};
+use crate::app::{App, avatars, widgets};
 
 const MAX_SKILLS: usize = 16;
 
@@ -108,14 +108,19 @@ fn identity(app: &App, k: &Kit, bot: &str) -> El {
         .is_some_and(|version| !version.starts_with("bundled-"));
 
     let pick = bot.to_owned();
-    let mut picture = row().w_full().gap(8.0).items_center().child(
-        Button::new("Choose picture")
-            .variant(ButtonVariant::Neutral)
-            .on_press(move |_: &mut App, tx: &mut Tx| {
-                choose_picture(tx, ImageSlot::Bot(pick.clone()));
-            })
-            .build(k),
-    );
+    let mut picture = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(avatars::bot(app, k, bot, &session.bot_avatar(bot), 48.0))
+        .child(
+            Button::new("Choose picture")
+                .variant(ButtonVariant::Neutral)
+                .on_press(move |_: &mut App, tx: &mut Tx| {
+                    choose_picture(tx, ImageSlot::Bot(pick.clone()));
+                })
+                .build(k),
+        );
     if has_picture {
         let id = bot.to_owned();
         picture = picture.child(

@@ -8,7 +8,7 @@ use serabot_desktop::session::ImageSlot;
 use serabot_desktop::state::{meet_order, shipped_label};
 
 use super::picker;
-use crate::app::{App, widgets};
+use crate::app::{App, avatars, widgets};
 
 #[allow(clippy::large_enum_variant)] // one dialog open at a time; boxing the Group variant would noise up 18 match sites
 pub(super) enum Dialogs {
@@ -320,18 +320,56 @@ fn model_options(app: &App, value_is_pair: bool) -> Vec<(String, String)> {
     options
 }
 
-fn picture_row(k: &Kit, chosen: bool, slot: ImageSlot) -> El {
+fn picture_row(app: &App, k: &Kit, slot: ImageSlot) -> El {
+    let (chosen, preview, glyph) = match &slot {
+        ImageSlot::NewBot => (
+            app.session.new_bot.avatar.is_some(),
+            app.session
+                .new_bot
+                .avatar
+                .as_ref()
+                .map(|image| image.preview.clone()),
+            app.session
+                .new_bot
+                .name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "B".into()),
+        ),
+        ImageSlot::NewGroup => (
+            app.session.new_group.avatar.is_some(),
+            app.session
+                .new_group
+                .avatar
+                .as_ref()
+                .map(|image| image.preview.clone()),
+            app.session
+                .new_group
+                .name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "G".into()),
+        ),
+        _ => (false, None, "B".into()),
+    };
     let pick = slot.clone();
-    let mut line = row().w_full().gap(8.0).items_center().child(
-        Button::new(if chosen {
-            "Change picture"
-        } else {
-            "Choose picture"
-        })
-        .variant(ButtonVariant::Neutral)
-        .on_press(move |_: &mut App, tx: &mut Tx| choose_picture(tx, pick.clone()))
-        .build(k),
-    );
+    let mut line = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(avatars::preview(app, k, preview.as_deref(), &glyph, 48.0))
+        .child(
+            Button::new(if chosen {
+                "Change picture"
+            } else {
+                "Choose picture"
+            })
+            .variant(ButtonVariant::Neutral)
+            .on_press(move |_: &mut App, tx: &mut Tx| choose_picture(tx, pick.clone()))
+            .build(k),
+        );
     if chosen {
         line = line.child(
             Button::new("Remove picture")
@@ -376,7 +414,7 @@ fn new_bot(app: &App, k: &Kit, name: &TextEdit, over: &mut Vec<El>) -> (El, El) 
                 .on_submit(|s: &mut App, _: &mut Tx| create_bot(s))
                 .build(k),
         ))
-        .child(picture_row(k, draft.avatar.is_some(), ImageSlot::NewBot))
+        .child(picture_row(app, k, ImageSlot::NewBot))
         .child(picker(
             app,
             k,
@@ -486,7 +524,7 @@ fn new_group(
                 .on_change(|s: &mut App, _: &mut Tx| sync_group(s))
                 .build(k),
         ))
-        .child(picture_row(k, draft.avatar.is_some(), ImageSlot::NewGroup))
+        .child(picture_row(app, k, ImageSlot::NewGroup))
         .child(picker(
             app,
             k,

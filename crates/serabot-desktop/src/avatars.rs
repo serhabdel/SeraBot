@@ -131,6 +131,19 @@ pub fn stylesheet(images: &BTreeMap<String, AvatarImage>) -> String {
     css
 }
 
+/// The image a native tile should draw for `key`: the newest fetched bytes,
+/// falling back to a bundled default when the server has not replaced it.
+pub fn image_data_url<'a>(key: &str, images: &'a BTreeMap<String, AvatarImage>) -> Option<&'a str> {
+    images
+        .get(key)
+        .and_then(|image| image.data_url.as_deref())
+        .or_else(|| {
+            DEFAULT_IMAGES
+                .get(key)
+                .and_then(|image| image.data_url.as_deref())
+        })
+}
+
 /// `data:image/png;base64,...` for the bytes of a PNG.
 pub fn png_data_url(bytes: &[u8]) -> String {
     use base64::Engine;
@@ -228,5 +241,24 @@ mod tests {
         );
         let css = stylesheet(&images);
         assert!(css.contains("--av-bot-analyst: url(\"data:image/png;base64,CQgH\")"));
+    }
+
+    #[test]
+    fn native_lookup_prefers_fetched_images_and_keeps_bundled_defaults() {
+        let key = css_key("bot", "analyst");
+        assert!(image_data_url(&key, &BTreeMap::new()).is_some());
+        let mut images = BTreeMap::new();
+        images.insert(
+            key.clone(),
+            AvatarImage {
+                version: Some("v2".into()),
+                data_url: Some(png_data_url(&[9, 8, 7])),
+            },
+        );
+        assert_eq!(
+            image_data_url(&key, &images),
+            Some("data:image/png;base64,CQgH")
+        );
+        assert!(image_data_url("bot-not-shipped", &images).is_none());
     }
 }

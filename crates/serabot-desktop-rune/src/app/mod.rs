@@ -1,6 +1,7 @@
 //! The Rune interface. `App` is the window state: the copied `Session`, which
 //! owns all data and network work, and the view-only state of each page.
 
+pub mod avatars;
 pub mod icons;
 pub mod pages;
 pub mod shell;
@@ -66,6 +67,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let woken = app.session.ui_wake.swap(false, Ordering::AcqRel);
     let due = now - app.last_tick >= IDLE_TICK_SECS;
     let mut changed = pages::chat::sync_recording(app);
+    changed |= pages::connect::poll_import(app);
     if (woken || due) && app.session.has_tick_work() {
         app.session.tick();
         if app.session.toast.is_some() {

@@ -16,7 +16,7 @@ use serabot_desktop::session::ToastTone;
 use serabot_desktop::{BotSummary, ConversationSummary};
 
 use super::{dialogs, now_secs, open_settings, today};
-use crate::app::{App, icons, widgets};
+use crate::app::{App, avatars, icons, widgets};
 
 /// One row of the sidebar.
 struct Item {
@@ -204,7 +204,10 @@ fn item_row(app: &App, k: &Kit, item: Item, layer: &mut Vec<El>) -> El {
         .hover_fill(k.c.hover)
         .on_press(move |s: &mut App| open(s, &what));
     if item.depth == 0 {
-        press = press.child(avatar(k, &letter));
+        press = press.child(match item.conversation.as_deref() {
+            Some(id) => avatars::conversation(app, k, id, &letter, 28.0),
+            None => avatar(k, &letter),
+        });
     }
     press = press.child(copy);
     if let Some(badge) = badge(k, item.unread) {

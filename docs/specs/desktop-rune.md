@@ -15,7 +15,10 @@ be deleted by removing its folder and its workflow.
   the shipping desktop. CI is `.github/workflows/desktop-rune.yml`.
 - **Pinned Rune.** One git `rev` of Rune's `dev` branch for every `rune*` dependency.
 - **Own identity.** Credential service, data folder, updater asset and window title carry
-  `Rune`, so both apps can be installed and signed in side by side.
+  `Rune`, so both apps can be installed and signed in side by side. Since 0.75.8 the
+  Windows sign-in screen offers an explicit **Import from SeraBot Desktop** action for
+  the original saved origin and Credential Manager login; it copies them into Rune's own
+  identity rather than silently sharing credentials.
 - **Same limits.** Talks to the API only. No new capability that the Dioxus app lacks.
 
 ## Structure

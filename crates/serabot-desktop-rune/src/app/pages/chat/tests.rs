@@ -323,3 +323,28 @@ fn a_finished_step_with_text_arriving_is_writing() {
     };
     assert_eq!(derive(writing), Live::Writing { steps: 1 });
 }
+
+#[test]
+fn cached_bot_images_render_as_image_tiles() {
+    let mut rt = open("chat-empty");
+    let data_url =
+        serabot_desktop::avatars::image_data_url("bot-analyst", &std::collections::BTreeMap::new())
+            .expect("a bundled synthetic avatar")
+            .to_owned();
+    rt.state.session.state.avatars.insert(
+        serabot_desktop::avatars::AvatarTarget::Bot("main".into()).key(),
+        serabot_desktop::avatars::AvatarImage {
+            version: Some("test".into()),
+            data_url: Some(data_url),
+        },
+    );
+    rt.invalidate();
+    for frame in 0..30 {
+        rt.frame(2.0 + frame as f64 / 60.0);
+    }
+    assert!(
+        rt.elements().iter().any(|element| {
+            !element.exiting && element.test_id.as_deref() == Some("avatar-image")
+        })
+    );
+}

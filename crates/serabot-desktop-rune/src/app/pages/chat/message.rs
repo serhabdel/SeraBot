@@ -7,7 +7,7 @@ use serabot_desktop::chat_compose;
 use super::helpers::{self, line, para};
 use super::rows::{self, MsgRow};
 use super::{composer, files, live, md, room, room_mut};
-use crate::app::{App, icons};
+use crate::app::{App, avatars, icons};
 
 /// Widest a person's own message gets, so it reads as a reply and not as a page.
 const OWN_WIDTH: f32 = 560.0;
@@ -107,12 +107,16 @@ fn speaker(s: &App, k: &Kit, message: &MsgRow) -> El {
         .bot
         .as_deref()
         .and_then(|id| s.session.state.listed_bots.iter().find(|bot| bot.id == id));
+    let avatar = match &message.bot {
+        Some(bot) => avatars::bot(s, k, bot, &message.avatar, 24.0),
+        None => helpers::avatar(k, &message.avatar, 24.0),
+    };
     let mut head = row()
         .w_full()
         .items_center()
         .gap(8.0)
         .pt(8.0)
-        .child(helpers::avatar(k, &message.avatar, 24.0))
+        .child(avatar)
         .child(line(message.speaker.clone(), k.ty.ui_medium, k.c.text_base))
         .child(stamp);
     if bot.is_some_and(|bot| !bot.live) {
